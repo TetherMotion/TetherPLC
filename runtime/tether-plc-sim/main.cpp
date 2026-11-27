@@ -133,7 +133,20 @@ static bool parse_steps(const std::string& path,
         for (size_t i = 2; i < t.size(); i++) {
             std::string& w2 = t[i];
             if (w2.compare(0, 5, "time=") == 0) {
-                cur.time_ns = strtoull(w2.c_str() + 5, 0, 0);
+                /* numeric ns, or a unit suffix: us/ms/s (checked
+                   longest-first); strtoull alone would silently parse
+                   "1s" as 1 ns and timers would never advance */
+                const char* tv = w2.c_str() + 5;
+                char* end = nullptr;
+                uint64_t v = strtoull(tv, &end, 0);
+                uint64_t mul = 1;
+                if (end) {
+                    if (strcmp(end, "ms") == 0) mul = 1000000ull;
+                    else if (strcmp(end, "us") == 0) mul = 1000ull;
+                    else if (strcmp(end, "ns") == 0) mul = 1;
+                    else if (strcmp(end, "s") == 0) mul = 1000000000ull;
+                }
+                cur.time_ns = v * mul;
             } else if (w2 == "shadow_load" ||
                        w2.compare(0, 12, "shadow_load@") == 0) {
                 cur.shadow_load = w2.size() > 12
