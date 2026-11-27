@@ -9,6 +9,8 @@
 use crate::ctl::op;
 use crate::session::{self, Session};
 use crate::tools::Tools;
+use serde_json::Value;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -140,16 +142,30 @@ fn apply_project(o: &mut RunOpts, pos: &mut Vec<String>) -> Option<crate::projec
     let root = proj.root.clone();
     let m = proj.manifest.clone();
 
-    if pos.is_empty() && !m.sources.is_empty() {
+    if pos.is_empty() {
+        /* manifest.ui — the WebUI document — is the program truth once
+           the project was opened in the IDE: materialize it
+           (project.fbd.json + stSources .st files) and compile it
+           together with manifest.sources entries not mirrored into
+           stSources via ui.fileMap. A blank ui doc (no pous, no
+           sources) must not shadow the scaffold sources. */
+        let (ui_files, covered) = materialize_ui(&proj);
         let mut found = false;
+        for f in ui_files {
+            pos.push(f.display().to_string());
+            found = true;
+        }
         for s in &m.sources {
+            if covered.contains(s) {
+                continue;
+            }
             let p = root.join(s);
             if p.is_file() {
                 pos.push(p.display().to_string());
                 found = true;
             }
         }
-        if !found {
+        if !found && !m.sources.is_empty() {
             eprintln!(
                 "tplc: project `{}` lists sources but none exist on disk",
                 proj.display_name()
@@ -190,6 +206,127 @@ fn apply_project(o: &mut RunOpts, pos: &mut Vec<String>) -> Option<crate::projec
     }
     crate::project::record_recent(&root);
     Some(proj)
+}
+
+/// Materialize the IDE document (`manifest.ui`) into tplcc inputs:
+/// `project.fbd.json` (the fbd doc with ST-authored POUs filtered out,
+/// mirroring the WebUI's `projectSources`) plus one `<stem>.st` per
+/// non-empty `stSources` entry, written under `build/ui-src/`.
+///
+/// Returns (file paths, manifest.sources paths already represented by
+/// stSources via `ui.fileMap`). Empty when the ui doc carries no
+/// program content — a blank IDE document must not shadow the
+/// scaffold `manifest.sources`.
+fn materialize_ui(proj: &crate::project::Project) -> (Vec<PathBuf>, HashSet<String>) {
+    let mut out = Vec::new();
+    let mut covered = HashSet::new();
+    let Some(ui) = proj.manifest.ui.as_ref().and_then(Value::as_object) else {
+        return (out, covered);
+    };
+
+    // stSources: stem → ST text (non-empty entries only)
+    let mut st: Vec<(String, String)> = ui
+        .get("stSources")
+        .and_then(Value::as_object)
+        .map(|m| {
+            m.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                .filter(|(_, s)| !s.trim().is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    st.sort();
+    let st_names: HashSet<String> = st.iter().map(|(k, _)| k.to_uppercase()).collect();
+
+    // fileMap: stem → project-relative path; a mapped manifest.sources
+    // entry is the same text as the stSources copy — skip it so the
+    // PROGRAM isn't declared twice.
+    if let Some(fm) = ui.get("fileMap").and_then(Value::as_object) {
+        for (stem, path) in fm {
+            if st_names.contains(&stem.to_uppercase()) {
+                if let Some(p) = path.as_str() {
+                    covered.insert(p.to_string());
+                }
+            }
+        }
+    }
+
+    let arr_len = |v: Option<&Value>| v.and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
+    let mut has_content = !st.is_empty();
+
+    // fbd doc → project.fbd.json with ST-authored POUs dropped (same
+    // filter the WebUI applies: keep POUs with FBD bodies or whose
+    // name isn't declared in stSources)
+    let fbd_json = ui.get("fbd").and_then(Value::as_object).map(|fbd| {
+        let mut doc = fbd.clone();
+        if let Some(pous) = doc.get_mut("pous").and_then(Value::as_array_mut) {
+            pous.retain(|p| {
+                let name = p
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_uppercase();
+                let has_body = p
+                    .get("networks")
+                    .and_then(Value::as_array)
+                    .map(|ns| {
+                        ns.iter().any(|n| {
+                            n.get("blocks")
+                                .and_then(Value::as_array)
+                                .map(|b| !b.is_empty())
+                                .unwrap_or(false)
+                        })
+                    })
+                    .unwrap_or(false);
+                has_body || !st_names.contains(&name)
+            });
+        }
+        if arr_len(doc.get("pous")) > 0
+            || arr_len(doc.get("global_vars")) > 0
+            || arr_len(doc.get("tasks")) > 0
+        {
+            has_content = true;
+        }
+        doc
+    });
+    if !has_content {
+        return (out, covered);
+    }
+
+    let dir = proj.build_dir().join("ui-src");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return (out, covered);
+    }
+    if let Some(fbd) = fbd_json {
+        let has_fbd = arr_len(fbd.get("pous")) > 0
+            || arr_len(fbd.get("global_vars")) > 0
+            || arr_len(fbd.get("tasks")) > 0;
+        if has_fbd || st.is_empty() {
+            let p = dir.join("project.fbd.json");
+            if let Ok(txt) = serde_json::to_string(&Value::Object(fbd)) {
+                if std::fs::write(&p, txt).is_ok() {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    for (stem, content) in &st {
+        let safe: String = stem
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let p = dir.join(format!("{safe}.st"));
+        if std::fs::write(&p, content).is_ok() {
+            out.push(p);
+        }
+    }
+    (out, covered)
 }
 
 /// Compile sources to a .tplc package, or pass a .tplc through.

@@ -305,8 +305,21 @@ pub fn serve(tools: &Tools, cfg: &ServeCfg) -> i32 {
                 let cache = cache.clone();
                 std::thread::spawn(move || handle_conn(s, &cfg2, &cache));
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(std::time::Duration::from_millis(100));
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                /* transient accept failures (peer went away before we
+                   accepted, signal interruption) must not kill the
+                   server — only WouldBlock gets the sleep below */
+                if e.kind() == std::io::ErrorKind::WouldBlock {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
             }
             Err(_) => break,
         }
