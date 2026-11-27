@@ -137,7 +137,9 @@ pub struct IfaceVar {
 #[serde(rename_all = "snake_case")]
 pub enum NetworkKind {
     Fbd,
-    /// iter-2 hook (doc 06 §11): schema-reserved, lowering rejects.
+    /// ladder/rung networks — the WebUI serializes its internal 'ld'
+    /// tag, so both spellings parse (canonical output stays 'ladder').
+    #[serde(alias = "ld")]
     Ladder,
 }
 

@@ -220,7 +220,8 @@ impl<'a> Cx<'a> {
                 ty: Type::Bool,
                 prov: self.prov(band[0].id, 0),
             };
-            for &b in band {
+            for idx in 0..band.len() {
+                let b = band[idx];
                 match (b.kind, b.role) {
                     (BlockKind::Variable, _) if is_data_var(b) => {
                         self.err(
@@ -278,12 +279,21 @@ impl<'a> Cx<'a> {
                             b.id,
                         );
                     }
+                    (BlockKind::Fb, _) => {
+                        let downstream = band[idx + 1..]
+                            .iter()
+                            .any(|x| matches!(x.kind, BlockKind::Variable) && !is_data_var(x));
+                        self.positional_fb(b, &mut flow, downstream, stmts);
+                    }
+                    (BlockKind::Function, _) => {
+                        self.positional_func(b, &mut flow, stmts);
+                    }
                     (kind, _) => {
                         self.err(
                             codes::UNSUPPORTED,
                             format!(
                                 "ladder element {kind:?} needs wire topology — \
-                                 only contacts/coils lower positionally"
+                                 only contacts/coils/power-flow boxes lower positionally"
                             ),
                             b.id,
                         );
@@ -291,6 +301,148 @@ impl<'a> Cx<'a> {
                 }
             }
         }
+    }
+
+    /// Positional power-flow through an FB box: the rung flow feeds
+    /// the first BOOL input (skipping inout pins — they need storage,
+    /// not an expression), the call executes every scan — an FB gated
+    /// off when the rung drops could never reset a timer — and the
+    /// flow continues as the first BOOL output. This reproduces
+    /// exactly what the same rung frozen into series wires lowers to:
+    /// downstream contacts re-AND the output, so replacement (not
+    /// flow AND out) is the faithful continuation.
+    pub(super) fn positional_fb(
+        &mut self,
+        b: &Block,
+        flow: &mut Expr,
+        downstream: bool,
+        stmts: &mut Vec<Stmt>,
+    ) {
+        let Some(inst) = self.inst_by_block.get(&b.id).cloned() else {
+            return; // fb_decl already diagnosed
+        };
+        let sig = self.sigs.get(&b.id).cloned().unwrap_or_default();
+        let power_in = sig
+            .ins
+            .iter()
+            .enumerate()
+            .position(|(i, (_, t))| matches!(t, Type::Bool) && !sig.inouts.contains(&(i as u32)));
+        let power_out = sig.outs.iter().position(|(_, t)| matches!(t, Type::Bool));
+        let mut args: Vec<(String, Expr)> = Vec::new();
+        for (i, (pname, pty)) in sig.ins.iter().enumerate() {
+            if power_in == Some(i) {
+                args.push((pname.clone(), flow.clone()));
+                continue;
+            }
+            if let Some(p) = b.params.get(pname) {
+                match parse_lit(p) {
+                    Ok(l) => args.push((
+                        pname.clone(),
+                        Expr {
+                            kind: ExprKind::Lit(l),
+                            ty: pty.clone(),
+                            prov: self.prov(b.id, i as u16),
+                        },
+                    )),
+                    Err(e) => self.err(codes::PARSE, format!("param {pname}: {e}"), b.id),
+                }
+            }
+            // unbound inputs hold their blob value, as in FBD
+        }
+        stmts.push(Stmt {
+            kind: StmtKind::Call {
+                inst: Ref::Var(inst.clone()),
+                args,
+            },
+            prov: self.prov(b.id, 0),
+        });
+        match power_out {
+            Some(po) => {
+                let (pn, _) = sig.outs[po].clone();
+                *flow = Expr {
+                    kind: ExprKind::Ref(Ref::Field(Box::new(Ref::Var(inst)), pn)),
+                    ty: Type::Bool,
+                    prov: self.prov(b.id, po as u16),
+                };
+            }
+            None => {
+                if downstream {
+                    self.warn(
+                        codes::ORPHAN,
+                        format!(
+                            "{} has no BOOL output — power does not flow past it",
+                            b.type_ref
+                        ),
+                        b.id,
+                    );
+                }
+                *flow = Expr {
+                    kind: ExprKind::Lit(Lit::Bool(false)),
+                    ty: Type::Bool,
+                    prov: self.prov(b.id, 0),
+                };
+            }
+        }
+    }
+
+    /// Positional power-flow through a FUNCTION box: flow feeds the
+    /// first BOOL input, the pure call result continues the flow.
+    /// Unwired non-power inputs come from params; a missing one is a
+    /// hard error — a pure function cannot hold state defaults.
+    pub(super) fn positional_func(&mut self, b: &Block, flow: &mut Expr, stmts: &mut Vec<Stmt>) {
+        let _ = stmts;
+        let sig = self.sigs.get(&b.id).cloned().unwrap_or_default();
+        if sig.ins.is_empty() && sig.outs.is_empty() {
+            return; // fn_sig already diagnosed unknown FUNCTION
+        }
+        let power_in = sig.ins.iter().position(|(_, t)| matches!(t, Type::Bool));
+        let mut args: Vec<(String, Expr)> = Vec::new();
+        for (i, (pname, pty)) in sig.ins.iter().enumerate() {
+            if power_in == Some(i) {
+                args.push((pname.clone(), flow.clone()));
+                continue;
+            }
+            match b.params.get(pname).map(|p| parse_lit(p)) {
+                Some(Ok(l)) => args.push((
+                    pname.clone(),
+                    Expr {
+                        kind: ExprKind::Lit(l),
+                        ty: pty.clone(),
+                        prov: self.prov(b.id, i as u16),
+                    },
+                )),
+                Some(Err(e)) => self.err(codes::PARSE, format!("param {pname}: {e}"), b.id),
+                None => self.err(
+                    codes::UNCONNECTED,
+                    format!("{} input {pname} unconnected", b.type_ref),
+                    b.id,
+                ),
+            }
+        }
+        let ret = sig
+            .outs
+            .first()
+            .map(|(_, t)| t.clone())
+            .unwrap_or(Type::Bool);
+        if !matches!(ret, Type::Bool) {
+            self.err(
+                codes::UNSUPPORTED,
+                format!(
+                    "{} returns {ret:?} — positional rungs carry BOOL power flow only",
+                    b.type_ref
+                ),
+                b.id,
+            );
+            return;
+        }
+        *flow = Expr {
+            kind: ExprKind::Call {
+                fun: b.type_ref.clone(),
+                args,
+            },
+            ty: ret,
+            prov: self.prov(b.id, 0),
+        };
     }
 
     /// True when any wire has an endpoint inside `band` — such bands

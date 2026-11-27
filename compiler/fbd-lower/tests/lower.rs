@@ -228,6 +228,196 @@ fn debounce_lowers_and_runs() {
     assert_eq!(rt.read_field("MotorRun"), Value::Bool(false));
 }
 
+/// positional ladder fixture: blocks on one rung band, NO wires —
+/// the import/hand-authored shape that must lower by position.
+fn positional_ld_project(blocks: Vec<Block>) -> FbdProject {
+    FbdProject {
+        schema: SCHEMA_ID.into(),
+        project: "pld".into(),
+        data_types: vec![],
+        global_vars: vec![],
+        pous: vec![Pou {
+            id: "p1".into(),
+            name: "P".into(),
+            kind: PouKind::Program,
+            ret_ty: None,
+            en_eno: "relaxed".into(),
+            interface: vec![
+                IfaceVar {
+                    name: "c1".into(),
+                    kind: IfaceKind::VarInput,
+                    ty: "BOOL".into(),
+                    init: None,
+                    at: None,
+                    retain: false,
+                },
+                IfaceVar {
+                    name: "c2".into(),
+                    kind: IfaceKind::VarInput,
+                    ty: "BOOL".into(),
+                    init: None,
+                    at: None,
+                    retain: false,
+                },
+                IfaceVar {
+                    name: "q1".into(),
+                    kind: IfaceKind::VarOutput,
+                    ty: "BOOL".into(),
+                    init: None,
+                    at: None,
+                    retain: false,
+                },
+            ],
+            networks: vec![Network {
+                id: "n1".into(),
+                kind: NetworkKind::Ladder,
+                label: String::new(),
+                comments: vec![],
+                assocs: vec![],
+                labels: vec![],
+                jumps: vec![],
+                returns: vec![],
+                blocks,
+                wires: vec![],
+            }],
+        }],
+        tasks: vec![Task {
+            name: "MAIN".into(),
+            period_ns: 10_000_000,
+            priority: 0,
+            programs: vec!["p1".into()],
+            kind: "cyclic".into(),
+            trigger: None,
+        }],
+    }
+}
+
+fn plain_var(id: u64, role: VarRole, name: &str, x: u32, y: u32) -> Block {
+    var_block(id, role, name, None, x, y)
+}
+
+#[test]
+fn ladder_positional_fb_executes_power_flow() {
+    // c1 —[TON t1]— q1 positionally: flow feeds IN, the timer
+    // executes every scan (reset must work), Q continues the flow.
+    let p = positional_ld_project(vec![
+        plain_var(1, VarRole::In, "c1", 0, 4),
+        fb_block(2, "TON", "t1", &[("PT", "T#200ms")], 4, 4),
+        plain_var(3, VarRole::Out, "q1", 8, 4),
+    ]);
+    let out = lower(&p);
+    assert!(errors(&out).is_empty(), "{:?}", out.diags);
+
+    let pou = &out.module.pous[0];
+    let layout = layout_program(&out.module, pou);
+    let mut blob = vec![0u8; layout.total_size as usize + 64];
+    let ctx = program_ctx(&layout);
+    let Body::Stmts(stmts) = &pou.body else { panic!() };
+    let mut rt = Rt::new(&mut blob, &layout, &out.module, 0);
+    let run = |rt: &mut Rt, t: u64| {
+        rt.now_ns = t;
+        rt.exec_all(&ctx, stmts);
+    };
+    // contact open: timer never starts, coil stays off
+    for t in (0..300_000_000u64).step_by(10_000_000) {
+        run(&mut rt, t);
+    }
+    assert_eq!(rt.read_field("q1"), Value::Bool(false));
+    // press: coil energizes only after PT elapses
+    rt.write_field("c1", &Value::Bool(true));
+    run(&mut rt, 310_000_000);
+    assert_eq!(rt.read_field("q1"), Value::Bool(false), "still timing");
+    for t in (320_000_000..520_000_000u64).step_by(10_000_000) {
+        run(&mut rt, t);
+    }
+    assert_eq!(rt.read_field("q1"), Value::Bool(true), "timed out");
+    // release: the coil must drop on the very next scan — proof the
+    // FB body executes unconditionally (a gated FB would freeze)
+    rt.write_field("c1", &Value::Bool(false));
+    run(&mut rt, 530_000_000);
+    assert_eq!(rt.read_field("q1"), Value::Bool(false), "reset");
+}
+
+#[test]
+fn ladder_positional_series_continuation_through_fb() {
+    // c1 —[TON]— c2 —(q1): downstream contact re-ANDs the fb output.
+    let p = positional_ld_project(vec![
+        plain_var(1, VarRole::In, "c1", 0, 4),
+        fb_block(2, "TON", "t1", &[("PT", "T#100ms")], 4, 4),
+        plain_var(3, VarRole::In, "c2", 8, 4),
+        plain_var(4, VarRole::Out, "q1", 12, 4),
+    ]);
+    let out = lower(&p);
+    assert!(errors(&out).is_empty(), "{:?}", out.diags);
+    let pou = &out.module.pous[0];
+    let layout = layout_program(&out.module, pou);
+    let mut blob = vec![0u8; layout.total_size as usize + 64];
+    let ctx = program_ctx(&layout);
+    let Body::Stmts(stmts) = &pou.body else { panic!() };
+    let mut rt = Rt::new(&mut blob, &layout, &out.module, 0);
+    let run = |rt: &mut Rt, t: u64| {
+        rt.now_ns = t;
+        rt.exec_all(&ctx, stmts);
+    };
+    // c1 pressed, c2 open: timer times out but coil stays off
+    rt.write_field("c1", &Value::Bool(true));
+    for t in (0..200_000_000u64).step_by(10_000_000) {
+        run(&mut rt, t);
+    }
+    assert_eq!(rt.read_field("q1"), Value::Bool(false));
+    // close c2: power flows
+    rt.write_field("c2", &Value::Bool(true));
+    run(&mut rt, 210_000_000);
+    assert_eq!(rt.read_field("q1"), Value::Bool(true));
+    // re-open c2: coil drops even though the timer output is still up
+    rt.write_field("c2", &Value::Bool(false));
+    run(&mut rt, 220_000_000);
+    assert_eq!(rt.read_field("q1"), Value::Bool(false));
+}
+
+#[test]
+fn ladder_positional_matches_series_wired() {
+    // equivalence: the same rung frozen into series wires (what the
+    // LD editor emits) must behave identically at runtime.
+    let positional = positional_ld_project(vec![
+        plain_var(1, VarRole::In, "c1", 0, 4),
+        fb_block(2, "TON", "t1", &[("PT", "T#100ms")], 4, 4),
+        plain_var(3, VarRole::Out, "q1", 8, 4),
+    ]);
+    let mut wired = positional_ld_project(vec![
+        plain_var(1, VarRole::In, "c1", 0, 4),
+        fb_block(2, "TON", "t1", &[("PT", "T#100ms")], 4, 4),
+        plain_var(3, VarRole::Out, "q1", 8, 4),
+    ]);
+    wired.pous[0].networks[0].wires = vec![
+        wire(10, (1, PortSel::Index(0)), &[(2, PortSel::Index(0))], false),
+        wire(11, (2, PortSel::Index(0)), &[(3, PortSel::Index(0))], false),
+    ];
+    let behavior = |p: &FbdProject| -> Vec<bool> {
+        let out = lower(p);
+        assert!(errors(&out).is_empty(), "{:?}", out.diags);
+        let pou = &out.module.pous[0];
+        let layout = layout_program(&out.module, pou);
+        let mut blob = vec![0u8; layout.total_size as usize + 64];
+        let ctx = program_ctx(&layout);
+        let Body::Stmts(stmts) = &pou.body else { panic!() };
+        let mut rt = Rt::new(&mut blob, &layout, &out.module, 0);
+        let mut trace = Vec::new();
+        rt.write_field("c1", &Value::Bool(true));
+        for t in (0..200_000_000u64).step_by(10_000_000) {
+            rt.now_ns = t;
+            rt.exec_all(&ctx, stmts);
+            trace.push(rt.read_field("q1") == Value::Bool(true));
+        }
+        rt.write_field("c1", &Value::Bool(false));
+        rt.now_ns = 210_000_000;
+        rt.exec_all(&ctx, stmts);
+        trace.push(rt.read_field("q1") == Value::Bool(true));
+        trace
+    };
+    assert_eq!(behavior(&positional), behavior(&wired));
+}
+
 #[test]
 fn algebraic_cycle_rejected() {
     // AND feeds OR feeds AND — no state element → FBD004
