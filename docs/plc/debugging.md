@@ -80,12 +80,16 @@ mul     = unary { ('*'|'/'|'%') unary }
 unary   = [ '!' | '-' ] unary | primary
 primary = path | literal | '(' expr ')' | 'changed' '(' path ')'
         | 'rising' '(' path ')' | 'falling' '(' path ')'
-path    = qualified symmap path (e.g. "PROG.Ton.Q", "GVL.x[3].v")
+path    = symmap path (e.g. "x", "Ton.Q", "GVL.x[3].v")
 literal = int | float | 'true' | 'false'
 ```
 
 - Paths resolve at config time via the same resolver as
-  `DBG_RESOLVE`; stale after swap → trigger deactivates (re-resolve
+  `DBG_RESOLVE` — an exact match against emitted symmap entry names:
+  program variables are BARE (`x`, not `Main.x`), FB members are
+  dotted instance paths (`Ton.Q`), GVL globals keep their `GVL.`
+  prefix. `DBG_FIELDS` lists what the running program actually
+  carries; stale after swap → trigger deactivates (re-resolve
   from source text on next epoch).
 - `changed(p)`: value differs from the previous boundary sample;
   `rising`/`falling`: BOOL edge in consecutive samples. The

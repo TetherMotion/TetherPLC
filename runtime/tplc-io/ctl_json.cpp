@@ -297,6 +297,21 @@ std::string breakListJson(const std::vector<uint8_t>& p) {
         uint8_t c = q[20], cap = q[21], stale = q[22];
         memcpy(&val, q + 24, 8); memcpy(&hits, q + 32, 8);
         q += 40; left -= 40;
+        /* trailing {u16 slen, char src[slen]} — expression source
+           text (empty for cmp triggers); tolerate short replies
+           from older daemons by treating a missing tail as empty */
+        std::string etext;
+        if (left >= 2) {
+            uint16_t slen;
+            memcpy(&slen, q, 2); q += 2; left -= 2;
+            if (slen <= left) {
+                etext.assign((const char*)q, slen);
+                q += slen; left -= slen;
+            } else {
+                /* desynced — abandon the row tail parse */
+                left = 0;
+            }
+        }
         if (i) j.chr(',');
         j.chr('{');
         j.key("handle", 0).num(h);
@@ -310,6 +325,7 @@ std::string breakListJson(const std::vector<uint8_t>& p) {
             j.key("cmp", 1).strv(cmps[c <= 5 ? c : 0]);
             j.key("val", 1).num(val);
         }
+        if (!etext.empty()) j.key("src", 1).strv(etext);
         j.key("hits", 1).num(hits);
         j.chr('}');
     }

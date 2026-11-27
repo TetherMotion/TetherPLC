@@ -78,7 +78,10 @@ enum TplcCtlOp {
     TPLC_OP_DBG_BREAK      = 0x0508,
     /* list entries: {u32 handle, u32 task, u64 off, u32 len,
        u8 cmp, u8 kind(0 suspend|1 capture), u8 stale, u8 pad,
-       u64 val, u64 hits}                                          */
+       u64 val, u64 hits} followed by {u16 slen, char src[slen]} —
+       the expression source text for expr triggers (empty for cmp
+       triggers), letting clients correlate armed triggers with
+       source-level breakpoints across reconnects                  */
     TPLC_OP_DBG_BREAK_LIST = 0x0509,  /* → {u32 n, entries}         */
     TPLC_OP_DBG_BREAK_CLEAR= 0x050A,  /* {u32 handle} 0xFF..=all    */
     /* flight recorder (doc 12 §7): fixed 4096-entry ring of per-scan

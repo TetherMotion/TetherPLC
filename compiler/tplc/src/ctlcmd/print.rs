@@ -332,10 +332,24 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                 r.skip(1);
                 let val = r.u64();
                 let hits = r.u64();
+                // trailing {u16 slen, char src[slen]} — expr source
+                // text; absent in replies from older daemons
+                let mut etext = String::new();
+                if r.left() >= 2 {
+                    let slen = r.u16() as usize;
+                    if slen <= r.left() {
+                        etext = String::from_utf8_lossy(&r.b[r.o..r.o + slen]).into_owned();
+                        r.o += slen;
+                    }
+                }
                 let cap_s = if cap != 0 { " cap" } else { "" };
                 let stale_s = if stale != 0 { " stale" } else { "" };
                 if c == 0xFF {
-                    println!("  h{}{}{} task {}  expr  hits {}", h, cap_s, stale_s, tix, hits);
+                    if etext.is_empty() {
+                        println!("  h{}{}{} task {}  expr  hits {}", h, cap_s, stale_s, tix, hits);
+                    } else {
+                        println!("  h{}{}{} task {}  expr `{}`  hits {}", h, cap_s, stale_s, tix, etext, hits);
+                    }
                 } else {
                     println!("  h{}{}{} task {}  blob[{}..{}] {} {}  hits {}", h, cap_s, stale_s, tix, off, off + l as u64, cmps[(c.min(5)) as usize], val, hits);
                 }

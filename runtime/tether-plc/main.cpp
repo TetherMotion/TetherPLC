@@ -3899,6 +3899,12 @@ int main(int argc, char** argv) {
             w.u32(b.len); w.u8(b.cmp); w.u8(b.capture ? 1 : 0);
             w.u8(b.stale ? 1 : 0); w.u8(0);
             w.u64(b.val); w.u64(b.hits);
+            /* trailing {u16 slen, char src[slen]}: the expression
+               source text for expr triggers (empty for cmp triggers)
+               — lets clients correlate armed triggers with their
+               source-level origin across reconnects */
+            w.u16((uint16_t)b.src.size());
+            w.bytes(b.src.data(), b.src.size());
         }
         ctl.reply(fd, t, w.data(), w.size(), req);
     });
