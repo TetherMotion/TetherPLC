@@ -34,7 +34,7 @@ VAR_INPUT
     // ---- REST link ----
     HaHost : STRING[63];
     HaPort : UDINT;          // 0 -> 8123
-    HaToken : STRING[127];
+    HaToken : STRING[255];
     HaCycle : TIME;          // poll period (0 -> 1 s)
     // ---- entity ----
     En : BOOL;

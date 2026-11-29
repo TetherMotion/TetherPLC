@@ -167,7 +167,7 @@ VAR_INPUT
     Timeout : TIME;          // per-exchange deadline (0 -> 5 s)
     Host : STRING[63];
     Port : UDINT;            // 0 -> 8123
-    Token : STRING[127];     // long-lived access token
+    Token : STRING[255];     // long-lived access token
     Entity : STRING[63];     // domain.object_id
     Kind : UDINT;            // 0..7, same vocabulary as FB_HaEntity
     Domain : STRING[31];     // command domain override ('' = entity prefix)
@@ -180,6 +180,7 @@ VAR_INPUT
     Read : BOOL;             // rising edge: force an immediate GET
     Write : BOOL;            // rising edge: POST /api/states (readout)
     Command : BOOL;          // rising edge: POST /api/services
+    Events : BOOL;           // level: /api/websocket state_changed subscription
     // ---- readout metadata (attributes on Write) ----
     Unit : STRING[15];
     DevCls : STRING[31];
@@ -199,9 +200,12 @@ VAR_OUTPUT
     OutTxt : STRING[63];
     StateTxt : STRING[127];  // raw HA state string
     ReqCnt : UDINT;          // completed exchanges (read + command + write)
+    EvtPulse : BOOL;         // one-scan pulse: event-driven state update
+    EvtCnt : UDINT;          // state_changed events seen for this entity
 END_VAR
 VAR
     api : FB_HaApi;
+    evs : FB_HaApi;
     dom : STRING[31];
     svc : STRING[31];
     vj : STRING[63];
@@ -318,17 +322,44 @@ END_VAR
     IF NOT pulse THEN api.EXEC := FALSE; END_IF;
     api();
 
+    // ---- optional websocket event subscription (own connection) ----
+    EvtPulse := FALSE;
+    IF Events THEN
+        evs.OP := 5;
+        evs.EXEC := TRUE;
+        evs.HOST := Host;
+        IF Port > 0 THEN evs.PORT := Port; ELSE evs.PORT := 8123; END_IF;
+        evs.TOKEN := Token;
+        evs.ENTITY := Entity;
+        evs.TIMEOUT := Timeout;
+    ELSE
+        evs.EXEC := FALSE;
+    END_IF;
+    evs();
+    IF Events AND evs.EVENT THEN
+        IF evs.RXENTITY = Entity THEN
+            EvtCnt := EvtCnt + 1;
+            EvtPulse := TRUE;
+            OutValue := evs.OUTVALUE;
+            OutBVal := evs.OUTBVAL;
+            OutTxt := evs.OUTTXT;
+            StateTxt := evs.STATE;
+        END_IF;
+    END_IF;
+
     // ---- outputs ----
     Busy := api.BUSY;
     Done := api.DONE;
     Err := api.ERRID <> 0;
     ErrId := api.ERRID;
     HttpCode := api.HTTPCODE;
-    Connected := api.ERRID = 0 AND api.HTTPCODE >= 200 AND api.HTTPCODE < 300;
-    OutValue := api.OUTVALUE;
-    OutBVal := api.OUTBVAL;
-    OutTxt := api.OUTTXT;
-    StateTxt := api.STATE;
+    Connected := (api.ERRID = 0 AND api.HTTPCODE >= 200 AND api.HTTPCODE < 300) OR (Events AND evs.HTTPCODE = 101);
+    IF NOT (Events AND evs.HTTPCODE = 101) THEN
+        OutValue := api.OUTVALUE;
+        OutBVal := api.OUTBVAL;
+        OutTxt := api.OUTTXT;
+        StateTxt := api.STATE;
+    END_IF;
     IF api.DONE AND NOT donePrev THEN ReqCnt := ReqCnt + 1; END_IF;
     donePrev := api.DONE;
 END_FUNCTION_BLOCK

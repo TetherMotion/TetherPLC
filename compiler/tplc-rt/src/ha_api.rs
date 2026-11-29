@@ -24,39 +24,39 @@ const HA_HOST: usize = 16; // str cap63: len@16 data@17
 const HA_PORT: usize = 80;
 const HA_TIMEOUT: usize = 88;
 const HA_CYCLE: usize = 96;
-const HA_TOKEN: usize = 104; // str cap127
-const HA_ENTITY: usize = 232; // str cap63
-const HA_DOMAIN: usize = 296; // str cap31
-const HA_SERVICE: usize = 328; // str cap31
-const HA_VALJSON: usize = 360; // str cap63
-const HA_ATTRS: usize = 424; // str cap255
-const HA_STATE: usize = 680; // str cap127
-const HA_OUTVALUE: usize = 808;
-const HA_OUTBVAL: usize = 816;
-const HA_OUTTXT: usize = 818; // str cap127
-const HA_HANDLE: usize = 948;
-const HA_RESULT: usize = 952;
-const HA_PHASE: usize = 956;
-const HA_DEADLINE: usize = 960;
-const HA_SENT: usize = 968;
-const HA_RECVD: usize = 972;
-const HA_RLEN: usize = 976;
-const HA_HREND: usize = 980;
-const HA_CLEN: usize = 984;
-const HA_CHUNKED: usize = 988;
-const HA_STARTED: usize = 989;
-const HA_NEXT: usize = 992;
-const HA_RESP: usize = 1000; // byte array 2048
-const HA_REQ: usize = 3048; // byte array 1024
+const HA_TOKEN: usize = 104; // str cap255
+const HA_ENTITY: usize = 360; // str cap63
+const HA_DOMAIN: usize = 424; // str cap31
+const HA_SERVICE: usize = 456; // str cap31
+const HA_VALJSON: usize = 488; // str cap63
+const HA_ATTRS: usize = 552; // str cap255
+const HA_STATE: usize = 808; // str cap127
+const HA_OUTVALUE: usize = 936;
+const HA_OUTBVAL: usize = 944;
+const HA_OUTTXT: usize = 946; // str cap127
+const HA_HANDLE: usize = 1076;
+const HA_RESULT: usize = 1080;
+const HA_PHASE: usize = 1084;
+const HA_DEADLINE: usize = 1088;
+const HA_SENT: usize = 1096;
+const HA_RECVD: usize = 1100;
+const HA_RLEN: usize = 1104;
+const HA_HREND: usize = 1108;
+const HA_CLEN: usize = 1112;
+const HA_CHUNKED: usize = 1116;
+const HA_STARTED: usize = 1117;
+const HA_NEXT: usize = 1120;
+const HA_RESP: usize = 1128; // byte array 2048
+const HA_REQ: usize = 3176; // byte array 1024
 /* websocket/event additions */
-const HA_PATH: usize = 4072; // str cap63
-const HA_RXENTITY: usize = 4136; // str cap63
-const HA_RXSTATE: usize = 4200; // str cap127
-const HA_EVENT: usize = 4328;
-const HA_WSSTATE: usize = 4332;
-const HA_WSID: usize = 4336;
-const HA_CONSUMED: usize = 4340;
-const HA_FRAG: usize = 4344;
+const HA_PATH: usize = 4200; // str cap63
+const HA_RXENTITY: usize = 4264; // str cap63
+const HA_RXSTATE: usize = 4328; // str cap127
+const HA_EVENT: usize = 4456;
+const HA_WSSTATE: usize = 4460;
+const HA_WSID: usize = 4464;
+const HA_CONSUMED: usize = 4468;
+const HA_FRAG: usize = 4472;
 
 const RESP_CAP: usize = 2048;
 const REQ_CAP: usize = 1024;
@@ -463,7 +463,7 @@ unsafe fn build_request(this: *mut u8) -> usize {
     w.raw(b" HTTP/1.1\r\nHost: ");
     w.ststr(this, HA_HOST, 63);
     w.raw(b"\r\nAuthorization: Bearer ");
-    w.ststr(this, HA_TOKEN, 127);
+    w.ststr(this, HA_TOKEN, 255);
     w.raw(b"\r\nAccept: application/json\r\nConnection: close\r\n");
     if body_len > 0 {
         w.raw(b"Content-Type: application/json\r\nContent-Length: ");
@@ -1420,12 +1420,12 @@ unsafe fn ha_ws(this: *mut u8, net: *const u8, now: i64) -> i32 {
                 wu32(this.add(HA_RECVD), tail as u32);
                 wu32(this.add(HA_CONSUMED), 0);
                 // send auth frame
-                let mut cmd = [0u8; 200];
+                let mut cmd = [0u8; 320];
                 let head = b"{\"type\":\"auth\",\"access_token\":\"";
                 let mut cl = 0usize;
                 core::ptr::copy_nonoverlapping(head.as_ptr(), cmd.as_mut_ptr(), head.len());
                 cl += head.len();
-                let tn = slen(this, HA_TOKEN, 127);
+                let tn = slen(this, HA_TOKEN, 255);
                 if tn > 0 {
                     core::ptr::copy_nonoverlapping(
                         this.add(HA_TOKEN + 1),
