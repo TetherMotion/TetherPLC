@@ -275,17 +275,36 @@ set_target_properties(tether-plc PROPERTIES
 # ------------------------------------------------------------------ #
 # Tools
 # ------------------------------------------------------------------ #
+# The bridge logs through Tether's logging framework (uniform with
+# the pump/runtime output) — Logger.cpp compiles nearly dependency-
+# free straight into the library, same pattern as tplc_tether_io.
+# TETHER_DIR is set below; probe it here so a missing submodule fails
+# with instructions instead of a cryptic missing-header error.
+set(TETHER_DIR "${CMAKE_SOURCE_DIR}/Tether" CACHE PATH
+    "Tether source checkout (for tether_io; the Tether/ submodule)")
+if(NOT EXISTS "${TETHER_DIR}/include/logging/Logger.hpp")
+  message(FATAL_ERROR
+    "tether-plc-bridge needs the Tether submodule for its logging "
+    "framework — run: git submodule update --init --recursive")
+endif()
+
 add_library(tplc_bridge STATIC
   runtime/bridge/src/ImageServer.cpp
   runtime/bridge/src/MapRunner.cpp
   runtime/bridge/src/Supervisor.cpp
-  runtime/bridge/src/CatalogExporter.cpp)
-target_include_directories(tplc_bridge PUBLIC runtime/bridge/include)
+  runtime/bridge/src/CatalogExporter.cpp
+  ${TETHER_DIR}/src/logging/Logger.cpp)
+target_include_directories(tplc_bridge PUBLIC runtime/bridge/include
+  ${TETHER_DIR}/include ${TETHER_DIR}/include/tether)
+target_include_directories(tplc_bridge PRIVATE ${TETHER_DIR}/src)
 target_link_libraries(tplc_bridge PUBLIC tplc_image tplc_host)
+set_target_properties(tplc_bridge PROPERTIES
+  CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
 
 add_executable(tether-plc-bridge runtime/tether-plc-bridge/main.cpp)
 target_link_libraries(tether-plc-bridge PRIVATE tplc_bridge tplc_image tplc_pkg)
 set_target_properties(tether-plc-bridge PROPERTIES
+  CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON
   RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
 add_executable(tether-plc-sim runtime/tether-plc-sim/main.cpp)
@@ -328,9 +347,6 @@ file(CHMOD "${CMAKE_BINARY_DIR}/tplc-ctl"
 # (server + TCP + schema + streaming; no client/ws/serial). Skipped
 # silently when the submodule is not initialized.
 # ------------------------------------------------------------------ #
-set(TETHER_DIR "${CMAKE_SOURCE_DIR}/Tether" CACHE PATH
-    "Tether source checkout (for tether_io; the Tether/ submodule)")
-
 if(EXISTS "${TETHER_DIR}/include/tether/io/Server.hpp" AND
    EXISTS "${TETHER_DIR}/dependencies/libSLIPspeed/include" AND
    EXISTS "${TETHER_DIR}/dependencies/blake3/c/blake3.c")
@@ -458,7 +474,7 @@ if(_ec_pump_ok AND TARGET tplc_tether_io)
     ${TETHER_DIR}/dependencies/atomic_queue/include
     runtime/tplc-io)
   target_link_libraries(tplc-ec-pump PRIVATE tplc_tether_io)
-  foreach(lib ethercat_master ethercat_common hal common)
+  foreach(lib device_drivers ethercat_master ethercat_common hal common)
     target_link_libraries(tplc-ec-pump PRIVATE
       ${TETHER_BUILD_DIR}/lib/libtether_${lib}_shared.so)
   endforeach()

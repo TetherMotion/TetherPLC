@@ -305,7 +305,7 @@ EOF
           --map "$WORK/pdo.map" --simdir "$SIMPDO" --no-plc 2>&1 || true)
     echo "$out" | grep -q "MAP_PDO" \
         && bad "MAP_PDO false positive on valid catalog: $out" \
-        || { echo "$out" | grep -q "bridge: image" \
+        || { echo "$out" | grep -q "process image" \
              && ok "MAP_PDO clean map against catalog" \
              || bad "MAP_PDO clean map never reached run: $out"; }
 
@@ -351,7 +351,7 @@ EOF
           --no-plc 2>&1 || true)
     echo "$out" | grep -q "MAP_EPOCH" \
         && bad "MAP_EPOCH false positive on fresh stamp: $out" \
-        || { echo "$out" | grep -q "bridge: image" \
+        || { echo "$out" | grep -q "process image" \
              && ok "MAP_EPOCH clean stamped map" \
              || bad "MAP_EPOCH stamped map never reached run: $out"; }
     # content drifted after stamping → MAP_EPOCH

@@ -12,6 +12,8 @@
 #include <tplc/pkg/Package.hpp>
 #include <tplc/tplc_image.h>
 
+#include "logging/Logger.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -25,6 +27,8 @@
 #include <thread>
 #include <vector>
 #include <chrono>
+
+static const char* TAG = "tplc-bridge";
 
 static volatile sig_atomic_t g_stop = 0;
 static void on_sig(int) { g_stop = 1; }
@@ -53,12 +57,18 @@ static void usage(const char* a0) {
    insert it as a `hash <hex>` line to pin the map's epoch         */
 static int do_map_hash(const std::string& map_path) {
     std::ifstream mf(map_path);
-    if (!mf) { fprintf(stderr, "map %s unreadable\n", map_path.c_str());
-               return 1; }
+    if (!mf) {
+        TETHER_LOGE(TAG, "map {} unreadable — check the path", map_path);
+        return 1;
+    }
     std::stringstream ss; ss << mf.rdbuf();
     auto mres = tplc::parse_map(ss.str());
     if (!mres.ok()) {
-        fprintf(stderr, "map parse: %s\n", mres.st.msg.c_str());
+        TETHER_LOGE(TAG,
+            "cannot parse deploy map {}: {} — the map is a line-based "
+            "channel/bind description; run --validate for the full "
+            "rule report",
+            map_path, mres.st.msg);
         return 1;
     }
     printf("%s\n", tplc::map_hash(mres.value).c_str());
@@ -71,12 +81,15 @@ static int do_map_hash(const std::string& map_path) {
 static int do_validate(const std::string& map_path,
                        const std::string& bus_path) {
     std::ifstream mf(map_path);
-    if (!mf) { fprintf(stderr, "map %s unreadable\n", map_path.c_str());
-               return 1; }
+    if (!mf) {
+        TETHER_LOGE(TAG, "map {} unreadable — check the path", map_path);
+        return 1;
+    }
     std::stringstream ss; ss << mf.rdbuf();
     auto mres = tplc::parse_map(ss.str());
     if (!mres.ok()) {
-        fprintf(stderr, "map parse: %s\n", mres.st.msg.c_str());
+        TETHER_LOGE(TAG, "cannot parse deploy map {}: {}",
+                    map_path, mres.st.msg);
         return 1;
     }
     tplc::IoMap map = std::move(mres.value);
@@ -84,12 +97,19 @@ static int do_validate(const std::string& map_path,
     const tplc::BusCatalog* busp = nullptr;
     if (!bus_path.empty()) {
         std::ifstream bf(bus_path);
-        if (!bf) { fprintf(stderr, "bus catalog %s unreadable\n",
-                           bus_path.c_str()); return 1; }
+        if (!bf) {
+            TETHER_LOGE(TAG,
+                "bus catalog {} unreadable — it is written by "
+                "tplc-ec-pump as <simdir>/.bus after a scan or "
+                "bring-up",
+                bus_path);
+            return 1;
+        }
         std::stringstream bs; bs << bf.rdbuf();
         auto bres = tplc::parse_bus_catalog(bs.str());
         if (!bres.ok()) {
-            fprintf(stderr, "bus catalog: %s\n", bres.st.msg.c_str());
+            TETHER_LOGE(TAG, "cannot parse bus catalog {}: {}",
+                        bus_path, bres.st.msg);
             return 1;
         }
         bus = std::move(bres.value);
@@ -98,8 +118,13 @@ static int do_validate(const std::string& map_path,
     auto viol = tplc::validate_map(map, busp);
     if (!viol.empty()) {
         for (auto& x : viol)
-            fprintf(stderr, "map: %s (%d): %s\n",
-                    x.rule.c_str(), x.code, x.detail.c_str());
+            TETHER_LOGE(TAG, "map rule {} ({}): {}",
+                        x.rule, x.code, x.detail);
+        TETHER_LOGE(TAG,
+            "{} validation violation(s) — every one must be fixed "
+            "before this map can deploy; the rules reference "
+            "docs/plc/io-mapping.md",
+            viol.size());
         return 1;
     }
     printf("map ok: %zu channels, %zu binds, hash %s\n",
@@ -257,22 +282,31 @@ static int do_gen_map(const std::string& pkg_path,
                       const std::string& out_path) {
     auto pres = tplc::Package::open(pkg_path);
     if (!pres.ok()) {
-        fprintf(stderr, "gen-map: %s unreadable: %s\n",
-                pkg_path.c_str(), pres.st.msg.c_str());
+        TETHER_LOGE(TAG,
+            "gen-map: cannot open package {}: {} — point it at a "
+            ".tplc built by tplcc build",
+            pkg_path, pres.st.msg);
         return 1;
     }
     tplc::Package pkg = std::move(pres.value);
     tplc::PkgSection sec;
     if (!pkg.section(TPLC_SEC_IO_MAP, sec)) {
-        fprintf(stderr, "gen-map: package has no IO_MAP section "
-                "(rebuild with tplcc build)\n");
+        TETHER_LOGE(TAG,
+            "gen-map: {} has no IO_MAP section — the package carries "
+            "no AT-bound variables, so there is nothing to map; bind "
+            "vars with AT %I/%Q/%M in the ST source and rebuild with "
+            "tplcc build",
+            pkg_path);
         return 1;
     }
     std::string json(reinterpret_cast<const char*>(sec.data), sec.size);
     JParser jp{json.c_str()};
     JVal root = jp.parse();
     if (!jp.ok || root.k != JVal::ARR) {
-        fprintf(stderr, "gen-map: IO_MAP section is not a JSON array\n");
+        TETHER_LOGE(TAG,
+            "gen-map: the IO_MAP section in {} is not a JSON array — "
+            "the package is corrupt or was not produced by tplcc",
+            pkg_path);
         return 1;
     }
     std::vector<IoMapEntry> entries;
@@ -292,8 +326,10 @@ static int do_gen_map(const std::string& pkg_path,
         entries.push_back(std::move(x));
     }
     if (entries.empty()) {
-        fprintf(stderr, "gen-map: IO_MAP section is empty — "
-                "no AT-bound vars in this package\n");
+        TETHER_LOGE(TAG,
+            "gen-map: IO_MAP in {} is empty — no AT-bound vars in "
+            "this package; nothing to generate a map from",
+            pkg_path);
         return 1;
     }
 
@@ -414,8 +450,12 @@ static int do_gen_map(const std::string& pkg_path,
         if (!f) { perror("out"); return 1; }
         fwrite(text.data(), 1, text.size(), f);
         fclose(f);
-        fprintf(stderr, "gen-map: %zu channels, %zu binds → %s\n",
-                m.channels.size(), m.bindings.size(), out_path.c_str());
+        TETHER_LOGI(TAG,
+            "gen-map: drafted {} channel(s), {} bind(s) → {} — "
+            "retarget key= channels to pdo=<endpoint> for the live "
+            "bus (payload sizes must match), review safe= policies, "
+            "then deploy",
+            m.channels.size(), m.bindings.size(), out_path);
     } else {
         fputs(text.c_str(), stdout);
     }
@@ -429,15 +469,20 @@ static int do_catalog(const std::string& pkg_path,
                       const std::string& out_path) {
     auto pres = tplc::Package::open(pkg_path);
     if (!pres.ok()) {
-        fprintf(stderr, "catalog: %s unreadable: %s\n",
-                pkg_path.c_str(), pres.st.msg.c_str());
+        TETHER_LOGE(TAG,
+            "catalog: cannot open package {}: {}",
+            pkg_path, pres.st.msg);
         return 1;
     }
     tplc::Package pkg = std::move(pres.value);
     tplc::PkgSection smap{}, typc{}, obj{};
     if (!pkg.section(TPLC_SEC_SYMMAP, smap) ||
         !pkg.section(TPLC_SEC_TYPE_CATALOG, typc)) {
-        fprintf(stderr, "catalog: package lacks symmap/typecat\n");
+        TETHER_LOGE(TAG,
+            "catalog: {} lacks the symmap/typecat sections — rebuild "
+            "with tplcc build; library-only or foreign-target "
+            "packages may not carry them",
+            pkg_path);
         return 1;
     }
     std::string prog = "program";
@@ -469,7 +514,7 @@ static int do_catalog(const std::string& pkg_path,
         (const uint8_t*)typc.data, (uint32_t)typc.size,
         prog, tasks);
     if (!cres.ok()) {
-        fprintf(stderr, "catalog: %s\n", cres.st.msg.c_str());
+        TETHER_LOGE(TAG, "catalog export failed: {}", cres.st.msg);
         return 1;
     }
     std::string j = tplc::catalog_json(cres.value);
@@ -480,8 +525,8 @@ static int do_catalog(const std::string& pkg_path,
         if (!f) { perror("out"); return 1; }
         fputs(j.c_str(), f);
         fclose(f);
-        fprintf(stderr, "catalog: %zu entries → %s\n",
-                cres.value.size(), out_path.c_str());
+        TETHER_LOGI(TAG, "catalog: {} entries → {}",
+                    cres.value.size(), out_path);
     }
     return 0;
 }
@@ -525,11 +570,15 @@ int main(int argc, char** argv) {
     }
 
     std::ifstream mf(map_path);
-    if (!mf) { fprintf(stderr, "map %s unreadable\n", map_path.c_str()); return 1; }
+    if (!mf) {
+        TETHER_LOGE(TAG, "map {} unreadable — check the path", map_path);
+        return 1;
+    }
     std::stringstream ss; ss << mf.rdbuf();
     auto mres = tplc::parse_map(ss.str());
     if (!mres.ok()) {
-        fprintf(stderr, "map parse: %s\n", mres.st.msg.c_str());
+        TETHER_LOGE(TAG, "cannot parse deploy map {}: {}",
+                    map_path, mres.st.msg);
         return 1;
     }
     tplc::IoMap map = std::move(mres.value);
@@ -548,40 +597,58 @@ int main(int argc, char** argv) {
             bus = std::move(bres.value);
             if (!bus.endpoints.empty()) busp = &bus;
         } else {
-            fprintf(stderr, "bridge: .bus catalog ignored: %s\n",
-                    bres.st.msg.c_str());
+            TETHER_LOGW(TAG,
+                ".bus catalog ignored: {} — pdo= channels cannot be "
+                "validated against the live fleet; run a scan or "
+                "start the bus pump so the catalog is published",
+                bres.st.msg);
         }
         if (!warn.empty())
-            fprintf(stderr, "bridge: %s\n", warn.c_str());
+            TETHER_LOGW(TAG, "bus catalog: {}", warn);
     }
     auto viol = tplc::validate_map(map, busp);
     if (!viol.empty()) {
         for (auto& x : viol)
-            fprintf(stderr, "map: %s (%d): %s\n",
-                    x.rule.c_str(), x.code, x.detail.c_str());
+            TETHER_LOGE(TAG, "map rule {} ({}): {}",
+                        x.rule, x.code, x.detail);
+        TETHER_LOGE(TAG,
+            "{} validation violation(s) — refusing to run a map whose "
+            "channels do not match the image or the bus catalog; fix "
+            "the map (see docs/plc/io-mapping.md) or re-scan the bus",
+            viol.size());
         return 1;
     }
 
     tplc::ImageServer img;
     tplc::Status ist = img.open(image_path, map.in_size, map.out_size);
     if (!ist.ok()) {
-        fprintf(stderr, "image: %s\n", ist.msg.c_str());
+        TETHER_LOGE(TAG,
+            "cannot open process image {}: {} — create it first with "
+            "tplc-image create <shm-name> <in-bytes> <out-bytes>",
+            image_path, ist.msg);
         return 1;
     }
-    fprintf(stderr, "bridge: image %s (%u in / %u out), %zu channels, "
-            "simdir %s\n", image_path.c_str(), map.in_size, map.out_size,
-            map.channels.size(), sim_dir.c_str());
+    TETHER_LOGI(TAG,
+        "process image {} open ({} in / {} out bytes), {} channel(s) "
+        "to pump between the image and simdir {}",
+        image_path, map.in_size, map.out_size,
+        map.channels.size(), sim_dir);
 
     tplc::Supervisor sup({tplc::RESPAWN_ON_FAULT, 1000, 3, 3000});
     bool have_plc = !plc_args.empty();
     if (have_plc) {
         if (sup.spawn(plc_args) < 0) {
-            fprintf(stderr, "bridge: spawn failed\n");
+            TETHER_LOGE(TAG,
+                "cannot spawn the tether-plc child — check that the "
+                "binary path and its arguments (everything after "
+                "--plc) are correct");
             img.close();
             return 1;
         }
-        fprintf(stderr, "bridge: spawned tether-plc pid %d\n",
-                (int)sup.pid());
+        TETHER_LOGI(TAG,
+            "spawned tether-plc pid {} — supervising it: respawn on "
+            "fault, heartbeat staleness kill, rate-capped restarts",
+            (int)sup.pid());
     }
 
     tplc::MapRunner runner(map, img, sim_dir);
@@ -607,14 +674,20 @@ int main(int argc, char** argv) {
         if (have_plc) {
             int r = sup.tick(&img, now);
             if (r == 2) {           /* gave up */
-                fprintf(stderr, "bridge: supervisor gave up — stopping\n");
+                TETHER_LOGE(TAG,
+                    "supervisor gave up on the plc child (restart "
+                    "rate cap) — the program keeps faulting; stopping "
+                    "the bridge instead of looping forever. Fix the "
+                    "plc-side fault and restart");
                 break;
             }
         }
         if (now - last_log > 5000000000ull) {
             last_log = now;
-            fprintf(stderr, "bridge: %llu map cycles, plc_status %u\n",
-                    (unsigned long long)runner.cycles(), img.plcStatus());
+            TETHER_LOGI(TAG,
+                "{} map cycles, plc_status {} — heartbeat of the "
+                "image↔simdir pump",
+                (unsigned long long)runner.cycles(), img.plcStatus());
         }
         next += period_ns;
         if (next > now) {
@@ -625,7 +698,8 @@ int main(int argc, char** argv) {
         } else next = now;          /* overrun → resync, no catch-up */
     }
 
-    fprintf(stderr, "bridge: stopping\n");
+    TETHER_LOGI(TAG, "bridge stopping — closing the image and "
+                     "releasing the shm");
     if (have_plc) sup.stop();
     img.close();
     /* master owns the shm lifetime */

@@ -1,0 +1,396 @@
+/* PumpTopology — scan-derived EtherCAT process-image topology model.
+ *
+ * The legacy fleet catalog describes only eight terminals as packed
+ * digital bytes plus contiguous int16 analog channels.  Real Beckhoff
+ * terminals instead describe their exact process image in SII sync-manager
+ * and PDO categories.  This header turns SlaveDiscoveryManager's deep SII
+ * data into the pump's runtime topology: endpoint keys, raw SM byte sizes,
+ * and bit-exact PDO entry offsets.  Device identities are resolved through
+ * Tether's existing Beckhoff driver registries rather than a second
+ * hand-maintained part-number table.
+ *
+ * SPDX-License-Identifier: Apache-2.0 OR MPL-2.0 */
+#pragma once
+
+#include "tether/ethercat/BeckhoffFleet.hpp"
+#include "tether/ethercat/SlaveDiscoveryManager.hpp"
+
+#include "tether/Beckhoff/AnalogInputTerminal.hpp"
+#include "tether/Beckhoff/AnalogOutputTerminal.hpp"
+#include "tether/Beckhoff/CombinedIoTerminal.hpp"
+#include "tether/Beckhoff/CommTerminal.hpp"
+#include "tether/Beckhoff/CompactDriveTerminal.hpp"
+#include "tether/Beckhoff/DcMotorTerminal.hpp"
+#include "tether/Beckhoff/InputTerminal.hpp"
+#include "tether/Beckhoff/OutputTerminal.hpp"
+#include "tether/Beckhoff/OversamplingTerminal.hpp"
+#include "tether/Beckhoff/PositionInputTerminal.hpp"
+#include "tether/Beckhoff/PowerMeterTerminal.hpp"
+#include "tether/Beckhoff/PulseTrainTerminal.hpp"
+#include "tether/Beckhoff/PwmTerminal.hpp"
+#include "tether/Beckhoff/SafetyTerminal.hpp"
+#include "tether/Beckhoff/StepperTerminal.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <cstdio>
+#include <map>
+#include <fstream>
+#include <sstream>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace tplc::ecpump {
+
+using tether::ethercat::beckhoff::FleetSlaveInfo;
+
+struct PdoEntryMeta {
+    bool     tx = false;
+    uint16_t pdo_index = 0;
+    uint16_t index = 0;
+    uint8_t  subindex = 0;
+    uint8_t  data_type = 0;
+    uint8_t  bit_length = 0;
+    uint32_t bit_offset = 0;   ///< bit offset within the direction's SM image
+};
+
+struct PumpSlaveInfo : FleetSlaveInfo {
+    std::string part;
+    bool siiLayout = false;
+    std::vector<PdoEntryMeta> entries;
+};
+
+inline const EtherCAT::Beckhoff::DeviceIdentity* lookupBeckhoffIdentity(
+    uint32_t product) {
+    using namespace EtherCAT::Beckhoff;
+    auto scan = [&](const auto& arr) -> const DeviceIdentity* {
+        for (const auto& d : arr)
+            if (d.product_code == product) return &d;
+        return nullptr;
+    };
+    if (const auto* d = scan(Devices::kInputTerminals)) return d;
+    if (const auto* d = scan(Devices::kOutputTerminals)) return d;
+    if (const auto* d = scan(Devices::kAnalogInputTerminals)) return d;
+    if (const auto* d = scan(Devices::kAnalogOutputTerminals)) return d;
+    if (const auto* d = scan(Devices::kCombinedIoTerminals)) return d;
+    if (const auto* d = scan(Devices::kCommTerminals)) return d;
+    if (const auto* d = scan(Devices::kPositionInputTerminals)) return d;
+    if (const auto* d = scan(Devices::kOversamplingTerminals)) return d;
+    if (const auto* d = scan(Devices::kSafetyTerminals)) return d;
+    if (const auto* d = scan(Devices::kCompactDriveTerminals)) return d;
+    if (const auto* d = scan(Devices::kStepperTerminals)) return d;
+    if (const auto* d = scan(Devices::kPowerMeterTerminals)) return d;
+    if (const auto* d = scan(Devices::kDcMotorTerminals)) return d;
+    if (const auto* d = scan(Devices::kPwmTerminals)) return d;
+    if (const auto* d = scan(Devices::kPulseTrainTerminals)) return d;
+    return nullptr;
+}
+
+inline std::string lowerPart(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+inline bool looksLikePartToken(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) != 0;
+}
+
+/** Extract a Beckhoff order part (EL3104, EJ1008, EP2318, EK1100, ...)
+    from free-form SII strings such as "EL3104 4Ch. Ana. Input". */
+inline std::string extractPartToken(const std::string& s) {
+    for (size_t i = 0; i + 5 <= s.size(); ++i) {
+        const unsigned char a = static_cast<unsigned char>(s[i]);
+        const unsigned char b = static_cast<unsigned char>(s[i + 1]);
+        if (!std::isupper(a) || !std::isupper(b)) continue;
+        size_t j = i + 2;
+        while (j < s.size() && std::isdigit(static_cast<unsigned char>(s[j]))) ++j;
+        const size_t digits = j - (i + 2);
+        if (digits >= 4 &&
+            (j == s.size() || !looksLikePartToken(s[j]))) {
+            return s.substr(i, j - i);
+        }
+    }
+    return {};
+}
+
+inline std::string fallbackPart(uint32_t product) {
+    char b[32];
+    std::snprintf(b, sizeof b, "P%08X", product);
+    return b;
+}
+
+inline std::string partForSlave(const EtherCAT::DiscoveredSlave& s) {
+    const uint32_t product = s.product_code.value_or(0);
+    if (const auto* d = lookupBeckhoffIdentity(product); d && d->name)
+        return d->name;
+    if (s.order_code)
+        if (const std::string p = extractPartToken(*s.order_code); !p.empty()) return p;
+    if (s.device_name)
+        if (const std::string p = extractPartToken(*s.device_name); !p.empty()) return p;
+    return fallbackPart(product);
+}
+
+inline bool isCouplerSlave(const EtherCAT::DiscoveredSlave& s,
+                           const std::string& part,
+                           uint16_t tx, uint16_t rx) {
+    if (s.product_code &&
+        *s.product_code == tether::ethercat::beckhoff::ids::kEK1100Product)
+        return true;
+    /* EKxxxx devices with no process image are infrastructure couplers/
+       junctions.  EKMxxxx power meters are deliberately not matched. */
+    return tx == 0 && rx == 0 && part.size() >= 6 &&
+           part[0] == 'E' && part[1] == 'K' &&
+           std::isdigit(static_cast<unsigned char>(part[2]));
+}
+
+inline const EtherCAT::SII::SIISyncManager* firstProcessSm(
+    const EtherCAT::DiscoveredSlave& s, uint8_t type, uint8_t* channel) {
+#if TETHER_ENABLE_SII
+    if (!s.sync_managers) return nullptr;
+    for (size_t i = 0; i < s.sync_managers->size() && i < 4; ++i) {
+        const auto& sm = (*s.sync_managers)[i];
+        if (sm.sm_type == type && sm.isEnabled() && sm.length) {
+            if (channel) *channel = static_cast<uint8_t>(i);
+            return &sm;
+        }
+    }
+#endif
+    return nullptr;
+}
+
+inline uint16_t processImageSize(const EtherCAT::DiscoveredSlave& s,
+                                 bool tx) {
+    const uint8_t type = tx ? EtherCAT::SII::SM_TYPE_PROCESS_IN
+                            : EtherCAT::SII::SM_TYPE_PROCESS_OUT;
+    if (const auto* sm = firstProcessSm(s, type, nullptr)) return sm->length;
+    return 0;
+}
+
+
+inline const EtherCAT::Beckhoff::DeviceIdentity* lookupBeckhoffIdentityByName(
+    const std::string& name) {
+    using namespace EtherCAT::Beckhoff;
+    auto scan = [&](const auto& arr) -> const DeviceIdentity* {
+        for (const auto& d : arr)
+            if (d.name && name == d.name) return &d;
+        return nullptr;
+    };
+    if (const auto* d = scan(Devices::kInputTerminals)) return d;
+    if (const auto* d = scan(Devices::kOutputTerminals)) return d;
+    if (const auto* d = scan(Devices::kAnalogInputTerminals)) return d;
+    if (const auto* d = scan(Devices::kAnalogOutputTerminals)) return d;
+    if (const auto* d = scan(Devices::kCombinedIoTerminals)) return d;
+    if (const auto* d = scan(Devices::kCommTerminals)) return d;
+    if (const auto* d = scan(Devices::kPositionInputTerminals)) return d;
+    if (const auto* d = scan(Devices::kOversamplingTerminals)) return d;
+    if (const auto* d = scan(Devices::kSafetyTerminals)) return d;
+    if (const auto* d = scan(Devices::kCompactDriveTerminals)) return d;
+    if (const auto* d = scan(Devices::kStepperTerminals)) return d;
+    if (const auto* d = scan(Devices::kPowerMeterTerminals)) return d;
+    if (const auto* d = scan(Devices::kDcMotorTerminals)) return d;
+    if (const auto* d = scan(Devices::kPwmTerminals)) return d;
+    if (const auto* d = scan(Devices::kPulseTrainTerminals)) return d;
+    return nullptr;
+}
+
+/** Fleet-file parser accepting every terminal identity known to Tether's
+    Beckhoff drivers, not just the eight legacy fixed-layout modules.
+    Non-catalog entries carry identity but zero legacy byte sizes; they are
+    valid only with the SII-derived bring-up path. */
+inline std::vector<FleetSlaveInfo> fleetInfosFromTextAny(
+    const std::string& text, std::string* err = nullptr) {
+    namespace legacy = tether::ethercat::beckhoff::detail;
+    auto fail = [&](const std::string& m) {
+        if (err) *err = m;
+        return std::vector<FleetSlaveInfo>{};
+    };
+    std::vector<FleetSlaveInfo> v;
+    uint8_t coupler = 0;
+    std::map<std::string, int> seen;
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        const size_t h = line.find('#');
+        if (h != std::string::npos) line.resize(h);
+        std::istringstream ls(line);
+        std::string word;
+        if (!(ls >> word)) continue;
+        std::string upper = word;
+        for (char& c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        if (upper.size() >= 5 && upper[0] == 'E' && upper[1] == 'K' &&
+            std::isdigit(static_cast<unsigned char>(upper[2]))) {
+            ++coupler;
+            FleetSlaveInfo ci;
+            ci.chainIndex = v.size();
+            ci.isCoupler = true;
+            ci.coupler = coupler;
+            ci.key = lowerPart(upper) + ".c" + std::to_string(coupler);
+            ci.name = upper + " #" + std::to_string(coupler);
+            ci.vendorId = tether::ethercat::beckhoff::ids::kVendor;
+            if (upper == "EK1100")
+                ci.productCode = tether::ethercat::beckhoff::ids::kEK1100Product;
+            /* Other couplers are not in Tether's terminal-driver registries;
+               product 0 acts as a wildcard in the fleet-file identity check. */
+            v.push_back(std::move(ci));
+            continue;
+        }
+
+        const auto* lt = legacy::fleetModuleType(upper);
+        const auto* id = lookupBeckhoffIdentityByName(upper);
+        if (!lt && !id)
+            return fail("fleet: unknown module type '" + word + "'");
+        if (coupler == 0) coupler = 1;  // coupler-less chains are one segment
+        const std::string part = lt ? lt->name : id->name;
+        const uint32_t product = lt ? lt->product : id->product_code;
+        const std::string baseLower = lowerPart(part) + ".c" + std::to_string(coupler);
+        const int occ = ++seen[baseLower];
+        FleetSlaveInfo mi;
+        mi.chainIndex = v.size();
+        mi.isCoupler = false;
+        mi.coupler = coupler;
+        mi.key = occ == 1 ? baseLower : baseLower + "." + std::to_string(occ);
+        mi.name = part + std::string(" (segment ") + std::to_string(coupler) + ")";
+        mi.vendorId = tether::ethercat::beckhoff::ids::kVendor;
+        mi.productCode = product;
+        if (lt) {
+            mi.diSize = lt->diBytes();
+            mi.doSize = lt->doBytes();
+            mi.aiSize = static_cast<uint16_t>(lt->ai * 2);
+            mi.aoSize = static_cast<uint16_t>(lt->ao * 2);
+            mi.txSize = static_cast<uint16_t>(mi.diSize + mi.aiSize);
+            mi.rxSize = static_cast<uint16_t>(mi.doSize + mi.aoSize);
+            mi.diOff = 0;
+            mi.aiOff = mi.diSize;
+            mi.doOff = 0;
+            mi.aoOff = mi.doSize;
+        }
+        v.push_back(std::move(mi));
+    }
+    if (v.empty()) return fail("fleet: empty description");
+    return v;
+}
+
+inline std::vector<FleetSlaveInfo> fleetInfosFromFileAny(
+    const std::string& path, std::string* err = nullptr) {
+    std::ifstream f(path);
+    if (!f) {
+        if (err) *err = "fleet: cannot open " + path;
+        return {};
+    }
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return fleetInfosFromTextAny(ss.str(), err);
+}
+
+/** Bit-exact entry map for one direction.  Entries are laid out in SII
+    PDO order without the legacy catalog's digital/analog regrouping. */
+inline std::vector<PdoEntryMeta> pdoEntries(const EtherCAT::DiscoveredSlave& s,
+                                            bool tx) {
+#if TETHER_ENABLE_SII
+    std::vector<PdoEntryMeta> out;
+    const uint8_t type = tx ? EtherCAT::SII::SM_TYPE_PROCESS_IN
+                            : EtherCAT::SII::SM_TYPE_PROCESS_OUT;
+    uint8_t channel = 0;
+    if (!firstProcessSm(s, type, &channel)) return out;
+    const auto& pdos = tx ? s.tx_pdos : s.rx_pdos;
+    if (!pdos) return out;
+    uint32_t bit = 0;
+    for (const auto& pdo : *pdos) {
+        if (pdo.sync_manager != channel) continue;
+        for (const auto& e : pdo.entries) {
+            if (e.bit_length) {
+                out.push_back({tx, pdo.pdo_index, e.index, e.subindex,
+                               e.data_type, e.bit_length, bit});
+            }
+            bit += e.bit_length;
+        }
+    }
+    return out;
+#else
+    (void)s; (void)tx;
+    return {};
+#endif
+}
+
+/** Build endpoint topology directly from deep SII discovery.  Every slave
+    with a parseable process-data SII is supported; no fleet-module catalog
+    gate is applied. */
+inline std::vector<PumpSlaveInfo> pumpTopologyFromSii(
+    const std::vector<EtherCAT::DiscoveredSlave>& found) {
+    std::vector<PumpSlaveInfo> out;
+    out.reserve(found.size());
+    unsigned couplers = 0;
+    std::map<std::string, unsigned> occurrences;
+    for (size_t i = 0; i < found.size(); ++i) {
+        const auto& s = found[i];
+        PumpSlaveInfo inf;
+        inf.chainIndex = i;
+        inf.vendorId = s.vendor_id.value_or(0);
+        inf.productCode = s.product_code.value_or(0);
+        inf.txSize = processImageSize(s, true);
+        inf.rxSize = processImageSize(s, false);
+        inf.siiLayout = s.sync_managers.has_value();
+        inf.entries = pdoEntries(s, true);
+        const auto rxEntries = pdoEntries(s, false);
+        inf.entries.insert(inf.entries.end(), rxEntries.begin(), rxEntries.end());
+
+        const std::string part = partForSlave(s);
+        inf.part = part;
+        inf.isCoupler = isCouplerSlave(s, part, inf.txSize, inf.rxSize);
+        if (inf.isCoupler) {
+            ++couplers;
+            inf.coupler = static_cast<uint8_t>(couplers);
+            inf.key = lowerPart(part) + ".c" + std::to_string(couplers);
+            inf.name = part + " #" + std::to_string(couplers);
+        } else {
+            const unsigned group = couplers ? couplers : 1;
+            inf.coupler = static_cast<uint8_t>(group);
+            const std::string base = lowerPart(part) + ".c" + std::to_string(group);
+            const unsigned occ = ++occurrences[base];
+            inf.key = occ == 1 ? base : base + "." + std::to_string(occ);
+            inf.name = part;
+            if (s.device_name && *s.device_name != part)
+                inf.name += " — " + *s.device_name;
+        }
+        /* The legacy fields are intentionally zero for SII layouts: using
+           them would falsely claim packed DI/int16-AI semantics.  Entry
+           metadata above is the authoritative shape. */
+        out.push_back(std::move(inf));
+    }
+    return out;
+}
+
+inline std::vector<PumpSlaveInfo> pumpTopologyFromLegacy(
+    const std::vector<FleetSlaveInfo>& legacy) {
+    std::vector<PumpSlaveInfo> out;
+    out.reserve(legacy.size());
+    for (const auto& inf : legacy) {
+        PumpSlaveInfo p;
+        static_cast<FleetSlaveInfo&>(p) = inf;
+        p.part = inf.isCoupler ? "EK1100" : inf.name.substr(0, inf.name.find(" ("));
+        out.push_back(std::move(p));
+    }
+    return out;
+}
+
+/** True when every discovered slave exposed a parseable SII category
+    section.  Empty category lists count as parseable (couplers may have
+    no process-data SM), but a missing optional means the deep read failed. */
+inline bool deepSiiUsable(const std::vector<EtherCAT::DiscoveredSlave>& found) {
+    if (found.empty()) return false;
+    bool anyProcessImage = false;
+    for (const auto& s : found) {
+        if (!s.vendor_id || !s.product_code || !s.sync_managers)
+            return false;
+        anyProcessImage = anyProcessImage ||
+            processImageSize(s, true) || processImageSize(s, false);
+    }
+    /* The legacy emulator exposes identity but no SII category sections at
+       all.  Treat "every category list parsed but empty" as unavailable so
+       the fixed-layout emulator path remains usable. */
+    return anyProcessImage;
+}
+
+} // namespace tplc::ecpump

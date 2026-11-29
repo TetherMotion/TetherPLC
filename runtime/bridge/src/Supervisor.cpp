@@ -1,4 +1,5 @@
 #include <tplc/bridge/Supervisor.hpp>
+#include "logging/Logger.hpp"
 #include <tplc/bridge/ImageServer.hpp>
 #include <tplc/tplc_image.h>
 #include <csignal>
@@ -32,7 +33,15 @@ int Supervisor::tick(ImageServer* img, uint64_t now_ns) {
         if (r == pid_) {
             last_exit_ = WIFEXITED(st) ? WEXITSTATUS(st)
                        : WIFSIGNALED(st) ? 128 + WTERMSIG(st) : 1;
-            fprintf(stderr, "supervisor: child %d exit %d\n",
+            if (last_exit_ == 0)
+                TETHER_LOGI("tplc-bridge",
+                    "plc child pid {} exited cleanly (status 0)",
+                    (int)pid_);
+            else
+                TETHER_LOGW("tplc-bridge",
+                    "plc child pid {} exited with status {} — will "
+                    "respawn per policy unless the restart rate cap "
+                    "trips",
                     (int)pid_, last_exit_);
             pid_ = -1;
         } else if (img && cfg_.hb_timeout_ms && img->plcStatus()) {
@@ -41,9 +50,12 @@ int Supervisor::tick(ImageServer* img, uint64_t now_ns) {
             if (hb && now_ns > hb) {
                 uint64_t stale_ms = (now_ns - hb) / 1000000ull;
                 if (stale_ms > cfg_.hb_timeout_ms) {
-                    fprintf(stderr,
-                            "supervisor: plc hb stale %llums — kill\n",
-                            (unsigned long long)stale_ms);
+                    TETHER_LOGW("tplc-bridge",
+                        "plc heartbeat stale for {} ms — the cyclic "
+                        "task stopped ticking although the status "
+                        "word still claims RUN; killing the child so "
+                        "the restart path can bring back a live one",
+                        (unsigned long long)stale_ms);
                     kill(pid_, SIGKILL);
                 }
             }
@@ -59,7 +71,10 @@ int Supervisor::tick(ImageServer* img, uint64_t now_ns) {
            now_ns - restarts_.front() > 60ull * 1000 * 1000 * 1000)
         restarts_.pop_front();
     if (restarts_.size() >= cfg_.restart_max) {
-        fprintf(stderr, "supervisor: restart rate cap hit\n");
+        TETHER_LOGE("tplc-bridge",
+            "restart rate cap hit — the plc child keeps dying; "
+            "giving up instead of crash-looping. Read the child\'s "
+            "own log output above for the root cause");
         gave_up_ = true;
         return 2;
     }

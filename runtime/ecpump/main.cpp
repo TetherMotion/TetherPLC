@@ -35,6 +35,8 @@
 
 #include "common/BeckhoffFleet.hpp"
 #include "common/EthercatFleetMaster.hpp"
+#include "PumpTopology.hpp"
+#include "SiiProcessTerminal.hpp"
 
 #include "tether/io/Registry.hpp"
 #include "tether/io/SchemaCatalog.hpp"
@@ -168,6 +170,8 @@ struct TopoSlave {
     unsigned     di = 0, dout = 0, ai = 0, ao = 0;
     unsigned     tx = 0, rx = 0;
     bool         supported = true;
+    bool         sii_layout = false;
+    std::vector<tplc::ecpump::PdoEntryMeta> entries;
 };
 
 std::string jsonEscape(const std::string& s) {
@@ -196,16 +200,16 @@ std::string jsonEscape(const std::string& s) {
    the SII identity scan (every discovered node, in order).  Nodes the
    catalog can't resolve contribute supported=false rows.             */
 std::vector<TopoSlave> topoSlaves(
-    const std::vector<tether::ethercat::beckhoff::FleetSlaveInfo>& infos,
+    const std::vector<tplc::ecpump::PumpSlaveInfo>& infos,
     const std::vector<EtherCAT::DiscoveredSlave>& found) {
     namespace d = tether::ethercat::beckhoff::detail;
     std::vector<TopoSlave> out;
     out.reserve(found.size());
-    size_t j = 0;   /* infos cursor — supported nodes only */
     for (size_t i = 0; i < found.size(); ++i) {
         const auto& s = found[i];
         const uint32_t product = s.product_code.value_or(0);
-        const bool supported =
+        const auto* inf = i < infos.size() ? &infos[i] : nullptr;
+        const bool cataloged =
             d::fleetIsCouplerProduct(product) ||
             d::fleetModuleForProduct(product) != nullptr;
 
@@ -216,17 +220,20 @@ std::vector<TopoSlave> topoSlaves(
         t.rev      = s.revision_number.value_or(0);
         t.serial   = s.serial_number.value_or(0);
         t.name     = s.device_name.value_or("");
-        t.supported = supported;
-        if (supported && j < infos.size()) {
-            const auto& inf = infos[j++];
-            t.coupler     = inf.isCoupler;
-            t.coupler_idx = inf.coupler;
-            t.key         = inf.key;
-            t.tx          = inf.txSize;
-            t.rx          = inf.rxSize;
-            t.part        = inf.isCoupler
-                ? "EK1100"
-                : inf.name.substr(0, inf.name.find(" ("));
+        t.supported = inf && (cataloged || inf->siiLayout);
+        if (inf) {
+            t.coupler     = inf->isCoupler;
+            t.coupler_idx = inf->coupler;
+            t.key         = inf->key;
+            t.tx          = inf->txSize;
+            t.rx          = inf->rxSize;
+            t.sii_layout  = inf->siiLayout;
+            t.entries     = inf->entries;
+            t.part        = inf->part.empty()
+                ? (inf->siiLayout ? tplc::ecpump::partForSlave(s)
+                                  : inf->isCoupler ? "EK1100"
+                                    : inf->name.substr(0, inf->name.find(" (")))
+                : inf->part;
             if (const auto* m = d::fleetModuleType(t.part)) {
                 t.di = m->di;  t.dout = m->dout;
                 t.ai = m->ai;  t.ao   = m->ao;
@@ -239,7 +246,7 @@ std::vector<TopoSlave> topoSlaves(
 
 void writeTopologyArtifact(const std::filesystem::path& simdir,
                            const std::vector<TopoSlave>& slaves) {
-    std::string topo = "{\"v\":2,\"slaves\":[";
+    std::string topo = "{\"v\":3,\"slaves\":[";
     for (size_t i = 0; i < slaves.size(); ++i) {
         const auto& s = slaves[i];
         if (i) topo += ',';
@@ -259,7 +266,24 @@ void writeTopologyArtifact(const std::filesystem::path& simdir,
             ",\"ao\":" + std::to_string(s.ao) +
             ",\"tx\":" + std::to_string(s.tx) +
             ",\"rx\":" + std::to_string(s.rx) +
-            ",\"supported\":" + (s.supported ? "true" : "false") + "}";
+            ",\"supported\":" + (s.supported ? "true" : "false") +
+            ",\"sii\":" + (s.sii_layout ? "true" : "false");
+        if (!s.entries.empty()) {
+            topo += ",\"entries\":[";
+            for (size_t k = 0; k < s.entries.size(); ++k) {
+                const auto& e = s.entries[k];
+                if (k) topo += ',';
+                topo += "{\"dir\":\"" + std::string(e.tx ? "tx" : "rx") + "\"" +
+                    ",\"pdo\":" + std::to_string(e.pdo_index) +
+                    ",\"index\":" + std::to_string(e.index) +
+                    ",\"sub\":" + std::to_string(e.subindex) +
+                    ",\"type\":" + std::to_string(e.data_type) +
+                    ",\"bits\":" + std::to_string(e.bit_length) +
+                    ",\"bitoff\":" + std::to_string(e.bit_offset) + "}";
+            }
+            topo += "]";
+        }
+        topo += "}";
     }
     topo += "]}";
     const auto tp = std::filesystem::path(simdir) / ".topology";
@@ -271,7 +295,7 @@ void writeTopologyArtifact(const std::filesystem::path& simdir,
    from resolved infos so a scan alone can publish it (no bring-up).  */
 void writeBusCatalogArtifact(
     const std::filesystem::path& simdir,
-    const std::vector<tether::ethercat::beckhoff::FleetSlaveInfo>& infos) {
+    const std::vector<tplc::ecpump::PumpSlaveInfo>& infos) {
     std::string cat = "# tplc-ec-pump bus catalog v1\n";
     for (const auto& inf : infos) {
         if (inf.isCoupler) continue;
@@ -283,6 +307,19 @@ void writeBusCatalogArtifact(
     const auto bp = std::filesystem::path(simdir) / ".bus";
     writeFileAtomic(bp, reinterpret_cast<const uint8_t*>(cat.data()),
                     cat.size());
+}
+
+EtherCAT::DiscoveryOptions deepDiscoveryOptions() {
+    return {
+        EtherCAT::DiscoveryOption::VendorId,
+        EtherCAT::DiscoveryOption::ProductCode,
+        EtherCAT::DiscoveryOption::RevisionNumber,
+        EtherCAT::DiscoveryOption::SerialNumber,
+        EtherCAT::DiscoveryOption::DeviceNames,
+        EtherCAT::DiscoveryOption::SyncManagers,
+        EtherCAT::DiscoveryOption::TxPDOs,
+        EtherCAT::DiscoveryOption::RxPDOs,
+        EtherCAT::DiscoveryOption::MailboxConfig};
 }
 
 } // namespace
@@ -389,47 +426,51 @@ int main(int argc, char** argv) {
        it for slow-booting chains after power-on)                 */
     fm.master().setDiscoveryTimeoutMs(scanTimeoutMs);
 
-    /* fleet topology: default two-coupler fleet, a line-based
-       --fleet FILE, or --fleet auto / --scan resolving the chain
-       from the bus itself (EK1100/ELxxxx per discovered slave).   */
-    std::vector<tether::ethercat::beckhoff::FleetSlaveInfo> infos;
+    /* Topology resolution.  The preferred model is SII-derived: deep
+       discovery reads each slave's sync-manager and PDO categories and the
+       pump maps exactly those byte regions.  The legacy fleet catalog stays
+       as a compatibility fallback for the existing emulator, whose SII does
+       not carry category data. */
+    namespace d = tether::ethercat::beckhoff::detail;
+    std::vector<tether::ethercat::beckhoff::FleetSlaveInfo> legacyInfos;
+    std::vector<tplc::ecpump::PumpSlaveInfo> infos;
+    std::vector<EtherCAT::DiscoveredSlave> discovered;
+    std::vector<std::unique_ptr<tplc::ecpump::SiiProcessTerminal>> terminals;
+    bool useSiiLayout = false;
+    int n = 0;
+
+    auto scanDeep = [&]() {
+        return fm.master().discovery().discover(deepDiscoveryOptions());
+    };
+    auto scanFailed = [&]() {
+        if (iface.empty())
+            TETHER_LOGE(TAG,
+                "no slaves discovered — discovery broadcasts to {}:{} "
+                "went unanswered for the whole {} ms budget. Check that "
+                "the slave chain (or emulator) is running there",
+                peer, port, scanTimeoutMs);
+        else
+            TETHER_LOGE(TAG,
+                "no slaves discovered on '{}' — nothing answered the "
+                "discovery broadcast within {} ms: check wiring, slave "
+                "power, and interface selection",
+                iface, scanTimeoutMs);
+    };
+
     if (scanOnly || fleetPath == "auto") {
         TETHER_LOGI(TAG,
-            "scanning the bus{}: broadcasting a BRD (broadcast-read) "
-            "frame that every slave increments as it passes through — "
-            "the final working counter is the slave count — then "
-            "reading each slave's SII identity block (vendor, product, "
-            "revision, serial, name). Present slaves answer within "
-            "milliseconds; the scan gives up after {} ms",
-            scanOnly ? " (--scan)" : " (--fleet auto)", scanTimeoutMs);
-        namespace d = tether::ethercat::beckhoff::detail;
-        auto found = fm.master().discovery().discover({
-            EtherCAT::DiscoveryOption::VendorId,
-            EtherCAT::DiscoveryOption::ProductCode,
-            EtherCAT::DiscoveryOption::RevisionNumber,
-            EtherCAT::DiscoveryOption::SerialNumber,
-            EtherCAT::DiscoveryOption::DeviceNames});
+            "scanning the bus{} with deep SII discovery (identity, "
+            "sync managers, TxPDO/RxPDO entries, mailbox)",
+            scanOnly ? " (--scan)" : " (--fleet auto)");
+        auto found = scanDeep();
         if (found.empty()) {
-            if (iface.empty())
-                TETHER_LOGE(TAG,
-                    "no slaves discovered — discovery broadcasts to "
-                    "{}:{} went unanswered for the whole {} ms budget. "
-                    "The link itself opened fine, so this means "
-                    "nothing is answering at the other end: check that "
-                    "the slave chain (or emulator) is actually running "
-                    "there and that the host:port are correct",
-                    peer, port, scanTimeoutMs);
-            else
-                TETHER_LOGE(TAG,
-                    "no slaves discovered on '{}' — the link is up "
-                    "but nothing answered the discovery broadcast "
-                    "within {} ms: check wiring, slave power, and "
-                    "that this NIC is really the one the chain is "
-                    "attached to",
-                    iface, scanTimeoutMs);
+            scanFailed();
             fm.close();
             return 1;
         }
+
+        /* Keep the legacy scan reduction for fleet-file compatibility and
+           for the old emulator fallback. */
         std::vector<d::FleetScanSlave> ss;
         ss.reserve(found.size());
         for (const auto& s : found) {
@@ -440,215 +481,253 @@ int main(int argc, char** argv) {
             ss.push_back(std::move(e));
         }
         const auto sr = d::fleetTextFromScan(ss);
-        if (scanOnly) {
-            /* table on stderr, fleet text on stdout so
-               `tplc-ec-pump --scan > fleet.txt` just works       */
-            TETHER_LOGI(TAG,
-                "scan result: {} slave(s) — {} coupler(s), {} "
-                "module(s); each row below shows the identity the "
-                "slave reported and the catalog part it resolves to",
-                found.size(), sr.couplers, sr.modules);
+        const bool deep = tplc::ecpump::deepSiiUsable(found);
+
+        std::string fleetText;
+        if (deep) {
+            infos = tplc::ecpump::pumpTopologyFromSii(found);
+            size_t nc = 0, nm = 0;
             for (size_t i = 0; i < found.size(); ++i) {
-                const auto& s = found[i];
+                const std::string part = tplc::ecpump::partForSlave(found[i]);
+                fleetText += part + "\n";
+                if (infos[i].isCoupler) ++nc; else ++nm;
+                TETHER_LOGI(TAG,
+                    "  {:>2}  {} vendor=0x{:08X} product=0x{:08X} "
+                    "rev=0x{:08X} serial={} tx={}B rx={}B entries={}",
+                    i, part, ss[i].vendor, ss[i].product,
+                    found[i].revision_number.value_or(0),
+                    found[i].serial_number.value_or(0),
+                    infos[i].txSize, infos[i].rxSize, infos[i].entries.size());
+            }
+            TETHER_LOGI(TAG,
+                "scan result: {} slave(s) — {} coupler(s), {} module(s); "
+                "all process images resolved from the slaves' own SII "
+                "PDO descriptions",
+                found.size(), nc, nm);
+        } else {
+            legacyInfos = d::fleetInfosFromText(sr.text);
+            infos = tplc::ecpump::pumpTopologyFromLegacy(legacyInfos);
+            fleetText = sr.text;
+            TETHER_LOGW(TAG,
+                "deep SII process-data categories are unavailable on at "
+                "least one slave; falling back to the legacy fixed-layout "
+                "catalog model");
+            for (size_t i = 0; i < found.size(); ++i) {
                 const auto& id = ss[i];
                 const char* part = "?";
                 char unk[80];
-                if (d::fleetIsCouplerProduct(id.product)) {
-                    part = "EK1100 (coupler)";
-                } else if (const auto* t =
-                           d::fleetModuleForProduct(id.product)) {
-                    part = t->name;
-                } else {
+                if (d::fleetIsCouplerProduct(id.product)) part = "EK1100 (coupler)";
+                else if (const auto* t = d::fleetModuleForProduct(id.product)) part = t->name;
+                else {
                     std::snprintf(unk, sizeof unk,
-                        "UNKNOWN vendor=0x%08X product=0x%08X",
-                        id.vendor, id.product);
+                        "UNKNOWN vendor=0x%08X product=0x%08X", id.vendor, id.product);
                     part = unk;
                 }
                 TETHER_LOGI(TAG,
-                    "  {:>2}  vendor=0x{:08X} product=0x{:08X} "
-                    "rev=0x{:08X} serial={}  {}",
+                    "  {:>2}  vendor=0x{:08X} product=0x{:08X} rev=0x{:08X} serial={}  {}",
                     i, id.vendor, id.product,
-                    s.revision_number.value_or(0),
-                    s.serial_number.value_or(0), part);
+                    found[i].revision_number.value_or(0),
+                    found[i].serial_number.value_or(0), part);
             }
+        }
+
+        if (scanOnly) {
             if (!fleetOut.empty()) {
                 if (FILE* f = std::fopen(fleetOut.c_str(), "wb")) {
-                    std::fwrite(sr.text.data(), 1, sr.text.size(), f);
+                    std::fwrite(fleetText.data(), 1, fleetText.size(), f);
                     std::fclose(f);
                     TETHER_LOGI(TAG,
-                        "fleet description written to {} — pass it to "
-                        "future runs as --fleet {} to skip "
-                        "rediscovery",
-                        fleetOut, fleetOut);
+                        "fleet description written to {} — note that the "
+                        "authoritative process-image layout is in "
+                        "<simdir>/.topology; use --fleet auto for SII-derived bring-up",
+                        fleetOut);
                 } else {
                     TETHER_LOGE(TAG,
                         "cannot write fleet description to {} — check "
-                        "the path exists and is writable",
-                        fleetOut);
+                        "the path exists and is writable", fleetOut);
                 }
             } else {
-                std::fputs(sr.text.c_str(), stdout);
+                std::fputs(fleetText.c_str(), stdout);
                 std::fflush(stdout);
             }
-            /* publish the same artifacts the pump path does — a scan
-               alone feeds the IDE's bus tree + pdo endpoint checks   */
-            {
-                const auto scanInfos =
-                    d::fleetInfosFromText(sr.text);
-                writeFileAtomic(
-                    std::filesystem::path(simdir) / ".fleet",
-                    reinterpret_cast<const uint8_t*>(sr.text.data()),
-                    sr.text.size());
-                writeTopologyArtifact(simdir,
-                                      topoSlaves(scanInfos, found));
-                if (!scanInfos.empty())
-                    writeBusCatalogArtifact(simdir, scanInfos);
+            writeFileAtomic(std::filesystem::path(simdir) / ".fleet",
+                reinterpret_cast<const uint8_t*>(fleetText.data()), fleetText.size());
+            writeTopologyArtifact(simdir, topoSlaves(infos, found));
+            if (!infos.empty()) writeBusCatalogArtifact(simdir, infos);
+            if (!deep) {
+                for (const auto& u : sr.unknown)
+                    TETHER_LOGW(TAG,
+                        "slave vendor=0x{:08X} product=0x{:08X} is not in "
+                        "the legacy fallback catalog and did not expose a "
+                        "usable deep SII layout",
+                        u.vendor, u.product);
             }
-            for (const auto& u : sr.unknown)
-                TETHER_LOGW(TAG,
-                    "slave vendor=0x{:08X} product=0x{:08X} is not in "
-                    "the Beckhoff catalog — its PDO layout is unknown, "
-                    "so it cannot be mapped; extend the catalog in "
-                    "Tether's BeckhoffFleet or it stays unusable",
-                    u.vendor, u.product);
             fm.close();
-            return sr.unknown.empty() ? 0 : 1;
+            return deep || sr.unknown.empty() ? 0 : 1;
         }
-        if (!sr.unknown.empty()) {
-            for (const auto& u : sr.unknown)
+
+        if (!deep) {
+            if (!sr.unknown.empty()) {
+                for (const auto& u : sr.unknown)
+                    TETHER_LOGE(TAG,
+                        "--fleet auto: slave vendor=0x{:08X} product=0x{:08X} "
+                        "is neither deep-SII-described nor in the legacy "
+                        "fallback catalog — cannot map its process data",
+                        u.vendor, u.product);
+                fm.close();
+                return 1;
+            }
+            std::string ferr;
+            legacyInfos = d::fleetInfosFromText(sr.text, &ferr);
+            if (legacyInfos.empty()) {
                 TETHER_LOGE(TAG,
-                    "--fleet auto: slave vendor=0x{:08X} "
-                    "product=0x{:08X} is not in the Beckhoff catalog "
-                    "— without a catalog entry its PDO byte layout is "
-                    "unknown and the pump cannot map its process data",
-                    u.vendor, u.product);
-            TETHER_LOGE(TAG,
-                "refusing to pump a partially-unknown fleet: extend "
-                "the catalog in Tether's BeckhoffFleet for the "
-                "terminal(s) above, or write a --fleet FILE that "
-                "describes only the slaves you actually need");
-            fm.close();
-            return 1;
+                    "the scanned legacy fleet description failed to parse: {}",
+                    ferr);
+                fm.close();
+                return 1;
+            }
+            infos = tplc::ecpump::pumpTopologyFromLegacy(legacyInfos);
+        } else {
+            useSiiLayout = true;
+            discovered = std::move(found);
         }
-        std::string ferr;
-        infos = d::fleetInfosFromText(sr.text, &ferr);
-        if (infos.empty()) {
-            TETHER_LOGE(TAG,
-                "the just-scanned fleet description failed to parse "
-                "back — this is a pump-internal inconsistency, please "
-                "report it: {}",
-                ferr);
-            fm.close();
-            return 1;
-        }
-        TETHER_LOGI(TAG,
-            "autodiscovered {} slave(s) ({} coupler(s), {} module(s)) "
-            "— every node resolved to a catalog part, so no fleet "
-            "file is needed; the resolved description is published "
-            "to <simdir>/.fleet for reuse and inspection",
-            found.size(), sr.couplers, sr.modules);
-    } else if (fleetPath.empty()) {
-        infos = tether::ethercat::beckhoff::fleetInfos();
     } else {
         std::string ferr;
-        infos = tether::ethercat::beckhoff::detail::fleetInfosFromFile(
-            fleetPath, &ferr);
-        if (infos.empty()) {
+        legacyInfos = fleetPath.empty()
+            ? tether::ethercat::beckhoff::fleetInfos()
+            : tplc::ecpump::fleetInfosFromFileAny(fleetPath, &ferr);
+        if (legacyInfos.empty()) {
             TETHER_LOGE(TAG,
-                "cannot use fleet file '{}': {} — the file is a "
-                "line-based list of catalog part names (EK1100, "
-                "EL1004, …) in physical chain order, e.g. as written "
-                "by a previous scan",
+                "cannot use fleet file '{}': {} — expected a line-based "
+                "list of catalog part names in physical chain order",
                 fleetPath, ferr);
             return 1;
         }
+
+        /* Real terminals expose their actual layout in SII.  Probe for it
+           even in --fleet FILE mode: the file then acts as an identity/
+           ordering constraint, not as the process-image model. */
+        auto probe = scanDeep();
+        if (!probe.empty() && tplc::ecpump::deepSiiUsable(probe)) {
+            int bad = 0;
+            if (probe.size() != legacyInfos.size()) {
+                TETHER_LOGE(TAG,
+                    "fleet description has {} node(s) but the bus has {} — "
+                    "topology mismatch", legacyInfos.size(), probe.size());
+                return 1;
+            }
+            for (size_t i = 0; i < probe.size(); ++i) {
+                const auto& want = legacyInfos[i];
+                const auto& got = probe[i];
+                const bool ok = got.vendor_id && got.product_code &&
+                    *got.vendor_id == want.vendorId &&
+                    (want.productCode == 0 ||
+                     *got.product_code == want.productCode);
+                TETHER_LOGI(TAG,
+                    "  slave {}: expect {} vendor=0x{:08X} product=0x{:08X} — "
+                    "found vendor=0x{:08X} product=0x{:08X}  {}",
+                    i, want.name, want.vendorId, want.productCode,
+                    got.vendor_id.value_or(0), got.product_code.value_or(0),
+                    ok ? "OK" : "MISMATCH");
+                if (!ok) ++bad;
+            }
+            if (bad) {
+                TETHER_LOGE(TAG,
+                    "{} identity check(s) failed — fix the fleet file or "
+                    "use --fleet auto to adopt the bus as scanned", bad);
+                return 1;
+            }
+            useSiiLayout = true;
+            discovered = std::move(probe);
+            infos = tplc::ecpump::pumpTopologyFromSii(discovered);
+            TETHER_LOGI(TAG,
+                "using SII-derived process images for {} slave(s); the "
+                "legacy catalog layout is only a compatibility fallback",
+                discovered.size());
+        } else {
+            bool needsSii = false;
+            for (const auto& inf : legacyInfos)
+                if (!inf.isCoupler && !inf.txSize && !inf.rxSize)
+                    needsSii = true;
+            if (needsSii) {
+                TETHER_LOGE(TAG,
+                    "the fleet file names terminals outside the legacy "
+                    "fixed-layout catalog, but the bus did not expose deep "
+                    "SII process-data categories; cannot infer their PDO "
+                    "byte layout");
+                return 1;
+            }
+            infos = tplc::ecpump::pumpTopologyFromLegacy(legacyInfos);
+        }
     }
 
-    std::vector<EtherCAT::DiscoveredSlave> discovered;
-    const int n = fm.bringUp(infos, &discovered);
-    if (n < 0 || static_cast<size_t>(n) != infos.size()) {
-        TETHER_LOGE(TAG,
-            "bring-up failed: {} of {} slave(s) reached a usable "
-            "state — the fleet-master log above shows which "
-            "transition (mailbox config, PRE_OP, SAFEOP, OP) failed "
-            "and why; most often this is a wiring/power issue on one "
-            "terminal or a slave rejecting the mailbox configuration",
-            n, infos.size());
-        return 1;
-    }
-    /* Identity check: the fleet description (--fleet auto/FILE or the
-       built-in default) must agree with the physical slaves on vendor
-       and product, because the PDO byte layouts this pump publishes
-       are per product type — a mismatch would wire process data into
-       the wrong bytes.  Revision is reported but NOT enforced: real
-       Beckhoff hardware ships in many revisions whose cataloged PDO
-       layouts are backward compatible (the old kRevision equality
-       check only ever passed for the emulated slave chain).        */
-    TETHER_LOGI(TAG,
-        "identity check — comparing the fleet description against "
-        "what the slaves actually report, because PDO byte layouts "
-        "are per product type: a wrong part at any position would "
-        "wire process data into the wrong bytes");
-    int identityFails = 0;
-    for (size_t i = 0; i < discovered.size() && i < infos.size(); ++i) {
-        const auto& d = discovered[i];
-        const auto& inf = infos[i];
-        const uint32_t gotV = d.vendor_id.value_or(0);
-        const uint32_t gotP = d.product_code.value_or(0);
-        const uint32_t gotR = d.revision_number.value_or(0);
-        const bool vOk = d.vendor_id && *d.vendor_id == inf.vendorId;
-        const bool pOk = d.product_code && *d.product_code == inf.productCode;
+    if (!useSiiLayout) {
+        n = fm.bringUp(legacyInfos, &discovered);
+        if (n < 0 || static_cast<size_t>(n) != legacyInfos.size()) {
+            TETHER_LOGE(TAG,
+                "legacy bring-up failed: {} of {} slave(s) reached a usable "
+                "state — check the fleet-master transition log above",
+                n, legacyInfos.size());
+            return 1;
+        }
+        int identityFails = 0;
+        for (size_t i = 0; i < discovered.size() && i < legacyInfos.size(); ++i) {
+            const auto& dd = discovered[i];
+            const auto& inf = legacyInfos[i];
+            const bool vOk = dd.vendor_id && *dd.vendor_id == inf.vendorId;
+            const bool pOk = dd.product_code && *dd.product_code == inf.productCode;
+            if (!vOk || !pOk) {
+                TETHER_LOGE(TAG,
+                    "slave {} identity mismatch: expected {} vendor=0x{:08X} "
+                    "product=0x{:08X}, found vendor=0x{:08X} product=0x{:08X}",
+                    i, inf.name, inf.vendorId, inf.productCode,
+                    dd.vendor_id.value_or(0), dd.product_code.value_or(0));
+                ++identityFails;
+            }
+        }
+        if (identityFails) return 1;
+    } else {
+        /* Generic bring-up through Tether's TerminalBase steps: mailbox from
+           SII, SM programming, PRE-OP, raw position-addressed PDO registration,
+           then live exchange while SAFE-OP/OP complete. */
+        terminals.reserve(discovered.size());
+        for (const auto& ds : discovered) {
+            auto t = std::make_unique<tplc::ecpump::SiiProcessTerminal>(fm.master(), ds);
+            if (auto r = t->preparePosition(); !r) {
+                TETHER_LOGE(TAG,
+                    "slave {} SII bring-up preparation failed: {} — the "
+                    "slave's SII process-data description could not be "
+                    "programmed",
+                    ds.index, EtherCAT::Beckhoff::errorToString(r.error()));
+                return 1;
+            }
+            terminals.push_back(std::move(t));
+        }
+        fm.startExchangeThread();
+        for (auto& t : terminals) {
+            if (auto r = t->enterSafeOp(); !r) {
+                TETHER_LOGE(TAG,
+                    "slave {} failed PRE_OP→SAFE_OP: {}",
+                    t->slaveIndex(), EtherCAT::Beckhoff::errorToString(r.error()));
+                return 1;
+            }
+        }
+        for (auto& t : terminals) {
+            if (auto r = t->requestOp(5000); !r) {
+                TETHER_LOGE(TAG,
+                    "slave {} failed SAFE_OP→OP: {} (AL status 0x{:04X})",
+                    t->slaveIndex(), EtherCAT::Beckhoff::errorToString(r.error()),
+                    t->lastAlStatusCode());
+                return 1;
+            }
+        }
+        n = static_cast<int>(terminals.size());
         TETHER_LOGI(TAG,
-            "  slave {}: expect {} vendor=0x{:08X} product=0x{:08X} — "
-            "found vendor=0x{:08X} product=0x{:08X} rev=0x{:08X}  {}",
-            i, inf.name, inf.vendorId, inf.productCode,
-            gotV, gotP, gotR, (vOk && pOk) ? "OK" : "MISMATCH");
-        if (!vOk)
-            TETHER_LOGE(TAG,
-                "    vendor differs: expected 0x{:08X} ({}), the bus "
-                "has 0x{:08X} — {}",
-                inf.vendorId,
-                inf.vendorId == beckhoff_ids::kVendor ? "Beckhoff"
-                                                      : "fleet file",
-                gotV,
-                gotV == beckhoff_ids::kVendor
-                    ? "the slave IS Beckhoff, so the fleet file lists "
-                      "the wrong device at this position"
-                    : "a non-Beckhoff (or unexpected) slave sits at "
-                      "this position");
-        if (!pOk)
-            TETHER_LOGE(TAG,
-                "    product differs: expected 0x{:08X} ({}), the bus "
-                "has 0x{:08X} — the terminal at this position is a "
-                "different type than the fleet description assumes",
-                inf.productCode, inf.name, gotP);
-        if (gotR != beckhoff_ids::kRevision)
-            TETHER_LOGI(TAG,
-                "    note: revision 0x{:08X} differs from the emulator "
-                "reference 0x{:08X} — informational only, hardware "
-                "revisions are backward compatible for the cataloged "
-                "PDO layouts",
-                gotR, beckhoff_ids::kRevision);
-        if (!vOk || !pOk) ++identityFails;
+            "{} slave(s) in OP using bit-exact SII process-image layouts; "
+            "publishing raw TxPDO SM images and feeding raw RxPDO SM images "
+            "at {} Hz",
+            n, hz);
     }
-    if (identityFails) {
-        TETHER_LOGE(TAG,
-            "{} identity check(s) failed — the fleet description must "
-            "match the physical slaves exactly, because PDO byte "
-            "layouts are per product type and a mismatch would wire "
-            "process data to the wrong bytes. "
-            "fix: re-scan the bus (tplc scan or the IDE scan button) "
-            "to regenerate <simdir>/.fleet from the hardware as-is, "
-            "or edit the fleet file to match what is actually "
-            "connected",
-            identityFails);
-        return 1;
-    }
-    TETHER_LOGI(TAG,
-        "{} slave(s) in OP — the fleet is operational; publishing "
-        "TxPDO images to <key>.tx files and feeding <key>.rx files "
-        "to the slaves at {} Hz",
-        n, hz);
 
     // PDO entry map for every I/O module (couplers carry no process data).
     std::vector<PdoLink> links;
@@ -686,7 +765,9 @@ int main(int argc, char** argv) {
                   pdo= endpoint checks consume it.                */
     {
         namespace d = tether::ethercat::beckhoff::detail;
-        const std::string ftext = d::fleetTextFromInfos(infos);
+        std::string ftext;
+        for (const auto& inf : infos)
+            ftext += (inf.part.empty() ? inf.name : inf.part) + "\n";
         const auto fp = std::filesystem::path(simdir) / ".fleet";
         writeFileAtomic(fp,
             reinterpret_cast<const uint8_t*>(ftext.data()),
