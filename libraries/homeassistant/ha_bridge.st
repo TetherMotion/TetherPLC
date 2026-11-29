@@ -33,6 +33,11 @@
 //   6 event         HA->PLC   subscribes ObjId as topic (leading '/'
 //                             = absolute, else tether/<Dev>/<ObjId>);
 //                             any message -> Event pulse + RxTxt
+//   7 ha_state      HA->PLC   mirrors an existing HA entity: subscribes
+//                             Topic (e.g. the statestream topic
+//                             homeassistant/<domain>/<obj>/state) and
+//                             parses it into RxVal/RxTxt/OutValue.
+//                             No discovery config and no state publish.
 //
 // Topics:  state  tether/<Dev>/<ObjId>/state
 //          cmd    tether/<Dev>/<ObjId>/set
@@ -221,6 +226,7 @@ TYPE ST_HaChan : STRUCT
     Name : STRING[31];
     Unit : STRING[15];
     DevCls : STRING[31];
+    Topic : STRING[127]; // kind 7: state topic to mirror
     MinV : LREAL;
     MaxV : LREAL;
     StepV : LREAL;
@@ -426,7 +432,7 @@ END_VAR
     END_IF;
     // ---- per-channel: topics, discovery, subscribe, publish ----
     FOR i := 1 TO 16 DO
-        IF CHAN[i].En AND LEN(CHAN[i].ObjId) > 0 THEN
+        IF CHAN[i].En AND (LEN(CHAN[i].ObjId) > 0 OR LEN(CHAN[i].Topic) > 0) THEN
             objT := CHAN[i].ObjId;
             statT := CONCAT('tether/', devT);
             statT := CONCAT(statT, '/');
@@ -436,22 +442,27 @@ END_VAR
             cmdT := CONCAT(cmdT, '/');
             cmdT := CONCAT(cmdT, objT);
             cmdT := CONCAT(cmdT, '/set');
-            // event kind: leading '/' in ObjId = absolute topic
+            // event / ha_state kinds: leading '/' in ObjId = absolute topic
             evtT := '';
-            IF CHAN[i].Kind = 6 THEN
-                IF MID(objT, 1, 1) = '/' THEN
+            IF CHAN[i].Kind = 6 OR CHAN[i].Kind = 7 THEN
+                IF CHAN[i].Kind = 7 AND LEN(CHAN[i].Topic) > 0 THEN
+                    evtT := CHAN[i].Topic;
+                ELSIF MID(objT, 1, 1) = '/' THEN
                     evtT := MID(objT, LEN(objT) - 1, 2);
                 ELSE
                     evtT := CONCAT('tether/', devT);
                     evtT := CONCAT(evtT, '/');
                     evtT := CONCAT(evtT, objT);
+                    IF CHAN[i].Kind = 7 THEN
+                        evtT := CONCAT(evtT, '/state');
+                    END_IF;
                 END_IF;
             END_IF;
-            // subscribe command/event topics once per connect
-            IF (CHAN[i].Kind >= 2 AND CHAN[i].Kind <= 6)
+            // subscribe command/event/state topics once per connect
+            IF (CHAN[i].Kind >= 2 AND CHAN[i].Kind <= 7)
                AND NOT subOk[i] THEN
                 topic := cmdT;
-                IF CHAN[i].Kind = 6 THEN topic := evtT; END_IF;
+                IF CHAN[i].Kind >= 6 THEN topic := evtT; END_IF;
                 IF LEN(topic) > 0 THEN
                     ch.OP := 5;
                     ch.HANDLE := Hdl;
@@ -606,7 +617,7 @@ END_VAR
             got := FALSE;
             FOR i := 1 TO 16 DO
                 IF CHAN[i].En AND CHAN[i].Kind >= 2
-                   AND CHAN[i].Kind <= 6 THEN
+                   AND CHAN[i].Kind <= 7 THEN
                     // rebuild this channel's subscribe topic
                     objT := CHAN[i].ObjId;
                     cmdT := CONCAT('tether/', devT);
@@ -614,18 +625,23 @@ END_VAR
                     cmdT := CONCAT(cmdT, objT);
                     cmdT := CONCAT(cmdT, '/set');
                     evtT := '';
-                    IF CHAN[i].Kind = 6 THEN
-                        IF MID(objT, 1, 1) = '/' THEN
+                    IF CHAN[i].Kind = 6 OR CHAN[i].Kind = 7 THEN
+                        IF CHAN[i].Kind = 7 AND LEN(CHAN[i].Topic) > 0 THEN
+                            evtT := CHAN[i].Topic;
+                        ELSIF MID(objT, 1, 1) = '/' THEN
                             evtT := MID(objT, LEN(objT) - 1, 2);
                         ELSE
                             evtT := CONCAT('tether/', devT);
                             evtT := CONCAT(evtT, '/');
                             evtT := CONCAT(evtT, objT);
+                            IF CHAN[i].Kind = 7 THEN
+                                evtT := CONCAT(evtT, '/state');
+                            END_IF;
                         END_IF;
                     END_IF;
                     IF (CHAN[i].Kind < 6
                         AND F_HaTopicMatch(cmdT, topic))
-                       OR (CHAN[i].Kind = 6
+                       OR (CHAN[i].Kind >= 6
                         AND F_HaTopicMatch(evtT, topic)) THEN
                         got := TRUE;
                         CHAN[i].MsgCnt := CHAN[i].MsgCnt + 1;
@@ -671,6 +687,36 @@ END_VAR
                             5: // text
                                 IF CHAN[i].AutoWr THEN
                                     CHAN[i].Txt := LEFT(pay, 63);
+                                END_IF;
+                            7: // existing HA entity state mirror
+                                IF LEFT(pay, 11) = 'unavailable'
+                                   OR LEFT(pay, 7) = 'unknown' THEN
+                                    // keep the last known value
+                                    CHAN[i].RxVal := CHAN[i].RxVal;
+                                ELSIF LEFT(pay, 2) = 'ON'
+                                      OR LEFT(pay, 2) = 'on'
+                                      OR LEFT(pay, 4) = 'true'
+                                      OR LEFT(pay, 4) = 'True'
+                                      OR LEFT(pay, 4) = 'open'
+                                      OR LEFT(pay, 4) = 'Open'
+                                      OR LEFT(pay, 1) = '1' THEN
+                                    CHAN[i].RxVal := 1.0;
+                                    CHAN[i].Value := 1.0;
+                                    CHAN[i].BVal := TRUE;
+                                ELSIF LEFT(pay, 3) = 'OFF'
+                                      OR LEFT(pay, 3) = 'off'
+                                      OR LEFT(pay, 5) = 'false'
+                                      OR LEFT(pay, 5) = 'False'
+                                      OR LEFT(pay, 6) = 'closed'
+                                      OR LEFT(pay, 6) = 'Closed'
+                                      OR LEFT(pay, 1) = '0' THEN
+                                    CHAN[i].RxVal := 0.0;
+                                    CHAN[i].Value := 0.0;
+                                    CHAN[i].BVal := FALSE;
+                                ELSE
+                                    CHAN[i].RxVal := F_HaStrReal(pay);
+                                    CHAN[i].Value := CHAN[i].RxVal;
+                                    CHAN[i].BVal := CHAN[i].RxVal <> 0.0;
                                 END_IF;
                         END_CASE;
                     END_IF;

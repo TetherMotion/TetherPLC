@@ -145,6 +145,7 @@ WebSocket: `GET /ws` upgrades to a per-client ctl UDS connection
   | `blocks` | `refresh?:bool` | merged `tplcc blocks --json` over every `--libdir` (cached) |
   | `libsrc` | `lib:<name\|index>`, `file:<name>` | `{text}` — direct `.st` or extracted from a `.tplc` |
   | `pkgmap` | `package:<b64>`, `map:<text>` | `{package:<b64>}` — `tplcc pkg add-section` injects the deploy map |
+  | `ha_discover` | `url:<http(s)://…>`, `token:<long-lived>` | `{entities:[…]}` — normalized Home Assistant entities (read-only) |
 
   Request `{id, op, …}` → reply `{id, ok:true, data}` or
   `{id, ok:false, error}`.

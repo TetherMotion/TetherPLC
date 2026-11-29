@@ -88,6 +88,21 @@ pub(crate) fn meta_dispatch(
             Err(e) => fail(&e),
         },
         "iface_list" => serde_json::json!({"ok": true, "data": do_iface_list(cfg, req)}),
+        "ha_discover" => {
+            let url = req.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            let token = req.get("token").and_then(|v| v.as_str()).unwrap_or("");
+            if url.is_empty() {
+                return fail("ha_discover needs url");
+            }
+            let conn = crate::ha::HaConn {
+                url: url.to_string(),
+                token: token.to_string(),
+            };
+            match crate::ha::fetch_entities(&conn) {
+                Ok(entities) => serde_json::json!({"ok": true, "data": {"entities": entities}}),
+                Err(e) => fail(&e),
+            }
+        }
         "sim_run" => match do_sim_run(cfg, req) {
             Ok(v) => serde_json::json!({"ok": true, "data": v}),
             Err(e) => fail(&e),

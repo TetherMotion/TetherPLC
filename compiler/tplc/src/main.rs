@@ -19,6 +19,8 @@
 mod ctl;
 mod ctlcmd;
 mod git;
+mod ha;
+mod ha_cmd;
 mod project;
 mod run;
 mod serve;
@@ -43,6 +45,7 @@ USAGE:
   tplc project [show|path|set K=V]      project manifest
   tplc git <status|log|diff|commit|branch> [args]   project git
   tplc projects                         recently opened projects
+  tplc ha discover|add …                Home Assistant discovery + signal onboarding
   tplc fbd-schema                       print the fbd.v1 JSON Schema
   tplc pkg <dump|verify|gen|args…>      .tplc package inspect/fixture;
                                         other args → `tplcc pkg`
@@ -116,6 +119,7 @@ fn dispatch(args: &[String]) -> i32 {
         "git" => cmd_git(rest),
         "projects" | "recent" => cmd_projects(),
         "pkg" => cmd_pkg(rest, &tools),
+        "ha" => ha_cmd::cmd_ha(rest),
         "fbd-schema" | "schema" => {
             println!("{}", fbd_model::schema_json());
             0

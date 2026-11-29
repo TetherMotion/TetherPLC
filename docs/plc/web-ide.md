@@ -247,6 +247,49 @@ all three shapes; `tests/mixed/e2e.sh` builds them against
 writes, apply latch) are covered by `tests/tempctrl/cases/t13_handoff.st`
 in the vectors suite.
 
+## 4d. Home Assistant discovery + signal onboarding
+
+The **Devices** document has a Home Assistant section that removes the
+per-channel parameter soup from `FB_HaBridge`/`FB_HaEntity`:
+
+- **Discovery** — enter the HA URL and a long-lived access token, press
+  **scan**. The pane calls the `ha_discover` meta-op (`tplc serve` →
+  `compiler/tplc/src/ha.rs` → `GET /api/states`) and renders a
+  filterable entity table (domain + text). No HA API calls happen in
+  the browser; the same Rust model backs `tplc ha discover`.
+- **Import (HA → PLC)** — selecting entities and pressing **+ import**
+  or **import selected** creates channel kind 7, which subscribes to
+  Home Assistant's MQTT statestream topic
+  (`homeassistant/<domain>/<object>/state`) and parses it into a PLC
+  variable. One entity → `FB_HaEntity`; several → one inline-ST block
+  driving `FB_HaBridge` (one MQTT connection, fanning out over
+  `br1..brN` beyond 16 channels). The current
+  entity state is visible in the table; import is read-only by design
+  (HA service calls are not available to the runtime).
+- **Export (PLC → HA)** — the **PLC signals** table lists the target
+  POU's interface variables. Pick an entity kind (sensor,
+  binary_sensor, switch, number, button, text, event), optionally a
+  name/unit/device class, then **+ expose** (or tick several and
+  **expose selected**). The binding is pre-filled from the variable
+  type/name and inserted with variable blocks already wired to the
+  desired-value pin (and `<name>_STATE` for both-direction kinds).
+  One signal → `FB_HaEntity`; several → one `FB_HaBridge` group
+  (`br1..brN`, 16 channels each).
+- **Broker form** — one collapsible row (device, host, port,
+  user/pass, TLS, insecure, cycle) is shared by every generated
+  binding and persisted in `localStorage`. The HA URL persists too;
+  the access token stays in `sessionStorage` for the tab.
+- **Library attach** — inserting a binding fetches
+  `ha_entity.st`/`ha_bridge.st` through the existing `libsrc` flow, so
+  the project stays self-contained.
+- **CLI** — `tplc ha discover --url … --token …` and `tplc ha add
+  --entity …` / `--signal …` generate the same bindings as a
+  `FUNCTION_BLOCK` (one binding → `FB_HaEntity`, several →
+  `FB_HaBridge`).
+
+`ha_discover` is a read-only meta-op; it never mutates project or
+runtime state.
+
 ## 5. Compile + diagnostics
 
 Toolbar `check` → `compileProject(sources, build=false)` →

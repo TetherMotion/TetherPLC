@@ -1,0 +1,1193 @@
+//! Home Assistant discovery + high-level binding generation.
+//!
+//! Shared by `tplc ha …` (CLI) and the `ha_discover` meta-op that the
+//! WebUI Devices pane calls.  Discovery reads Home Assistant's REST
+//! API (`GET /api/states`) with a long-lived access token and
+//! normalizes every entity into the pin/parameter vocabulary the
+//! `homeassistant` ST library already understands.
+//!
+//! Two directions:
+//!   * **export** — a PLC signal becomes a new HA entity.  The
+//!     generated code publishes the MQTT discovery config (the same
+//!     contract `FB_HaBridge`/`FB_HaEntity` use).
+//!   * **import** — an existing HA entity is mirrored into a PLC
+//!     variable.  This uses channel kind 7, which subscribes to
+//!     Home Assistant's MQTT statestream topic
+//!     (`homeassistant/<domain>/<object_id>/state`).
+//!
+//! HTTP is implemented with std only for `http://`; `https://` is
+//! delegated to `curl` (if present) so the compiler/toolchain stays
+//! free of TLS dependencies.  Home Assistant's default LAN setup is
+//! plain HTTP on :8123.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::time::Duration;
+
+/// Connection to Home Assistant's REST API.
+#[derive(Clone, Debug)]
+pub struct HaConn {
+    pub url: String,
+    pub token: String,
+}
+
+/// One normalized Home Assistant entity.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HaEntity {
+    pub entity_id: String,
+    pub domain: String,
+    pub object_id: String,
+    pub name: String,
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_class: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
+    /// Library channel kind for an *export* (new HA entity), if the
+    /// domain is supported.
+    pub kind: u32,
+    /// `plc_to_ha` | `ha_to_plc` | `both`.
+    pub direction: String,
+    /// True when this domain can be exported as a new entity.
+    pub supported: bool,
+    /// True when HA commands can drive this domain.
+    pub writable: bool,
+    /// MQTT statestream topic used by import (channel kind 7).
+    pub import_topic: String,
+    /// IEC-safe variable name suggestion.
+    pub suggested_var: String,
+}
+
+/// One binding in a generated program / FBD insertion.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HaBinding {
+    pub kind: u32,
+    pub obj_id: String,
+    pub name: String,
+    pub unit: String,
+    pub device_class: String,
+    pub min: f64,
+    pub max: f64,
+    pub step: f64,
+    pub auto_wr: bool,
+    /// Import topic (kind 7); empty otherwise.
+    pub topic: String,
+    /// PLC variable this binding is wired to.
+    pub var: String,
+    /// IEC type of `var`.
+    pub ty: String,
+    /// `plc_to_ha` | `ha_to_plc` | `both`.
+    pub direction: String,
+}
+
+/// MQTT broker/device settings shared by every generated channel.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HaBroker {
+    pub dev: String,
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub pass: String,
+    pub mqtt_ver: u32,
+    pub transport: u32,
+    pub use_tls: bool,
+    pub insecure: bool,
+    pub ca: String,
+    pub cert: String,
+    pub key: String,
+    /// Scan time in seconds.
+    pub cycle: f64,
+}
+
+impl Default for HaBroker {
+    fn default() -> Self {
+        Self {
+            dev: "tplc".into(),
+            host: "homeassistant.local".into(),
+            port: 1883,
+            user: String::new(),
+            pass: String::new(),
+            mqtt_ver: 5,
+            transport: 0,
+            use_tls: false,
+            insecure: false,
+            ca: String::new(),
+            cert: String::new(),
+            key: String::new(),
+            cycle: 0.1,
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* discovery                                                           */
+/* ------------------------------------------------------------------ */
+
+/// Fetch and normalize every entity from Home Assistant.
+pub fn fetch_entities(conn: &HaConn) -> Result<Vec<HaEntity>, String> {
+    if conn.token.contains('\n') || conn.token.contains('\r') {
+        return Err("token must not contain newlines".into());
+    }
+    let base = conn.url.trim_end_matches('/');
+    let (code, body) = http_get(&format!("{base}/api/states"), &conn.token)?;
+    if code == 401 || code == 403 {
+        return Err(
+            "Home Assistant rejected the token (HTTP 401/403) — create a long-lived access \
+             token under Profile → Security → Long-lived access tokens"
+                .into(),
+        );
+    }
+    if !(200..300).contains(&code) {
+        return Err(format!(
+            "Home Assistant API returned HTTP {code}: {}",
+            snippet(&body)
+        ));
+    }
+    let vals: Vec<Value> =
+        serde_json::from_slice(&body).map_err(|e| format!("bad /api/states JSON: {e}"))?;
+    Ok(vals.iter().filter_map(entity_from_value).collect())
+}
+
+fn snippet(b: &[u8]) -> String {
+    let s = String::from_utf8_lossy(b);
+    let s = s.trim();
+    if s.len() > 200 {
+        format!("{}…", &s[..200])
+    } else {
+        s.to_string()
+    }
+}
+
+fn entity_from_value(v: &Value) -> Option<HaEntity> {
+    let entity_id = v.get("entity_id")?.as_str()?.to_string();
+    let (domain, object_id) = entity_id.split_once('.')?;
+    let domain = domain.to_string();
+    let object_id = object_id.to_string();
+    let attrs = v.get("attributes");
+    let a_str = |k: &str| {
+        attrs
+            .and_then(|a| a.get(k))
+            .and_then(|x| x.as_str())
+            .map(str::to_string)
+    };
+    let a_num = |k: &str| {
+        attrs.and_then(|a| a.get(k)).and_then(|x| {
+            x.as_f64()
+                .or_else(|| x.as_str().and_then(|s| s.parse::<f64>().ok()))
+        })
+    };
+    let state = v
+        .get("state")
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
+    let (kind, direction, supported) = match kind_for_domain(&domain) {
+        Some((k, d)) => (k, d, true),
+        None => (0, "plc_to_ha", false),
+    };
+    let writable = matches!(kind, 2 | 3 | 4 | 5);
+    Some(HaEntity {
+        import_topic: format!("homeassistant/{domain}/{object_id}/state"),
+        name: a_str("friendly_name").unwrap_or_else(|| humanize(&object_id)),
+        unit: a_str("unit_of_measurement"),
+        device_class: a_str("device_class"),
+        min: a_num("min"),
+        max: a_num("max"),
+        step: a_num("step"),
+        kind,
+        direction: direction.to_string(),
+        supported,
+        writable,
+        suggested_var: ident_from(&object_id),
+        domain,
+        object_id,
+        entity_id,
+        state,
+    })
+}
+
+/// Domain → (channel kind, direction).  Kinds mirror `ha_bridge.st`.
+pub fn kind_for_domain(domain: &str) -> Option<(u32, &'static str)> {
+    match domain {
+        "sensor" => Some((0, "plc_to_ha")),
+        "binary_sensor" => Some((1, "plc_to_ha")),
+        "switch" | "light" | "input_boolean" | "fan" | "cover" | "siren" | "humidifier" => {
+            Some((2, "both"))
+        }
+        "number" | "input_number" => Some((3, "both")),
+        "button" | "input_button" => Some((4, "ha_to_plc")),
+        "text" | "input_text" | "select" | "input_select" => Some((5, "both")),
+        "event" => Some((6, "ha_to_plc")),
+        _ => None,
+    }
+}
+
+pub fn direction_for_kind(kind: u32) -> &'static str {
+    match kind {
+        0 | 1 => "plc_to_ha",
+        4 | 6 | 7 => "ha_to_plc",
+        _ => "both",
+    }
+}
+
+/// Default PLC type for a binding kind/domain.
+pub fn ty_for(kind: u32, domain: &str) -> &'static str {
+    match kind {
+        1 | 2 | 4 => "BOOL",
+        5 => "STRING[63]",
+        7 => match domain {
+            "binary_sensor" | "switch" | "light" | "input_boolean" | "fan" | "cover" | "event"
+            | "button" | "input_button" => "BOOL",
+            "text" | "input_text" | "select" | "input_select" => "STRING[63]",
+            _ => "LREAL",
+        },
+        _ => "LREAL",
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* bindings                                                            */
+/* ------------------------------------------------------------------ */
+
+/// Build an import binding (existing HA entity → PLC variable).
+pub fn import_binding(e: &HaEntity, var: Option<&str>) -> HaBinding {
+    HaBinding {
+        kind: 7,
+        obj_id: truncate(&e.object_id, 31),
+        name: truncate(&e.name, 31),
+        unit: truncate(e.unit.as_deref().unwrap_or(""), 15),
+        device_class: truncate(e.device_class.as_deref().unwrap_or(""), 31),
+        min: 0.0,
+        max: 0.0,
+        step: 0.0,
+        auto_wr: false,
+        topic: truncate(&e.import_topic, 127),
+        var: var
+            .map(pin_name)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| e.suggested_var.clone()),
+        ty: ty_for(7, &e.domain).to_string(),
+        direction: "ha_to_plc".into(),
+    }
+}
+
+/// Build an export binding (PLC signal → new HA entity).
+pub fn export_binding(e: &HaEntity, var: Option<&str>) -> Result<HaBinding, String> {
+    if !e.supported {
+        return Err(format!(
+            "domain `{}` has no export channel kind (supported: sensor, binary_sensor, \
+             switch/light, number, button, text/select, event)",
+            e.domain
+        ));
+    }
+    Ok(HaBinding {
+        kind: e.kind,
+        obj_id: truncate(&e.object_id, 31),
+        name: truncate(&e.name, 31),
+        unit: truncate(e.unit.as_deref().unwrap_or(""), 15),
+        device_class: truncate(e.device_class.as_deref().unwrap_or(""), 31),
+        min: e.min.unwrap_or(0.0),
+        max: e.max.unwrap_or(0.0),
+        step: e.step.unwrap_or(0.0),
+        auto_wr: matches!(e.kind, 2 | 3 | 5),
+        topic: String::new(),
+        var: var
+            .map(pin_name)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| e.suggested_var.clone()),
+        ty: ty_for(e.kind, &e.domain).to_string(),
+        direction: direction_for_kind(e.kind).into(),
+    })
+}
+
+/// Build an export binding from an explicit PLC signal description.
+pub fn signal_binding(
+    var: &str,
+    ty: Option<&str>,
+    kind: Option<u32>,
+    name: Option<&str>,
+    obj_id: Option<&str>,
+    unit: Option<&str>,
+    device_class: Option<&str>,
+    min: Option<f64>,
+    max: Option<f64>,
+    step: Option<f64>,
+) -> Result<HaBinding, String> {
+    // A signal may be written `Main.PV` on the CLI; the generated
+    // FUNCTION_BLOCK pin must be a plain identifier, so keep the last
+    // path segment.
+    let var = pin_name(var);
+    if var.is_empty() {
+        return Err("signal needs a PLC variable name".into());
+    }
+    let ty = ty.unwrap_or("");
+    let kind = kind.unwrap_or_else(|| {
+        if ty.eq_ignore_ascii_case("BOOL") {
+            1
+        } else if ty.to_ascii_uppercase().starts_with("STRING") {
+            5
+        } else {
+            0
+        }
+    });
+    if kind > 6 {
+        return Err(format!("kind {kind} is not an export kind (0..6)"));
+    }
+    let stem = var.as_str();
+    let obj = obj_id
+        .map(str::to_string)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| obj_id_from_var(stem));
+    Ok(HaBinding {
+        kind,
+        obj_id: truncate(&obj, 31),
+        name: truncate(
+            &name
+                .map(str::to_string)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| humanize(stem)),
+            31,
+        ),
+        unit: truncate(unit.unwrap_or(""), 15),
+        device_class: truncate(device_class.unwrap_or(""), 31),
+        min: min.unwrap_or(0.0),
+        max: max.unwrap_or(0.0),
+        step: step.unwrap_or(0.0),
+        auto_wr: matches!(kind, 2 | 3 | 5),
+        topic: String::new(),
+        var: var.to_string(),
+        ty: if ty.is_empty() {
+            ty_for(kind, "").to_string()
+        } else {
+            ty.to_string()
+        },
+        direction: direction_for_kind(kind).into(),
+    })
+}
+
+/* ------------------------------------------------------------------ */
+/* ST generation                                                       */
+/* ------------------------------------------------------------------ */
+
+fn st_str(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('\'');
+    for c in s.chars() {
+        if c == '\'' {
+            o.push('\'');
+        } else if c == '\n' || c == '\r' {
+            o.push(' ');
+        } else {
+            o.push(c);
+        }
+    }
+    o.push('\'');
+    o
+}
+
+fn fmt_real(v: f64) -> String {
+    if v == v.trunc() && v.abs() < 1e15 {
+        format!("{v:.1}")
+    } else {
+        format!("{v}")
+    }
+}
+
+/// Render a reusable `FUNCTION_BLOCK` for the given bindings.
+///
+/// One binding → `FB_HaEntity`; several → `FB_HaBridge` instances with
+/// pre-filled `CHAN[]` entries (16 channels each, `br1..brN`).
+pub fn render_st(fb_name: &str, bindings: &[HaBinding], broker: &HaBroker) -> String {
+    if bindings.is_empty() {
+        return "// no Home Assistant bindings\n".into();
+    }
+    let mut o = String::new();
+    o.push_str("// Generated by `tplc ha add` / the WebUI Home Assistant wizard.\n");
+    o.push_str("// One binding → FB_HaEntity; several → one FB_HaBridge (single MQTT link).\n");
+    o.push_str("//\n");
+    o.push_str("// Build the libraries once:\n");
+    o.push_str("//   tplcc build --library --name HaBridge libraries/homeassistant/ha_bridge.st -o ha_bridge.tplc\n");
+    o.push_str(
+        "//   tplcc build --library --name HaEntity libraries/homeassistant/ha_entity.st \\\n",
+    );
+    o.push_str("//       --lib ha_bridge.tplc -o ha_entity.tplc\n");
+    o.push_str(&format!(
+        "// then: tplcc build --library --name {fb_name} <this file> \\\n\
+         //       --lib ha_bridge.tplc --lib ha_entity.tplc -o ha_generated.tplc\n\
+         // (or paste the FUNCTION_BLOCK into a project source and instantiate it)\n\n"
+    ));
+    o.push_str(&format!("FUNCTION_BLOCK {fb_name}\n"));
+
+    let single = bindings.len() == 1;
+    // FB_HaBridge hosts 16 channels; larger selections fan out over
+    // br1..brN (still one FUNCTION_BLOCK, one broker each).
+    let nbridges = if single {
+        1
+    } else {
+        (bindings.len() + 15) / 16
+    };
+    let engines: Vec<String> = if single {
+        vec!["ha".into()]
+    } else {
+        (1..=nbridges).map(|k| format!("br{k}")).collect()
+    };
+    let chan_of = |i: usize| -> String {
+        if single {
+            "ha".into()
+        } else {
+            format!("br{}.CHAN[{}]", i / 16 + 1, i % 16 + 1)
+        }
+    };
+
+    // ---- interface ----
+    let inputs: Vec<&HaBinding> = bindings
+        .iter()
+        .filter(|b| b.direction == "plc_to_ha" || b.direction == "both")
+        .collect();
+    let outputs: Vec<&HaBinding> = bindings
+        .iter()
+        .filter(|b| b.direction == "ha_to_plc" || b.direction == "both")
+        .collect();
+    if !inputs.is_empty() {
+        o.push_str("VAR_INPUT\n");
+        for b in &inputs {
+            o.push_str(&format!("    {} : {};\n", b.var, b.ty));
+        }
+        o.push_str("END_VAR\n");
+    }
+    o.push_str("VAR_OUTPUT\n");
+    o.push_str("    Connected : BOOL;\n");
+    for b in &outputs {
+        let name = if b.direction == "both" {
+            format!("{}_State", b.var)
+        } else {
+            b.var.clone()
+        };
+        o.push_str(&format!("    {} : {};\n", name, b.ty));
+    }
+    o.push_str("END_VAR\n");
+    o.push_str("VAR\n");
+    if single {
+        o.push_str("    ha : FB_HaEntity;\n");
+    } else {
+        for k in 1..=nbridges {
+            o.push_str(&format!("    br{k} : FB_HaBridge;\n"));
+        }
+    }
+    o.push_str("    init : BOOL;\n");
+    for (i, b) in bindings.iter().enumerate() {
+        if b.direction == "both" {
+            o.push_str(&format!("    last{} : {};\n", i + 1, b.ty));
+        }
+    }
+    o.push_str("END_VAR\n");
+
+    // ---- one-shot configuration ----
+    o.push_str("    IF NOT init THEN\n");
+    let ind = "        ";
+    for engine in &engines {
+        o.push_str(&format!("{ind}{engine}.Execute := TRUE;\n"));
+        o.push_str(&format!(
+            "{ind}{engine}.CycleTime := {};\n",
+            fmt_real(broker.cycle)
+        ));
+        o.push_str(&format!("{ind}{engine}.Dev := {};\n", st_str(&broker.dev)));
+        o.push_str(&format!(
+            "{ind}{engine}.Host := {};\n",
+            st_str(&broker.host)
+        ));
+        o.push_str(&format!("{ind}{engine}.Port := {};\n", broker.port));
+        o.push_str(&format!(
+            "{ind}{engine}.User := {};\n",
+            st_str(&broker.user)
+        ));
+        o.push_str(&format!(
+            "{ind}{engine}.Pass := {};\n",
+            st_str(&broker.pass)
+        ));
+        o.push_str(&format!("{ind}{engine}.MqttVer := {};\n", broker.mqtt_ver));
+        o.push_str(&format!(
+            "{ind}{engine}.Transport := {};\n",
+            broker.transport
+        ));
+        o.push_str(&format!("{ind}{engine}.Clean := TRUE;\n"));
+        if broker.use_tls {
+            o.push_str(&format!("{ind}{engine}.UseTls := TRUE;\n"));
+        }
+        if broker.insecure {
+            o.push_str(&format!("{ind}{engine}.TlsInsecure := TRUE;\n"));
+        }
+        if !broker.ca.is_empty() {
+            o.push_str(&format!(
+                "{ind}{engine}.TlsCaFile := {};\n",
+                st_str(&broker.ca)
+            ));
+        }
+        if !broker.cert.is_empty() {
+            o.push_str(&format!(
+                "{ind}{engine}.TlsCertFile := {};\n",
+                st_str(&broker.cert)
+            ));
+        }
+        if !broker.key.is_empty() {
+            o.push_str(&format!(
+                "{ind}{engine}.TlsKeyFile := {};\n",
+                st_str(&broker.key)
+            ));
+        }
+        o.push_str(&format!("{ind}{engine}.HbS := 30;\n"));
+    }
+    for (i, b) in bindings.iter().enumerate() {
+        let p = format!("{ind}{}", chan_of(i));
+        o.push_str(&format!("{p}.En := TRUE;\n"));
+        o.push_str(&format!("{p}.Kind := {};\n", b.kind));
+        o.push_str(&format!("{p}.ObjId := {};\n", st_str(&b.obj_id)));
+        o.push_str(&format!("{p}.Name := {};\n", st_str(&b.name)));
+        if !b.unit.is_empty() {
+            o.push_str(&format!("{p}.Unit := {};\n", st_str(&b.unit)));
+        }
+        if !b.device_class.is_empty() {
+            o.push_str(&format!("{p}.DevCls := {};\n", st_str(&b.device_class)));
+        }
+        if !b.topic.is_empty() {
+            o.push_str(&format!("{p}.Topic := {};\n", st_str(&b.topic)));
+        }
+        if b.min != 0.0 || b.max != 0.0 {
+            o.push_str(&format!("{p}.MinV := {};\n", fmt_real(b.min)));
+            o.push_str(&format!("{p}.MaxV := {};\n", fmt_real(b.max)));
+        }
+        if b.step != 0.0 {
+            o.push_str(&format!("{p}.StepV := {};\n", fmt_real(b.step)));
+        }
+        if b.auto_wr {
+            o.push_str(&format!("{p}.AutoWr := TRUE;\n"));
+        }
+    }
+    o.push_str("        init := TRUE;\n");
+    o.push_str("    END_IF;\n");
+
+    // ---- per-scan value wiring ----
+    for (i, b) in bindings.iter().enumerate() {
+        let p = chan_of(i);
+        match b.kind {
+            0 | 3 => o.push_str(&format!("    {p}.Value := {};\n", b.var)),
+            1 | 2 => o.push_str(&format!("    {p}.BVal := {};\n", b.var)),
+            5 => o.push_str(&format!("    {p}.Txt := {};\n", b.var)),
+            _ => {}
+        }
+        if b.direction == "both" && !single {
+            // keep HA AutoWr commands from being overwritten every scan
+            let guard = match b.kind {
+                3 => format!(
+                    "    IF {} <> last{} THEN {p}.Value := {}; last{} := {}; END_IF;\n",
+                    b.var,
+                    i + 1,
+                    b.var,
+                    i + 1,
+                    b.var
+                ),
+                5 => format!(
+                    "    IF {} <> last{} THEN {p}.Txt := {}; last{} := {}; END_IF;\n",
+                    b.var,
+                    i + 1,
+                    b.var,
+                    i + 1,
+                    b.var
+                ),
+                _ => format!(
+                    "    IF {} <> last{} THEN {p}.BVal := {}; last{} := {}; END_IF;\n",
+                    b.var,
+                    i + 1,
+                    b.var,
+                    i + 1,
+                    b.var
+                ),
+            };
+            // replace the unconditional assignment emitted above
+            let uncond = match b.kind {
+                3 => format!("    {p}.Value := {};\n", b.var),
+                5 => format!("    {p}.Txt := {};\n", b.var),
+                _ => format!("    {p}.BVal := {};\n", b.var),
+            };
+            if let Some(pos) = o.rfind(&uncond) {
+                o.replace_range(pos..pos + uncond.len(), &guard);
+            }
+        }
+    }
+    for engine in &engines {
+        o.push_str(&format!("    {engine}();\n"));
+    }
+    let conn_expr = engines
+        .iter()
+        .map(|e| format!("{e}.Connected"))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    o.push_str(&format!("    Connected := {conn_expr};\n"));
+    for (i, b) in bindings.iter().enumerate() {
+        let p = chan_of(i);
+        if b.direction == "ha_to_plc" || b.direction == "both" {
+            let name = if b.direction == "both" {
+                format!("{}_State", b.var)
+            } else {
+                b.var.clone()
+            };
+            // FB_HaEntity exposes OutValue/OutBVal/OutTxt; FB_HaBridge's
+            // channel struct carries the same state as Value/BVal/Txt.
+            let src = match b.kind {
+                4 => format!("{p}.Event"),
+                6 => format!("{p}.RxTxt"),
+                7 => {
+                    if b.ty == "BOOL" {
+                        if single {
+                            format!("{p}.OutBVal")
+                        } else {
+                            format!("{p}.BVal")
+                        }
+                    } else if b.ty.to_ascii_uppercase().starts_with("STRING") {
+                        if single {
+                            format!("{p}.OutTxt")
+                        } else {
+                            format!("{p}.Txt")
+                        }
+                    } else if single {
+                        format!("{p}.OutValue")
+                    } else {
+                        format!("{p}.Value")
+                    }
+                }
+                0 | 3 => {
+                    if single {
+                        format!("{p}.OutValue")
+                    } else {
+                        format!("{p}.Value")
+                    }
+                }
+                1 | 2 => {
+                    if single {
+                        format!("{p}.OutBVal")
+                    } else {
+                        format!("{p}.BVal")
+                    }
+                }
+                5 => {
+                    if single {
+                        format!("{p}.OutTxt")
+                    } else {
+                        format!("{p}.Txt")
+                    }
+                }
+                _ => format!("{p}.OutValue"),
+            };
+            o.push_str(&format!("    {} := {};\n", name, src));
+        }
+    }
+    o.push_str("END_FUNCTION_BLOCK\n");
+    o
+}
+
+/* ------------------------------------------------------------------ */
+/* tiny HTTP client                                                    */
+/* ------------------------------------------------------------------ */
+
+fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+fn parse_url(url: &str) -> Result<(String, String, u16, String), String> {
+    let (scheme, rest) = url
+        .split_once("://")
+        .ok_or_else(|| "URL must start with http:// or https://".to_string())?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return Err(format!("unsupported URL scheme `{scheme}`"));
+    }
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() {
+        return Err("URL has no host".into());
+    }
+    let default_port = if scheme == "https" { 443 } else { 80 };
+    let (host, port) = if authority.starts_with('[') {
+        let end = authority
+            .find(']')
+            .ok_or_else(|| "malformed IPv6 URL".to_string())?;
+        let host = authority[1..end].to_string();
+        let port = authority[end + 1..]
+            .strip_prefix(':')
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(default_port);
+        (host, port)
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        (h.to_string(), p.parse().unwrap_or(default_port))
+    } else {
+        (authority.to_string(), default_port)
+    };
+    Ok((scheme, host, port, path.to_string()))
+}
+
+fn http_get(url: &str, token: &str) -> Result<(u16, Vec<u8>), String> {
+    let (scheme, host, port, path) = parse_url(url)?;
+    if scheme == "https" {
+        return curl_get(url, token);
+    }
+    let addr = (host.as_str(), port)
+        .to_socket_addrs()
+        .map_err(|e| format!("resolve {host}:{port}: {e}"))?
+        .next()
+        .ok_or_else(|| format!("resolve {host}:{port}: no address"))?;
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(8))
+        .map_err(|e| format!("connect {host}:{port}: {e}"))?;
+    s.set_read_timeout(Some(Duration::from_secs(10))).ok();
+    s.set_write_timeout(Some(Duration::from_secs(10))).ok();
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAuthorization: Bearer {token}\r\n\
+         Accept: application/json\r\nUser-Agent: tplc-ha/0.1\r\nConnection: close\r\n\r\n"
+    );
+    s.write_all(req.as_bytes())
+        .map_err(|e| format!("send request: {e}"))?;
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw)
+        .map_err(|e| format!("read response: {e}"))?;
+    parse_http_response(&raw)
+}
+
+fn parse_http_response(raw: &[u8]) -> Result<(u16, Vec<u8>), String> {
+    let hdr_end = find_subslice(raw, b"\r\n\r\n")
+        .ok_or_else(|| "malformed HTTP response (no header terminator)".to_string())?;
+    let head = String::from_utf8_lossy(&raw[..hdr_end]);
+    let body = &raw[hdr_end + 4..];
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next().unwrap_or("");
+    let code: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| format!("malformed HTTP status line: {status_line}"))?;
+    let mut chunked = false;
+    let mut content_len: Option<usize> = None;
+    for line in lines {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let k = k.trim().to_ascii_lowercase();
+        let v = v.trim();
+        if k == "transfer-encoding" && v.to_ascii_lowercase().contains("chunked") {
+            chunked = true;
+        } else if k == "content-length" {
+            content_len = v.parse().ok();
+        }
+    }
+    let body = if chunked {
+        decode_chunked(body)?
+    } else if let Some(n) = content_len {
+        body[..n.min(body.len())].to_vec()
+    } else {
+        body.to_vec()
+    };
+    Ok((code, body))
+}
+
+fn decode_chunked(mut b: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    loop {
+        let line_end =
+            find_subslice(b, b"\r\n").ok_or_else(|| "truncated chunked body".to_string())?;
+        let line = String::from_utf8_lossy(&b[..line_end]);
+        let size = usize::from_str_radix(line.split(';').next().unwrap_or("").trim(), 16)
+            .map_err(|_| format!("bad chunk size `{line}`"))?;
+        b = &b[line_end + 2..];
+        if size == 0 {
+            break;
+        }
+        if b.len() < size + 2 {
+            return Err("truncated chunk data".into());
+        }
+        out.extend_from_slice(&b[..size]);
+        b = &b[size + 2..];
+    }
+    Ok(out)
+}
+
+/// HTTPS via curl, with the token in a 0600 config file (never argv).
+fn curl_get(url: &str, token: &str) -> Result<(u16, Vec<u8>), String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let cfg = std::env::temp_dir().join(format!("tplc-ha-{}-{stamp}.cfg", std::process::id()));
+    let safe_token = token.replace('"', "").replace(['\n', '\r'], "");
+    let text = format!(
+        "header = \"Authorization: Bearer {safe_token}\"\nheader = \"Accept: application/json\"\n"
+    );
+    {
+        let mut f = std::fs::File::create(&cfg)
+            .map_err(|e| format!("https needs curl (temp file): {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+        }
+        f.write_all(text.as_bytes())
+            .map_err(|e| format!("https needs curl (write config): {e}"))?;
+    }
+    let out = std::process::Command::new("curl")
+        .args([
+            "--silent",
+            "--show-error",
+            "--max-time",
+            "10",
+            "--max-redirs",
+            "2",
+            "--config",
+        ])
+        .arg(&cfg)
+        .args(["--write-out", "\\n__TPLCHTTP__%{http_code}"])
+        .arg(url)
+        .output();
+    let _ = std::fs::remove_file(&cfg);
+    let out = out
+        .map_err(|e| format!("https URL needs `curl` on PATH (or use http:// on the LAN): {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("curl failed: {}", err.trim()));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let marker = "__TPLCHTTP__";
+    let Some(pos) = text.rfind(marker) else {
+        return Err("curl response missing status marker".into());
+    };
+    let code: u16 = text[pos + marker.len()..]
+        .trim()
+        .parse()
+        .map_err(|_| "curl returned a bad HTTP status".to_string())?;
+    Ok((code, text[..pos].as_bytes().to_vec()))
+}
+
+/* ------------------------------------------------------------------ */
+/* naming helpers                                                      */
+/* ------------------------------------------------------------------ */
+
+fn truncate(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+/// Last path segment — `Main.PV` → `PV` (a generated FB pin must be a
+/// plain identifier).
+fn pin_name(s: &str) -> String {
+    s.trim()
+        .rsplit('.')
+        .next()
+        .unwrap_or(s.trim())
+        .trim()
+        .to_string()
+}
+
+/// `outdoor_temperature` → `OutdoorTemperature`
+pub fn ident_from(s: &str) -> String {
+    let mut out = String::new();
+    let mut up = true;
+    for c in s.chars() {
+        if c.is_ascii_alphanumeric() {
+            if up {
+                out.push(c.to_ascii_uppercase());
+                up = false;
+            } else {
+                out.push(c);
+            }
+        } else {
+            up = true;
+        }
+    }
+    if out.is_empty()
+        || out
+            .chars()
+            .next()
+            .map(|c| c.is_ascii_digit())
+            .unwrap_or(false)
+    {
+        out.insert(0, 'V');
+    }
+    truncate(&out, 31)
+}
+
+/// `OutdoorTemperature` → `outdoor_temperature`
+fn obj_id_from_var(s: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if c.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push('_');
+        }
+    }
+    let out = out.trim_matches('_').to_string();
+    if out.is_empty() {
+        "signal".into()
+    } else {
+        out
+    }
+}
+
+/// `outdoor_temperature` → `Outdoor temperature`
+pub fn humanize(s: &str) -> String {
+    let mut out = String::new();
+    let mut up = true;
+    for c in s.chars() {
+        if c == '_' || c == '-' || c == '.' {
+            out.push(' ');
+            up = true;
+        } else if up {
+            out.push(c.to_ascii_uppercase());
+            up = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out.trim().to_string()
+}
+
+/* ------------------------------------------------------------------ */
+/* tests                                                               */
+/* ------------------------------------------------------------------ */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_entities_and_maps_kinds() {
+        let raw = r#"[
+          {"entity_id":"sensor.outdoor_temperature","state":"21.5",
+           "attributes":{"friendly_name":"Outdoor temperature","unit_of_measurement":"°C",
+                         "device_class":"temperature","min":-20,"max":50,"step":0.5}},
+          {"entity_id":"switch.pump","state":"on","attributes":{"friendly_name":"Pump"}},
+          {"entity_id":"light.kitchen","state":"off","attributes":{}},
+          {"entity_id":"camera.drive","state":"idle","attributes":{}}
+        ]"#;
+        let vals: Vec<Value> = serde_json::from_str(raw).unwrap();
+        let ents: Vec<HaEntity> = vals.iter().filter_map(entity_from_value).collect();
+        assert_eq!(ents.len(), 4);
+        assert_eq!(ents[0].kind, 0);
+        assert_eq!(ents[0].suggested_var, "OutdoorTemperature");
+        assert_eq!(
+            ents[0].import_topic,
+            "homeassistant/sensor/outdoor_temperature/state"
+        );
+        assert_eq!(ents[1].kind, 2);
+        assert_eq!(ents[1].direction, "both");
+        assert!(ents[1].writable);
+        assert_eq!(ents[2].kind, 2);
+        assert!(!ents[3].supported);
+    }
+
+    #[test]
+    fn import_and_export_bindings() {
+        let e = HaEntity {
+            entity_id: "sensor.outdoor_temperature".into(),
+            domain: "sensor".into(),
+            object_id: "outdoor_temperature".into(),
+            name: "Outdoor temperature".into(),
+            state: "21.5".into(),
+            unit: Some("°C".into()),
+            device_class: Some("temperature".into()),
+            min: Some(-20.0),
+            max: Some(50.0),
+            step: Some(0.5),
+            kind: 0,
+            direction: "plc_to_ha".into(),
+            supported: true,
+            writable: false,
+            import_topic: "homeassistant/sensor/outdoor_temperature/state".into(),
+            suggested_var: "OutdoorTemperature".into(),
+        };
+        let imp = import_binding(&e, None);
+        assert_eq!(imp.kind, 7);
+        assert_eq!(imp.ty, "LREAL");
+        assert_eq!(imp.topic, e.import_topic);
+        let exp = export_binding(&e, Some("Main.PV")).unwrap();
+        assert_eq!(exp.kind, 0);
+        assert_eq!(exp.var, "PV");
+        assert_eq!(exp.obj_id, "outdoor_temperature");
+    }
+
+    #[test]
+    fn signal_binding_infers_kind() {
+        let b = signal_binding(
+            "Main.Pump",
+            Some("BOOL"),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(b.kind, 1);
+        assert_eq!(b.obj_id, "pump");
+        assert_eq!(b.name, "Pump");
+        assert_eq!(b.var, "Pump");
+        assert_eq!(b.direction, "plc_to_ha");
+        let n = signal_binding(
+            "SP",
+            Some("LREAL"),
+            Some(3),
+            Some("Setpoint"),
+            None,
+            Some("degC"),
+            None,
+            Some(0.0),
+            Some(100.0),
+            Some(0.5),
+        )
+        .unwrap();
+        assert_eq!(n.kind, 3);
+        assert!(n.auto_wr);
+        assert_eq!(n.unit, "degC");
+    }
+
+    #[test]
+    fn renders_single_and_group() {
+        let b = signal_binding(
+            "Main.PV",
+            Some("LREAL"),
+            Some(0),
+            Some("PV"),
+            Some("pv"),
+            Some("degC"),
+            Some("temperature"),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let one = render_st("FB_HaGen", &[b.clone()], &HaBroker::default());
+        assert!(one.contains("FUNCTION_BLOCK FB_HaGen"));
+        assert!(one.contains("ha.Kind := 0;"));
+        assert!(one.contains("ha.Value := PV;"));
+        assert!(one.contains("Connected := ha.Connected;"));
+        let b2 = signal_binding(
+            "Main.Pump",
+            Some("BOOL"),
+            Some(2),
+            Some("Pump"),
+            Some("pump"),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let two = render_st("FB_HaGen", &[b, b2], &HaBroker::default());
+        assert!(two.contains("br1.CHAN[1].Kind := 0;"));
+        assert!(two.contains("br1.CHAN[2].Kind := 2;"));
+        assert!(two.contains("Pump_State := br1.CHAN[2].BVal;"));
+        assert!(two.contains("Connected := br1.Connected;"));
+    }
+
+    #[test]
+    fn fans_out_beyond_sixteen_channels() {
+        let bs: Vec<HaBinding> = (0..17)
+            .map(|i| {
+                signal_binding(
+                    &format!("V{i}"),
+                    Some("LREAL"),
+                    Some(0),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap()
+            })
+            .collect();
+        let st = render_st("FB_HaGen", &bs, &HaBroker::default());
+        assert!(st.contains("br1.CHAN[16].Kind := 0;"));
+        assert!(st.contains("br2.CHAN[1].Kind := 0;"));
+        assert!(st.contains("Connected := br1.Connected AND br2.Connected;"));
+    }
+
+    #[test]
+    fn renders_bool_import_from_bval() {
+        let e = HaEntity {
+            entity_id: "binary_sensor.door".into(),
+            domain: "binary_sensor".into(),
+            object_id: "door".into(),
+            name: "Door".into(),
+            state: "on".into(),
+            unit: None,
+            device_class: None,
+            min: None,
+            max: None,
+            step: None,
+            kind: 1,
+            direction: "plc_to_ha".into(),
+            supported: true,
+            writable: false,
+            import_topic: "homeassistant/binary_sensor/door/state".into(),
+            suggested_var: "Door".into(),
+        };
+        let b = import_binding(&e, None);
+        let one = render_st("FB_HaGen", &[b.clone()], &HaBroker::default());
+        assert!(one.contains("ha.Kind := 7;"));
+        assert!(one.contains("Door := ha.OutBVal;"));
+        let two = render_st("FB_HaGen", &[b.clone(), b], &HaBroker::default());
+        assert!(two.contains("Door := br1.CHAN[1].BVal;"));
+    }
+
+    #[test]
+    fn http_client_parses_chunked() {
+        let body = b"5\r\nhello\r\n0\r\n\r\n";
+        assert_eq!(decode_chunked(body).unwrap(), b"hello");
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
+        let (code, body) = parse_http_response(raw).unwrap();
+        assert_eq!(code, 200);
+        assert_eq!(body, b"hello");
+        let raw = b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\n\r\nno";
+        let (code, body) = parse_http_response(raw).unwrap();
+        assert_eq!(code, 401);
+        assert_eq!(body, b"no");
+    }
+
+    #[test]
+    fn parses_urls() {
+        assert_eq!(
+            parse_url("http://homeassistant.local:8123/api/states").unwrap(),
+            (
+                "http".into(),
+                "homeassistant.local".into(),
+                8123,
+                "/api/states".into()
+            )
+        );
+        assert_eq!(
+            parse_url("https://ha.example.com").unwrap(),
+            ("https".into(), "ha.example.com".into(), 443, "/".into())
+        );
+        assert!(parse_url("ftp://x").is_err());
+    }
+}

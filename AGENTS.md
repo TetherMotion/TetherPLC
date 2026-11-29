@@ -230,6 +230,11 @@ schema/ packaging/ scripts/   package schema, deb packaging, misc
 - MQTT: `TRANSPORT` 0–4 = auto/tcp/ssl/ws/wss; service journal
   (ABI v2 ops `MQTT_STATUS`/`MQTT_JOURNAL`) only records messages the
   program actually polls. WebUI Events pane consumes them.
+- HA onboarding shares `compiler/tplc/src/ha.rs` between `tplc ha
+  discover/add` and the `ha_discover` meta-op. Export (PLC→HA) creates
+  entities via MQTT discovery; import (HA→PLC) is channel kind 7 and
+  reads HA's `mqtt_statestream` topic (`homeassistant/<domain>/<obj>/state`).
+  Never re-publish an existing entity's id — import is read-only.
 - EtherCAT live discovery (BRD over UDP) **does not work in this
   sandbox** — `tests/ec/fleet_e2e.sh` and `tplc-ec-pump --scan` fail
   with "no slaves discovered" even on unmodified code. Unit-test the

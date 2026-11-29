@@ -16,6 +16,9 @@
 //                             AutoWr latches Txt
 //   6 event         HA->PLC   ObjId subscribed as topic; any msg ->
 //                             Event pulse + RxTxt
+//   7 ha_state      HA->PLC   mirrors an existing HA entity: subscribes
+//                             Topic (e.g. homeassistant/sensor/x/state)
+//                             into OutValue/OutBVal/OutTxt; no discovery
 //
 // Value pins are "desired value" inputs: copied into the entity only
 // when they change, so HA AutoWr commands are not overwritten.
@@ -52,8 +55,9 @@ VAR_INPUT
     HbS : UDINT;
     // ---- entity ----
     En : BOOL;
-    Kind : UDINT;            // 0..6 per header
+    Kind : UDINT;            // 0..7 per header
     ObjId : STRING[31];      // entity object id (HA unique_id part)
+    Topic : STRING[127];     // kind 7: state topic to mirror
     Name : STRING[31];
     Unit : STRING[15];
     DevCls : STRING[31];     // HA device_class (temperature, ...)
@@ -109,6 +113,7 @@ END_VAR
     br.CHAN[1].En := En;
     br.CHAN[1].Kind := Kind;
     br.CHAN[1].ObjId := ObjId;
+    br.CHAN[1].Topic := Topic;
     br.CHAN[1].Name := Name;
     br.CHAN[1].Unit := Unit;
     br.CHAN[1].DevCls := DevCls;

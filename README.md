@@ -438,12 +438,44 @@ test: `tests/ec/fleet_e2e.sh`.
 credentials, client-id, `TRANSPORT` (0 auto, 1 tcp, 2 ssl, 3 ws,
 4 **wss**), TLS CA/cert/key, MQTT version 3/5, last-will, backoff.
 
+You do not have to fill those in by hand. **Discovery onboarding** lives
+in two places sharing one model (`compiler/tplc/src/ha.rs`):
+
 ```bash
-# quick offline check — fake broker + sim replay
+# list every entity from Home Assistant's REST API
+# (export TPLC_HA_TOKEN=… instead of --token to keep it out of argv)
+tplc ha discover --url http://homeassistant.local:8123 --token <token>
+
+# mirror an existing entity into a PLC variable (channel kind 7)
+tplc ha add --entity sensor.outdoor_temperature --var OutdoorTemp --out ha.st
+
+# expose a PLC signal as a new HA entity (one binding → FB_HaEntity,
+# several → one FB_HaBridge)
+tplc ha add --signal 'Main.PV:LREAL:0:pv' --name 'PV' --unit degC --out ha.st
+```
+
+The WebUI **Devices** pane has the same flow: enter the HA URL + a
+long-lived access token, press **scan**, filter/select entities, and
+press **+ import** (or tick several and **import selected**). The
+**PLC signals** table below exposes project variables as new HA
+entities. Both directions use one small broker form (device, host,
+port, credentials, TLS, cycle) instead of per-channel parameter soup.
+
+Import (HA → PLC) uses Home Assistant's `mqtt_statestream` integration
+(statestream topic `homeassistant/<domain>/<object>/state`); export
+(PLC → HA) is the existing MQTT discovery path. `https://` discovery
+URLs need `curl` on PATH; plain `http://` is built in (HA's default LAN
+setup).
+
+```bash
+# quick offline check — fake broker/HA REST + sim replay
 TPLCC=compiler/target/release/tplcc \
-    bash tests/compat/mqtt_blocks_io.sh        # ws/wss + credentials
+    bash tests/compat/mqtt_blocks_io.sh          # ws/wss + credentials
 TPLCC=compiler/target/release/tplcc \
-    bash tests/homeassistant/ha_entity_io.sh   # HA discovery + cmd
+    bash tests/homeassistant/ha_entity_io.sh     # HA discovery + cmd
+TPLCC=compiler/target/release/tplcc \
+    bash tests/homeassistant/ha_import_io.sh     # kind-7 statestream import
+bash tests/homeassistant/ha_discover_io.sh       # tplc ha discover/add
 ```
 
 Against a real broker see [`examples/ha_demo.st`](examples/ha_demo.st)
@@ -473,7 +505,7 @@ $TPLCC build --library --name MqttEvents   libraries/mqtt/mqtt_events.st -o even
 |---|---|
 | `tempctrl` | `FB_AtcPid`, cascade, Smith, `FB_AtcLqr`/`FB_AtcLqg` (DARE+Kalman), `FB_AtcAutoTune*` (relay/step), `FB_AtcProfile` (segments incl. reflow/solder curves), `FB_AtcBatch`, `FB_AtcPwm`, scalers, alarms |
 | `mqtt` | `FB_MqttLink/Tx/Rx/Sub/Unsub` (pin-driven FBD blocks), `FB_MqttEventLog` journal |
-| `homeassistant` | `FB_HaBridge` (16 channels), `FB_HaEntity` (single entity, 50+ pins) |
+| `homeassistant` | `FB_HaBridge` (16 channels, kinds 0–7), `FB_HaEntity` (single entity, pin-wired), `tplc ha discover/add` + WebUI onboarding |
 | `canopen`, `iolink`, `profinet` | fieldbus function blocks |
 | `compat/tc2`, `compat/tc3` | TwinCAT-style wrapper FBs |
 
@@ -494,6 +526,8 @@ ctest --test-dir build --output-on-failure
 TPLCC=compiler/target/release/tplcc bash tests/compat/mqtt_journal_io.sh
 TPLCC=compiler/target/release/tplcc bash tests/compat/mqtt_journal_ctl.sh
 TPLCC=compiler/target/release/tplcc bash tests/homeassistant/ha_bridge_io.sh
+TPLCC=compiler/target/release/tplcc bash tests/homeassistant/ha_import_io.sh
+bash tests/homeassistant/ha_discover_io.sh
 TPLCC=compiler/target/release/tplcc bash tests/tempctrl/run.sh   # vector suite
 
 # EtherCAT fleet e2e (needs the Tether/ submodule built)
