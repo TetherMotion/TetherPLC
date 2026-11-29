@@ -236,19 +236,25 @@ fn spawn_bus_pump(cfg: &ServeCfg, mgr: &mut BusManager, b: &BusCfg) -> Result<()
         Ok(c) => c,
         Err(e) => return Err(format!("tplc-ec-pump spawn failed ({e})")),
     };
-    // brief grace: a pump that dies on arg/perm errors exits within ms —
+    // startup grace: a pump that dies on link/bring-up errors exits
+    // within a few hundred ms (link open, discovery, fleet resolve) —
     // catch it here so bus_start reports the failure instead of a
-    // phantom "running" entry. Details land in <busdir>/pump.log.
-    for _ in 0..15 {
+    // phantom "running" entry, WITH the pump's own error text inline.
+    for _ in 0..60 {
         match child.try_wait() {
             Ok(Some(_)) => {
                 let code = child.try_wait().ok().flatten().and_then(|s| s.code());
                 mgr.exits.insert(b.name.clone(), code.unwrap_or(-1));
+                let tail = pump_log_tail(&dir, 2048);
                 return Err(format!(
-                    "tplc-ec-pump for bus '{}' exited at startup (code {:?}) — see {}/pump.log",
+                    "tplc-ec-pump for bus '{}' exited at startup (code {:?}):\n{}",
                     b.name,
                     code,
-                    dir.display()
+                    if tail.is_empty() {
+                        format!("(no pump output — see {}/pump.log)", dir.display())
+                    } else {
+                        tail
+                    }
                 ));
             }
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
@@ -259,7 +265,40 @@ fn spawn_bus_pump(cfg: &ServeCfg, mgr: &mut BusManager, b: &BusCfg) -> Result<()
     Ok(())
 }
 
+/// Last `max` bytes of a bus's pump.log — the pump's own diagnostics,
+/// inlined into errors/status so users never have to open the file
+/// to learn what failed.
+pub(crate) fn pump_log_tail(dir: &Path, max: usize) -> String {
+    let Ok(data) = std::fs::read(dir.join("pump.log")) else {
+        return String::new();
+    };
+    let start = data.len().saturating_sub(max);
+    /* don't split a utf8 char at the cut boundary */
+    let mut s = start;
+    while s < data.len() && (data[s] & 0xC0) == 0x80 {
+        s += 1;
+    }
+    String::from_utf8_lossy(&data[s..]).trim().to_string()
+}
+
 /* ---- meta-ops ---- */
+
+/// Merge pump running/exit status into a bus entry json — and when
+/// the pump died, attach the pump.log tail so the failure reason is
+/// visible in bus_list/GET /bus without opening files.
+fn attach_pump_status(e: &mut serde_json::Value, mgr: &mut BusManager, name: &str, dir: &Path) {
+    let st = pump_status(mgr, name);
+    let exited = st.get("exit").is_some();
+    if let Some(m) = e.as_object_mut() {
+        m.extend(st.as_object().unwrap().clone());
+        if exited {
+            let tail = pump_log_tail(dir, 1024);
+            if !tail.is_empty() {
+                m.insert("logtail".into(), serde_json::Value::String(tail));
+            }
+        }
+    }
+}
 
 fn bus_entry(cfg: &ServeCfg, mgr: &mut BusManager, b: &BusCfg) -> serde_json::Value {
     let dir = bus_dir(cfg, &b.name);
@@ -275,9 +314,7 @@ fn bus_entry(cfg: &ServeCfg, mgr: &mut BusManager, b: &BusCfg) -> serde_json::Va
         "scanned": has(".topology") || has(".fleet") || has(".bus"),
         "configured": true,
     });
-    if let Some(m) = e.as_object_mut() {
-        m.extend(pump_status(mgr, &b.name).as_object().unwrap().clone());
-    }
+    attach_pump_status(&mut e, mgr, &b.name, &dir);
     e
 }
 
@@ -533,9 +570,7 @@ pub(crate) fn bus_artifact_entries(cfg: &ServeCfg) -> Vec<serde_json::Value> {
             "fleet": rd(".fleet"),
             "bus": rd(".bus"),
         });
-        if let Some(m) = e.as_object_mut() {
-            m.extend(pump_status(&mut mgr, &b.name).as_object().unwrap().clone());
-        }
+        attach_pump_status(&mut e, &mut mgr, &b.name, &dir);
         out.push(e);
     }
     /* unmanaged dirs with artifacts (external pumps) */
@@ -786,4 +821,46 @@ mod tests {
         assert_eq!(cfg_e["configured"], true);
         assert_eq!(cfg_e["topology"], serde_json::Value::Null);
     }
+    #[test]
+    fn exited_bus_surfaces_pump_log_tail() {
+        let (cfg, dir) = test_cfg();
+        do_bus_save(&cfg, &serde_json::json!({"name": "cell1", "kind": "raw", "iface": "eth9"})).unwrap();
+        /* simulate a pump that died at startup: exit code + pump.log */
+        let bdir = dir.join("cell1");
+        std::fs::create_dir_all(&bdir).unwrap();
+        let long = "x".repeat(3000);
+        std::fs::write(
+            bdir.join("pump.log"),
+            format!("{long}\ntplc-ec-pump: bind AF_PACKET on 'eth9' failed: no such interface\n"),
+        )
+        .unwrap();
+        {
+            let mut mgr = cfg.buses.lock().unwrap();
+            mgr.exits.insert("cell1".into(), 1);
+        }
+        let entries = bus_artifact_entries(&cfg);
+        let e = entries.iter().find(|e| e["name"] == "cell1").unwrap();
+        assert_eq!(e["running"], false);
+        assert_eq!(e["exit"], 1);
+        let tail = e["logtail"].as_str().expect("logtail attached");
+        assert!(tail.contains("bind AF_PACKET on 'eth9' failed"));
+        /* tail is capped — the 3000 filler chars are cut off */
+        assert!(tail.len() < 2048 + 128);
+    }
+
+    #[test]
+    fn pump_log_tail_handles_missing_and_utf8() {
+        let dir = std::env::temp_dir().join(format!("tplc_tail_test_{}_{}", std::process::id(), unique()));
+        std::fs::create_dir_all(&dir).unwrap();
+        /* missing file → empty */
+        assert!(pump_log_tail(&dir, 100).is_empty());
+        /* utf8 boundary: cut must not split a multibyte char */
+        let mut s = "a".repeat(90);
+        s.push_str("héllo wörld — ünïcode");
+        std::fs::write(dir.join("pump.log"), &s).unwrap();
+        let t = pump_log_tail(&dir, 30);
+        assert!(t.ends_with("ünïcode"));
+        assert!(!t.contains('\u{FFFD}'));
+    }
+
 }
