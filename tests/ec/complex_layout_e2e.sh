@@ -112,6 +112,7 @@ assert len(by['ELM7211']['entries']) == 8
 raw = open(os.path.join(w, 'sim', 'el3104.c1.tx'), 'rb').read()
 assert len(raw) == 16
 assert int.from_bytes(raw[2:4], 'little', signed=True) == 100
+assert raw[1] & 0x40  # TxPDO State marks the measurement image valid
 elm = open(os.path.join(w, 'sim', 'elm7211.c1.tx'), 'rb').read()
 assert len(elm) == 22  # concatenated SM3(12) + SM7(10)
 actual = int.from_bytes(elm[0:4], 'little', signed=True)
