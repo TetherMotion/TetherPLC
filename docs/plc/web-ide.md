@@ -271,8 +271,11 @@ soup from `FB_HaBridge`/`FB_HaEntity`:
   variable. One entity → `FB_HaEntity`; several → one inline-ST block
   driving `FB_HaBridge` (one MQTT connection, fanning out over
   `br1..brN` beyond 16 channels). The current
-  entity state is visible in the table; import is read-only by design
-  (HA service calls are not available to the runtime).
+  entity state is visible in the table. On the MQTT link import stays
+  read-only (statestream has no back-channel); on the api/auto links
+  the generated `FB_HaApiEntity`/`FB_HaSync` blocks can also command
+  the entity (`POST /api/services/<domain>/<service>`) and receive
+  real-time pushes over `/api/websocket`.
 - **Export (PLC → HA)** — the **PLC signals** table lists the target
   POU's interface variables. Pick an entity kind (sensor,
   binary_sensor, switch, number, button, text, event), optionally a
@@ -285,7 +288,13 @@ soup from `FB_HaBridge`/`FB_HaEntity`:
 - **Broker form** — one collapsible row (device, host, port,
   user/pass, TLS, insecure, cycle) is shared by every generated
   binding and persisted in `localStorage`. The HA URL persists too;
-  the access token stays in `sessionStorage` for the tab.
+  the access token stays in `sessionStorage` for the tab. The **link**
+  selector picks the runtime transport: `mqtt` (default, FB_HaBridge
+  groups), `api` (REST only — read/command/state write + websocket
+  push; entity creation unavailable), or `auto` (FB_HaSync: MQTT
+  first, REST fallback within a scan). api/auto bake the long-lived
+  token into the generated ST — treat generated artifacts as secrets,
+  and note the runtime REST path is plain http:// only.
 - **Library attach** — inserting a binding fetches
   `ha_entity.st`/`ha_bridge.st` through the existing `libsrc` flow, so
   the project stays self-contained.

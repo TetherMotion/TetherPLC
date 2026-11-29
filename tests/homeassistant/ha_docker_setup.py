@@ -102,121 +102,33 @@ def onboard():
     return token
 
 
-def ws_setup_mqtt(token, broker_host, broker_port):
-    """minimal websocket client: auth + mqtt config flow"""
-    import socket
-    import base64
-    import os
-
-    host = BASE.split("://", 1)[1].split("/")[0]
-    h, _, pt = host.partition(":")
-    port = int(pt or 8123)
-    s = socket.create_connection((h, port), timeout=15)
-    key = base64.b64encode(os.urandom(16)).decode()
-    upgrade = (
-        f"GET /api/websocket HTTP/1.1\r\nHost: {host}\r\n"
-        "Upgrade: websocket\r\nConnection: Upgrade\r\n"
-        f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
-    )
-    s.sendall(upgrade.encode())
-    buf = b""
-    while b"\r\n\r\n" not in buf:
-        buf += s.recv(2048)
-    assert b"101" in buf.split(b"\r\n", 1)[0], buf[:200]
-    rest = buf.split(b"\r\n\r\n", 1)[1]
-    stream = bytearray(rest)
-
-    mid = [0]
-
-    def enc(payload: bytes) -> bytes:
-        # client frames must be masked
-        mask = b"\x01\x02\x03\x04"
-        ln = len(payload)
-        if ln < 126:
-            hdr = bytes([0x81, 0x80 | ln])
-        elif ln < 65536:
-            hdr = bytes([0x81, 0x80 | 126]) + ln.to_bytes(2, "big")
-        else:
-            hdr = bytes([0x81, 0x80 | 127]) + ln.to_bytes(8, "big")
-        masked = bytes(c ^ mask[i % 4] for i, c in enumerate(payload))
-        return hdr + mask + masked
-
-    def send(obj):
-        if obj.get("type") != "auth":
-            mid[0] += 1
-            obj.setdefault("id", mid[0])
-        s.sendall(enc(json.dumps(obj).encode()))
-        return obj.get("id", 0)
-
-    def recv_msg():
-        while True:
-            # fill until at least one full frame
-            while len(stream) < 2:
-                chunk = s.recv(4096)
-                if not chunk:
-                    raise SystemExit("ws closed")
-                stream.extend(chunk)
-            b1 = stream[1]
-            ln = b1 & 0x7F
-            off = 2
-            if ln == 126:
-                while len(stream) < 4:
-                    stream.extend(s.recv(4096))
-                ln = int.from_bytes(stream[2:4], "big")
-                off = 4
-            elif ln == 127:
-                while len(stream) < 10:
-                    stream.extend(s.recv(4096))
-                ln = int.from_bytes(stream[2:10], "big")
-                off = 10
-            while len(stream) < off + ln:
-                chunk = s.recv(4096)
-                if not chunk:
-                    raise SystemExit("ws closed")
-                stream.extend(chunk)
-            payload = bytes(stream[off:off + ln])
-            del stream[:off + ln]
-            opcode = None
-            try:
-                return json.loads(payload.decode())
-            except Exception:
-                continue
-
-    # auth phase
-    m = recv_msg()
-    assert m.get("type") == "auth_required", m
-    send({"type": "auth", "access_token": token})
-    m = recv_msg()
-    if m.get("type") != "auth_ok":
-        raise SystemExit(f"ws auth failed: {m}")
-
-    # mqtt config flow
-    fid = send({"type": "config_entries/flow/create", "handler": "mqtt"})
-    while True:
-        m = recv_msg()
-        if m.get("id") == fid:
-            break
-    res = m.get("result", {})
-    print(f"mqtt flow create full: {json.dumps(res)[:400]}", file=sys.stderr)
-    flow_id = res.get("flow_id")
-    if not flow_id:
-        print(f"mqtt flow create: {m}", file=sys.stderr)
+def rest_setup_mqtt(token, broker_host, broker_port):
+    """mqtt integration via the REST config flow (POST
+    /api/config/config_entries/flow).  The flow validates the broker
+    connection inline, so mosquitto must be up already."""
+    st, d = req("POST", f"{BASE}/api/config/config_entries/flow",
+                data={"handler": "mqtt"}, token=token)
+    flow_id = d.get("flow_id")
+    if st != 200 or not flow_id:
+        print(f"mqtt flow create failed: {st} {json.dumps(d)[:200]}",
+              file=sys.stderr)
         return False
-    cid = send({
-        "type": "config_entries/flow/configure",
-        "flow_id": flow_id,
-        "user_input": {"broker": broker_host, "port": broker_port},
-    })
-    while True:
-        m = recv_msg()
-        if m.get("id") == cid:
-            break
-    res = m.get("result", {})
-    print(f"mqtt flow configure full: {json.dumps(res)[:400]}", file=sys.stderr)
-    ok = res.get("type") in ("create_entry", "abort")
-    print(f"mqtt flow result: {res.get('type')} {res.get('reason','')}",
+    payload = {
+        "broker": broker_host,
+        "port": broker_port,
+        "protocol": "5",
+        # the expandable advanced section is required by the flow;
+        # booleans/selects inside must be present even when unused
+        "other_settings": {"set_client_cert": False, "set_ca_cert": "off"},
+    }
+    st, d = req("POST", f"{BASE}/api/config/config_entries/flow/{flow_id}",
+                data=payload, token=token)
+    ok = d.get("type") == "create_entry" or (
+        d.get("type") == "abort" and "already" in str(d.get("reason", "")))
+    print(f"mqtt flow result: {d.get('type')} {d.get('reason','')}",
           file=sys.stderr)
-    s.close()
+    if not ok:
+        print(f"  detail: {json.dumps(d)[:300]}", file=sys.stderr)
     return ok
 
 
@@ -226,7 +138,7 @@ if __name__ == "__main__":
     tok = onboard()
     print(f"token ok (len {len(tok)})", file=sys.stderr)
     try:
-        ok = ws_setup_mqtt(tok, broker_host, broker_port)
+        ok = rest_setup_mqtt(tok, broker_host, broker_port)
         print(f"mqtt configured: {ok}", file=sys.stderr)
     except Exception as e:
         print(f"mqtt setup error: {e}", file=sys.stderr)

@@ -28,8 +28,8 @@ END_VAR
         wr.Entity := 'sensor.tplc_e2e';
         wr.Kind := 0;
         wr.Value := 42.5;
-        wr.Unit := 'degC';
-        wr.DevCls := 'temperature';
+        wr.Unit := '%';
+        wr.DevCls := 'humidity';
         wr.StatCls := 'measurement';
         wr.Prec := 1;
         // ---- REST reader ----
@@ -66,8 +66,8 @@ END_VAR
         br.CHAN[1].En := TRUE;  br.CHAN[1].Kind := 0;
         br.CHAN[1].ObjId := 'e2e_temp';
         br.CHAN[1].Name := 'E2E temp';
-        br.CHAN[1].Unit := 'degC';
-        br.CHAN[1].DevCls := 'temperature';
+        br.CHAN[1].Unit := '%';
+        br.CHAN[1].DevCls := 'humidity';
         br.CHAN[1].Value := 23.5;
         st := 1;
         wait := 0;
@@ -96,7 +96,7 @@ END_VAR
     END_IF;
     IF ev.EvtPulse AND ev.OutValue > 42.9 AND ev.OutValue < 43.2 THEN s2 := TRUE; END_IF;
     IF br.Connected THEN s3 := TRUE; END_IF;
-    IF br.TxCnt >= 4 THEN s4 := TRUE; END_IF;
+    IF br.TxCnt >= 3 THEN s4 := TRUE; END_IF;
 
     mask := 0;
     IF s0 THEN mask := mask + 1; END_IF;

@@ -234,7 +234,23 @@ schema/ packaging/ scripts/   package schema, deb packaging, misc
   discover/add` and the `ha_discover` meta-op. Export (PLC→HA) creates
   entities via MQTT discovery; import (HA→PLC) is channel kind 7 and
   reads HA's `mqtt_statestream` topic (`homeassistant/<domain>/<obj>/state`).
-  Never re-publish an existing entity's id — import is read-only.
+  Runtime transports: `--link mqtt` (FB_HaEntity/FB_HaBridge), `api`
+  (FB_HaApiEntity over the FB_HaApi builtin: REST read/command/write +
+  /api/websocket event subscription, http:// only), `auto` (FB_HaSync,
+  MQTT first + REST fallback). Never re-publish an existing entity's id
+  over MQTT — import is read-only there.
+- HA validates unit/device_class pairs on MQTT discovery (temperature
+  needs `°C`/`°F`/`K`, NOT `degC`); the python fakes don't. Discovery
+  JSON must fit STRING[255] — every optional segment is length-guarded;
+  truncating mid-structure produces invalid JSON that HA drops silently.
+  `tests/homeassistant/ha_docker_e2e.sh` (real HA + mosquitto in
+  docker, automated onboarding via /api/onboarding + REST config flow
+  for the mqtt integration) is the honest end-to-end gate.
+- rustc 1.99+ drags `DW.ref.rust_eh_personality` + core statics into
+  every staticlib (even panic=abort leaf code) — tplcc links packages
+  with `-Wl,--gc-sections` and strips the personality artifact
+  post-link; without that the runtime hidden-state scan rejects every
+  rt-linked package.
 - EtherCAT live discovery (BRD over UDP) **does not work in this
   sandbox** — `tests/ec/fleet_e2e.sh` and `tplc-ec-pump --scan` fail
   with "no slaves discovered" even on unmodified code. Unit-test the

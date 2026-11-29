@@ -469,6 +469,38 @@ Import (HA → PLC) uses Home Assistant's `mqtt_statestream` integration
 URLs need `curl` on PATH; plain `http://` is built in (HA's default LAN
 setup).
 
+**Transports.** MQTT is the default runtime path, but every binding can
+also run over HA's REST/WebSocket API instead — or both at once:
+
+```bash
+# REST only: read/command/state-write + push events via /api/websocket
+tplc ha add --signal 'Main.PV:LREAL:0:pv' --link api     --ha-url http://homeassistant.local:8123 --ha-token <token> --out ha.st
+
+# auto: MQTT first, transparent REST fallback when the broker is down
+tplc ha add --signal 'Main.PV:LREAL:0:pv' --link auto     --ha-url http://homeassistant.local:8123 --ha-token <token>     --state-class measurement --precision 1 --icon mdi:thermometer --out ha.st
+```
+
+- `--link mqtt` (default) → `FB_HaEntity`/`FB_HaBridge` as before.
+- `--link api` → `FB_HaApiEntity` per signal (`FB_HaApi` builtin over
+  the tplc-net service): polled `GET /api/states`, service commands,
+  `POST /api/states` readout writes with unit/device_class/state_class/
+  icon/precision attributes, and an optional persistent
+  `/api/websocket` subscription so buttons/events arrive in real time
+  (polling alone would miss momentary presses).
+- `--link auto` → `FB_HaSync`: both engines behind one pin set, MQTT
+  preferred, REST within a scan of a broker outage.
+
+Caveats, by design: the REST runtime is **http:// only** (no TLS in
+the raw-socket path — use the MQTT/TLS transport or a proxy for
+https-only instances); entity *creation* is always MQTT discovery (HA
+has no REST endpoint for registry entities — `POST /api/states` makes a
+state object that does not survive restart); and the token is baked
+into the generated ST/package, so treat generated artifacts as secrets.
+HA validates unit/device_class pairs on discovery (`°C`, not `degC`,
+for temperature) while the fake test servers do not — the docker e2e
+(`tests/homeassistant/ha_docker_e2e.sh`, real HA + mosquitto) is the
+honest check.
+
 ```bash
 # quick offline check — fake broker/HA REST + sim replay
 TPLCC=compiler/target/release/tplcc \
