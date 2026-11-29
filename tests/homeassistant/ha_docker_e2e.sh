@@ -96,8 +96,14 @@ done
 [ "$code" = "200" ] && ok "ha back after restart" || bad "ha back after restart"
 
 # ---- REST: discovery scan against the real instance ----
-TPLC_HA_TOKEN="$TOK" ./compiler/target/debug/tplc ha discover \
-    --url "http://127.0.0.1:$HAPORT" --json >"$WORK/disc.json" 2>"$WORK/disc.err"
+# right after restart /api/states can return 200 with an empty list while
+# HA is still registering entities — retry until it is populated.
+for i in $(seq 1 6); do
+    TPLC_HA_TOKEN="$TOK" ./compiler/target/debug/tplc ha discover \
+        --url "http://127.0.0.1:$HAPORT" --json >"$WORK/disc.json" 2>"$WORK/disc.err"
+    grep -q "sun.sun" "$WORK/disc.json" 2>/dev/null && break
+    sleep 10
+done
 if grep -q '"entity_id"' "$WORK/disc.json" 2>/dev/null || grep -q "sun.sun" "$WORK/disc.json" 2>/dev/null; then
     ok "discovery scan (real HA /api/states)"
 else
