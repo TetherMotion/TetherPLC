@@ -55,7 +55,28 @@ done
 printf '\xa5' >"$WORK/sim/el1859.c1.rx"
 printf '\x5a\xc3' >"$WORK/sim/el2809.c1.rx"
 "$IOCLI" "$SIO" set fleet.el3104.c1.ai0 100 >/dev/null 2>&1 || true
-sleep 0.8
+
+# Exercise the ELM7211 DS402 behavior through the bit-exact endpoint
+# image: controlword at rx byte 0, target position at rx byte 2.  The
+# controlword must walk the real 6 -> 7 -> 15 enable sequence; writing
+# 15 directly is correctly rejected by the DS402 state machine.
+python3 - "$WORK/sim/elm7211.c1.rx" <<'PYDRV'
+import sys, time
+path = sys.argv[1]
+def write_ctrl(cw):
+    rx = bytearray(16)
+    rx[0:2] = cw.to_bytes(2, 'little')
+    rx[2:6] = (1000).to_bytes(4, 'little', signed=True)
+    open(path, 'wb').write(rx)
+for cw in (0x0006, 0x0007, 0x000f):
+    write_ctrl(cw)
+    time.sleep(0.18)
+time.sleep(0.65)
+PYDRV
+
+axis_pos=$("$IOCLI" "$SIO" get fleet.elm7211.c1.axis.position 2>/dev/null | awk '{print $NF}')
+[ -n "$axis_pos" ] && ok "DS402 axis control surface exposed"     || bad "DS402 axis control surface exposed"
+sleep 0.2
 
 v=$("$IOCLI" "$SIO" get fleet.el1859.c1.do0 2>/dev/null | awk '{print $NF}')
 [ "$v" = 165 ] && ok "EL1859 output byte via SM0" || bad "EL1859 output byte via SM0 ($v)"
@@ -93,6 +114,10 @@ assert len(raw) == 16
 assert int.from_bytes(raw[2:4], 'little', signed=True) == 100
 elm = open(os.path.join(w, 'sim', 'elm7211.c1.tx'), 'rb').read()
 assert len(elm) == 22  # concatenated SM3(12) + SM7(10)
+actual = int.from_bytes(elm[0:4], 'little', signed=True)
+status = int.from_bytes(elm[6:8], 'little')
+assert status & 0x006f == 0x0027, hex(status)  # operation enabled
+assert actual > 850, actual                    # approached target 1000
 PY
 
 echo "----"
