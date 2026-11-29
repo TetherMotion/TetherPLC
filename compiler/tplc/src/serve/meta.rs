@@ -70,6 +70,23 @@ pub(crate) fn meta_dispatch(
             Ok(v) => serde_json::json!({"ok": true, "data": v}),
             Err(e) => fail(&e),
         },
+        "bus_list" => serde_json::json!({"ok": true, "data": do_bus_list(cfg, req)}),
+        "bus_save" => match do_bus_save(cfg, req) {
+            Ok(v) => serde_json::json!({"ok": true, "data": v}),
+            Err(e) => fail(&e),
+        },
+        "bus_delete" => match do_bus_delete(cfg, req) {
+            Ok(v) => serde_json::json!({"ok": true, "data": v}),
+            Err(e) => fail(&e),
+        },
+        "bus_start" => match do_bus_start(cfg, req) {
+            Ok(v) => serde_json::json!({"ok": true, "data": v}),
+            Err(e) => fail(&e),
+        },
+        "bus_stop" => match do_bus_stop(cfg, req) {
+            Ok(v) => serde_json::json!({"ok": true, "data": v}),
+            Err(e) => fail(&e),
+        },
         "iface_list" => serde_json::json!({"ok": true, "data": do_iface_list(cfg, req)}),
         "sim_run" => match do_sim_run(cfg, req) {
             Ok(v) => serde_json::json!({"ok": true, "data": v}),

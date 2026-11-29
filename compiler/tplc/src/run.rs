@@ -877,6 +877,9 @@ pub fn cmd_dev(tools: &Tools, args: &[String]) -> i32 {
         ecpump: tools.find("tplc-ec-pump"),
         tools: tools.clone(),
         simdir,
+        buses: std::sync::Arc::new(std::sync::Mutex::new(
+            crate::serve::BusManager::default(),
+        )),
     });
 
     // teardown children we spawned

@@ -18,14 +18,25 @@ pub(crate) fn do_bus_scan(cfg: &ServeCfg, req: &serde_json::Value) -> Result<ser
     let iface = req.get("iface").and_then(|v| v.as_str()).unwrap_or("");
     let port = req.get("port").and_then(|v| v.as_u64()).unwrap_or(34980);
     let hz = req.get("hz").and_then(|v| v.as_u64()).unwrap_or(500);
+    /* `bus` namespaces the scan into <simdir>/<bus>/ — endpoints on that
+       bus are then referenced as pdo=<bus>/<endpoint>. */
+    let bus = req.get("bus").and_then(|v| v.as_str()).unwrap_or("");
+    if !bus.is_empty() && !valid_bus_name(bus) {
+        return Err("bad bus name — [A-Za-z0-9_.-], 1-32 chars, no leading '.'".into());
+    }
     if peer.is_empty() && iface.is_empty() {
         return Err(
             "bus scan needs a link: {peer,port} for a UDP slave chain, or {iface} for a raw NIC"
                 .into(),
         );
     }
-    let _ = std::fs::create_dir_all(&cfg.simdir);
-    let fleet_out = cfg.simdir.join(".fleet");
+    let scan_dir = if bus.is_empty() {
+        cfg.simdir.clone()
+    } else {
+        bus_dir(cfg, bus)
+    };
+    let _ = std::fs::create_dir_all(&scan_dir);
+    let fleet_out = scan_dir.join(".fleet");
     let mut args: Vec<String> = if !iface.is_empty() {
         vec!["--iface".into(), iface.into()]
     } else {
@@ -33,7 +44,7 @@ pub(crate) fn do_bus_scan(cfg: &ServeCfg, req: &serde_json::Value) -> Result<ser
     };
     args.extend([
         "--simdir".into(),
-        cfg.simdir.to_string_lossy().into_owned(),
+        scan_dir.to_string_lossy().into_owned(),
         "--hz".into(),
         hz.to_string(),
         "--scan".into(),
@@ -114,6 +125,8 @@ pub(crate) fn do_bus_scan(cfg: &ServeCfg, req: &serde_json::Value) -> Result<ser
         "stderr": String::from_utf8_lossy(&out.stderr),
         "pump": pump.to_string_lossy(),
         "fleet": fleet,
+        "bus": bus,
+        "simdir": scan_dir.to_string_lossy(),
     }))
 }
 

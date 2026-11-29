@@ -52,8 +52,12 @@ pub struct ServeCfg {
     /// up without restarting `tplc serve`/`dev`.
     pub tools: Tools,
     /// ecpump artifact dir (.fleet/.topology/.bus) — also the sim workdir.
-    /// Default: <project>/.tplc/sim, else a temp dir.
+    /// Default: <project>/.tplc/sim, else a temp dir. Named buses get
+    /// per-bus subdirs <simdir>/<name>/ (one pump child each).
     pub simdir: PathBuf,
+    /// Managed EtherCAT bus pumps: buses.json configs + child processes,
+    /// shared across connections so bus_list/bus_start/bus_stop agree.
+    pub buses: Arc<Mutex<BusManager>>,
 }
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -70,6 +74,7 @@ fn install_stop_handler() {
 }
 
 mod bus;
+mod buses;
 mod catalogs;
 mod compile;
 mod ctl;
@@ -82,6 +87,7 @@ mod ws_conn;
 mod ws_upgrade;
 
 pub(crate) use bus::*;
+pub(crate) use buses::*;
 pub(crate) use catalogs::*;
 pub(crate) use compile::*;
 pub(crate) use ctl::*;
@@ -163,7 +169,15 @@ fn handle_conn(mut cfd: TcpStream, cfg: &ServeCfg, cache: &Arc<Mutex<(String, bo
                 "simdir": cfg.simdir.to_string_lossy(),
                 "topology": rd(".topology"),
                 "fleet": rd(".fleet"),
-                "bus": rd(".bus"),
+                /* merged catalog: root endpoints unprefixed + each
+                   <simdir>/<bus>/.bus qualified "<bus>/<endpoint>" —
+                   matches the bridge's load_bus_catalog */
+                "bus": ({
+                    let t = merged_bus_catalog(cfg);
+                    if t.is_empty() { serde_json::Value::Null }
+                    else { serde_json::Value::String(t) }
+                }),
+                "buses": bus_artifact_entries(cfg),
             });
             reply_str(&mut cfd, 200, "OK", &body.to_string(), "application/json");
         }
@@ -301,6 +315,7 @@ pub fn serve(tools: &Tools, cfg: &ServeCfg) -> i32 {
                     ecpump: cfg.ecpump.clone(),
                     tools: cfg.tools.clone(),
                     simdir: cfg.simdir.clone(),
+                    buses: cfg.buses.clone(),
                 };
                 let cache = cache.clone();
                 std::thread::spawn(move || handle_conn(s, &cfg2, &cache));
@@ -325,6 +340,7 @@ pub fn serve(tools: &Tools, cfg: &ServeCfg) -> i32 {
         }
     }
     STOP.store(true, Ordering::Relaxed);
+    stop_all_buses(cfg);
     if let Some(mut c) = cc_child.lock().unwrap().take() {
         let _ = c.kill();
     }

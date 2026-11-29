@@ -182,6 +182,43 @@ couplers and analog arithmetic (%I→PLC→%Q) on both EK1100 segments.
 auto-created veth pair (`EC_IFACE` mode; skips when runec/ip or
 CAP_NET_ADMIN is unavailable).
 
+### Multiple buses (multi-NIC)
+
+One PLC project can span several EtherCAT segments. Each bus is one
+`tplc-ec-pump` process bound to one link (raw NIC *or* UDP peer), with
+its artifacts namespaced by a per-bus simdir:
+
+```
+<simdir>/.topology .fleet .bus     ← default/root bus (endpoints unqualified)
+<simdir>/<name>/.topology …        ← named bus (endpoints "<name>/<endpoint>")
+<simdir>/buses.json                ← bus configs managed by `tplc serve`
+<simdir>/<name>/pump.log           ← per-bus pump stderr
+```
+
+- `pdo=` channels qualify the endpoint with the bus name:
+  `pdo=cell1/el1004.c1` resolves to files
+  `<simdir>/cell1/el1004.c1.tx|.rx`. The root bus keeps the historical
+  unqualified form `pdo=el1004.c1`.
+- The bridge aggregates catalogs via `load_bus_catalog`: root `.bus`
+  plus every `<simdir>/<name>/.bus`, rewriting keys to
+  `<name>/<endpoint>`; `tplc serve`'s `merged_bus_catalog` produces the
+  same merged text for `GET /bus` so client-side checks agree.
+- Bus names: `[A-Za-z0-9_.-]`, 1–32 chars, no leading `.`; `default`
+  is reserved for the root bus.
+- `tplc serve` manages pumps as child processes: meta-ops `bus_list`,
+  `bus_save` (upsert `buses.json`; restarts a running pump when the
+  link changed), `bus_delete` (stop + drop config, artifacts stay),
+  `bus_start`, `bus_stop`. `bus_scan` accepts an optional `bus` param
+  and scans into `<simdir>/<bus>/`. `GET /bus` returns the merged
+  catalog plus a `buses[]` array (configured/unmanaged dirs, link
+  config, pump running/pid/exit status, per-bus artifacts).
+- Pumps started outside `tplc serve` still work: any `<simdir>/<name>/`
+  holding pump artifacts surfaces as an *unmanaged* bus in `bus_list`/
+  `GET /bus`, and the bridge picks its `.bus` up automatically.
+- Pumps die with `tplc serve` (they are its children); unmanaged pumps
+  are unaffected. `tplc dev` still runs the single root bus — named
+  buses are a `serve`-managed feature.
+
 ## Simulation (doc 14)
 
 - `sim_time_ns` in the image header (carved from reserved) — master

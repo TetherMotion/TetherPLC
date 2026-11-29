@@ -6,6 +6,9 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 
 namespace tplc {
 
@@ -164,6 +167,55 @@ Result<BusCatalog> parse_bus_catalog(const std::string& text) {
         e.key   = t[1];
         e.size  = (uint32_t)strtoul(t[2].c_str(), 0, 0);
         cat.endpoints.push_back(std::move(e));
+    }
+    return Result<BusCatalog>::Ok(std::move(cat));
+}
+
+Result<BusCatalog> load_bus_catalog(const std::string& sim_dir,
+                                    std::string* warnings) {
+    BusCatalog cat;
+    auto warn = [&](const std::string& w) {
+        if (warnings) {
+            if (!warnings->empty()) warnings->push_back('\n');
+            warnings->append(w);
+        }
+    };
+    auto read_file = [](const std::string& path, std::string& out) {
+        std::ifstream f(path);
+        if (!f) return false;
+        std::stringstream ss;
+        ss << f.rdbuf();
+        out = ss.str();
+        return true;
+    };
+    /* root catalog: unprefixed endpoints for the default bus */
+    {
+        std::string text;
+        if (read_file(sim_dir + "/.bus", text)) {
+            auto r = parse_bus_catalog(text);
+            if (!r.ok()) return r;
+            for (auto& e : r.value.endpoints)
+                cat.endpoints.push_back(std::move(e));
+        }
+    }
+    /* per-bus catalogs: <simdir>/<name>/.bus → "<name>/<endpoint>" */
+    std::error_code ec;
+    for (auto& de : std::filesystem::directory_iterator(sim_dir, ec)) {
+        if (ec) break;
+        if (!de.is_directory(ec)) continue;
+        std::string name = de.path().filename().string();
+        if (name.empty() || name[0] == '.') continue;
+        std::string text;
+        if (!read_file(de.path().string() + "/.bus", text)) continue;
+        auto r = parse_bus_catalog(text);
+        if (!r.ok()) {
+            warn("bus " + name + ": " + r.st.msg);
+            continue;
+        }
+        for (auto& e : r.value.endpoints) {
+            e.key = name + "/" + e.key;
+            cat.endpoints.push_back(std::move(e));
+        }
     }
     return Result<BusCatalog>::Ok(std::move(cat));
 }
@@ -428,6 +480,18 @@ void MapRunner::pump_inputs() {
     }
 }
 
+/* mkdir -p for the parent of a channel file — pdo=<bus>/<ep> keys
+   resolve into per-bus subdirs that may not exist until the bus's
+   pump first runs. */
+static void ensure_parent_dir(const std::string& path) {
+    auto pos = path.find_last_of('/');
+    if (pos == std::string::npos || pos == 0) return;
+    std::string dir = path.substr(0, pos);
+    for (size_t i = 1; i <= dir.size(); i++)
+        if (i == dir.size() || dir[i] == '/')
+            ::mkdir(dir.substr(0, i).c_str(), 0755);
+}
+
 void MapRunner::pump_outputs(bool plc_ok) {
     /* single read of the %Q region, then per-channel safe policy */
     uint32_t n = map_.out_size;
@@ -454,6 +518,7 @@ void MapRunner::pump_outputs(bool plc_ok) {
             default:
                 memset(buf, 0, c.size);
         }
+        ensure_parent_dir(p);
         int fd = ::open(p.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (fd < 0) continue;
         ssize_t w = ::write(fd, buf, c.size);

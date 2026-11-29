@@ -276,6 +276,9 @@ fn cmd_serve(tools: &Tools, args: &[String]) -> i32 {
         ecpump: tools.find("tplc-ec-pump"),
         tools: tools.clone(),
         simdir: std::path::PathBuf::new(),
+        buses: std::sync::Arc::new(std::sync::Mutex::new(
+            serve::BusManager::default(),
+        )),
     };
     let mut no_webui = false;
     let mut ctl_set = false;

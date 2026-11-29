@@ -239,6 +239,19 @@ schema/ packaging/ scripts/   package schema, deb packaging, misc
   v2 JSON (key/coupler_idx/channel counts/SII name/supported) and
   feeds the WebUI Discovery bus tree via `GET /bus`; `.bus` validates
   `pdo=` endpoints.
+- Multi-bus: each bus is its own pump on `<simdir>/<bus>/` — endpoints
+  qualify as `pdo=<bus>/<endpoint>` (files `<simdir>/<bus>/<ep>.tx|.rx`),
+  the root bus stays unqualified. `tplc serve` manages pumps via
+  `bus_save/start/stop/list/delete` meta-ops (config in
+  `<simdir>/buses.json`); the bridge merges catalogs in
+  `load_bus_catalog`. `tests/ec/multi_bus_e2e.sh` (bridge level) and
+  `serve_multi_bus_e2e.sh` (serve level) run it over UDP slave chains.
+- The cmake `tplc-ec-pump` target only exists when configure-time
+  prerequisites hold (`TETHER_DIR` + Tether build tree present). A
+  cache with `TETHER_DIR=` empty silently drops it — `gmake` then
+  reports "nothing to be done" or "no rule" while a stale binary keeps
+  running old code. Reconfigure with `-DTETHER_DIR=<path>` before
+  trusting pump behavior.
 - WebUI (`TetherWebUI/` submodule) mirrors the terminal catalog in
   `src/plc/deploymap.ts` — keep `pdo=` endpoint names in lockstep
   with `fleetInfosFromText` keys (`el1014.c1`, `.c1.2`, …), and real

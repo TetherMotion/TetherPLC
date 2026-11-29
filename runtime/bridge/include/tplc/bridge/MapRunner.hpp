@@ -84,6 +84,19 @@ struct BusCatalog {
 
 Result<BusCatalog> parse_bus_catalog(const std::string& text);
 
+/* Aggregate the bus catalogs under a sim dir for multi-bus maps:
+   <simdir>/.bus contributes unprefixed endpoints (the default/root
+   bus); each immediate subdirectory <simdir>/<name>/ that contains a
+   .bus contributes its endpoints qualified "<name>/<endpoint>" —
+   the same names `pdo=<bus>/<endpoint>` channels use, and the same
+   file keys (<simdir>/<name>/<endpoint>.tx|.rx) the per-bus pump
+   writes.  Hidden directories and non-directory entries are skipped;
+   a malformed subdirectory catalog is reported via @p warnings and
+   skipped rather than failing the whole load.  Returns Err only when
+   the root .bus itself is malformed.                               */
+Result<BusCatalog> load_bus_catalog(const std::string& sim_dir,
+                                    std::string* warnings = nullptr);
+
 /* Canonical map hash (TPLC_E_MAP_EPOCH): SHA-256 over a canonical
    serialization of {image, channels, bindings, safety} — cosmetic
    formatting and the `hash` directive itself are excluded.  Stamp a
