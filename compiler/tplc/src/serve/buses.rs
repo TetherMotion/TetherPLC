@@ -435,8 +435,9 @@ pub(crate) fn do_bus_save(cfg: &ServeCfg, req: &serde_json::Value) -> Result<ser
     Ok(serde_json::json!({ "saved": b.name, "restarted": was_running && link_changed }))
 }
 
-/// `bus_delete` — stop the pump and drop the config (bus dir and its
-/// artifacts stay on disk).
+/// `bus_delete` — stop the pump and drop the config. Named-bus dirs and
+/// artifacts stay on disk; the root bus has no dir of its own, so its
+/// artifacts are purged to make the default bus actually disappear.
 pub(crate) fn do_bus_delete(cfg: &ServeCfg, req: &serde_json::Value) -> Result<serde_json::Value, String> {
     let name = req.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let mut mgr = cfg.buses.lock().unwrap();
@@ -444,8 +445,41 @@ pub(crate) fn do_bus_delete(cfg: &ServeCfg, req: &serde_json::Value) -> Result<s
     let had = configs.iter().any(|c| c.name == name);
     configs.retain(|c| c.name != name);
     save_bus_configs(cfg, &mut mgr, &configs)?;
-    stop_bus(&mut mgr, name);
-    Ok(serde_json::json!({ "deleted": name, "existed": had }))
+    let stopped = stop_bus(&mut mgr, name);
+    let purged = if name == "default" {
+        purge_default_bus_artifacts(cfg)
+    } else {
+        false
+    };
+    Ok(serde_json::json!({
+        "deleted": name,
+        "existed": had || stopped || purged,
+        "stopped": stopped,
+        "purged": purged,
+    }))
+}
+
+fn purge_default_bus_artifacts(cfg: &ServeCfg) -> bool {
+    let mut removed = false;
+    for f in [".fleet", ".topology", ".bus", "pump.log"] {
+        if std::fs::remove_file(cfg.simdir.join(f)).is_ok() {
+            removed = true;
+        }
+    }
+    if let Ok(rd) = std::fs::read_dir(&cfg.simdir) {
+        for e in rd.flatten().take(4096) {
+            let p = e.path();
+            let is_endpoint = p.is_file()
+                && matches!(
+                    p.extension().and_then(|x| x.to_str()),
+                    Some("tx" | "rx")
+                );
+            if is_endpoint && std::fs::remove_file(&p).is_ok() {
+                removed = true;
+            }
+        }
+    }
+    removed
 }
 
 /// `bus_start` — spawn the managed pump for a configured bus.
@@ -830,6 +864,38 @@ mod tests {
         do_bus_delete(&cfg, &serde_json::json!({"name": "cell1"})).unwrap();
         let list = do_bus_list(&cfg, &serde_json::json!({}));
         assert!(list["buses"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn default_bus_delete_purges_root_artifacts_only() {
+        let (cfg, dir) = test_cfg();
+        do_bus_save(
+            &cfg,
+            &serde_json::json!({"name": "default", "kind": "raw", "iface": "eth0"}),
+        )
+        .unwrap();
+        for f in [".fleet", ".topology", ".bus", "pump.log", "el1004.c1.tx", "el2004.c1.rx"] {
+            std::fs::write(dir.join(f), "artifact").unwrap();
+        }
+        std::fs::write(dir.join("keep.txt"), "keep").unwrap();
+        let sub = dir.join("cell1");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join(".bus"), "tx el1004.c1 1\n").unwrap();
+
+        let r = do_bus_delete(&cfg, &serde_json::json!({"name": "default"})).unwrap();
+        assert_eq!(r["deleted"], "default");
+        assert_eq!(r["purged"], true);
+        for f in [".fleet", ".topology", ".bus", "pump.log", "el1004.c1.tx", "el2004.c1.rx"] {
+            assert!(!dir.join(f).exists(), "{f} should be purged");
+        }
+        assert!(dir.join("keep.txt").exists());
+        assert!(sub.join(".bus").exists());
+        let list = do_bus_list(&cfg, &serde_json::json!({}));
+        assert!(list["buses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|b| b["name"] != "default"));
     }
 
     #[test]
