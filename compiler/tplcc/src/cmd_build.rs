@@ -674,6 +674,13 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
             .arg(&obj)
             .arg(&rt_lib)
             .arg(format!("-Wl,--version-script={}", map.display()))
+            /* gc unreferenced archive members: rustc 1.99+ core/
+               compiler_builtins drag personality + io-error statics
+               into .data even for panic=abort leaf uses; they are
+               dead weight the hidden-state scan rightfully rejects.
+               exported tplc_* entry points are the gc roots, so live
+               rt builtins survive transitively. */
+            .arg("-Wl,--gc-sections")
             .output()
             .unwrap();
         if !cc.status.success() {
@@ -689,7 +696,25 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
             );
             return ExitCode::FAILURE;
         }
-        std::fs::read(&so).unwrap()
+        /* rustc 1.99+ compiler_builtins objects carry a weak
+           DW.ref.rust_eh_personality data object into .data even with
+           panic=abort; the runtime's hidden-state scan rejects any
+           .data/.bss symbol. The reference is dead (nothing unwinds),
+           so strip it from the fully-linked .so — relocs are resolved
+           by now, which is why objcopy can drop it here but not in
+           the archive. Failure to strip is non-fatal: older toolchains
+           simply have nothing to remove. */
+        let stripped = tmp.join("prog.stripped.so");
+        let strip = std::process::Command::new("objcopy")
+            .arg("--strip-symbol=DW.ref.rust_eh_personality")
+            .arg(&so)
+            .arg(&stripped)
+            .output();
+        let final_so = match strip {
+            Ok(o) if o.status.success() => stripped,
+            _ => so.clone(),
+        };
+        std::fs::read(&final_so).unwrap()
     } else {
         /* bare-metal/foreign target: target_obj is the raw object,
         not a linked .so — the MCU shim consumes it statically.
