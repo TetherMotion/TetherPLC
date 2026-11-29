@@ -541,6 +541,16 @@ pub(crate) fn parse_bus_spec(spec: &str) -> Result<BusCfg, String> {
 /// Spawn managed pumps for every configured bus — called once when
 /// serve boots. Failures are logged, never fatal: a bus whose NIC is
 /// unplugged shouldn't take the IDE down.
+/// Short human description of a bus's link for log lines — so a
+/// failing autostart says WHICH interface/peer it was trying, and
+/// stale saved buses are distinguishable from freshly seeded ones.
+fn bus_link_desc(b: &BusCfg) -> String {
+    match b.kind.as_str() {
+        "raw" => format!("raw {}", b.iface),
+        _ => format!("udp {}:{}", b.peer, b.port),
+    }
+}
+
 pub(crate) fn autostart_buses(cfg: &ServeCfg) {
     let mut mgr = cfg.buses.lock().unwrap();
     let configs = load_bus_configs(cfg, &mut mgr);
@@ -548,9 +558,16 @@ pub(crate) fn autostart_buses(cfg: &ServeCfg) {
         if mgr.procs.contains_key(&b.name) {
             continue;
         }
+        let link = bus_link_desc(b);
         match spawn_bus_pump(cfg, &mut mgr, b) {
-            Ok(()) => eprintln!("tplc serve: bus '{}' pump started", b.name),
-            Err(e) => eprintln!("tplc serve: bus '{}' autostart failed: {e}", b.name),
+            Ok(()) => eprintln!("tplc serve: bus '{}' ({link}) pump started", b.name),
+            Err(e) => eprintln!(
+                "tplc serve: bus '{}' ({link}) autostart failed: {e}\n\
+                 tplc serve:   stale bus? delete it in the IDE Discovery pane\
+                 or remove it from {}/buses.json",
+                b.name,
+                cfg.simdir.display()
+            ),
         }
     }
 }

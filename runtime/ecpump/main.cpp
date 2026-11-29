@@ -41,6 +41,7 @@
 #include "tether/io/SchemaDigest.hpp"
 #include "tether/io/Server.hpp"
 #include "tether/io/TcpTransport.hpp"
+#include "logging/Logger.hpp"
 
 #include <atomic>
 #include <cerrno>
@@ -62,6 +63,8 @@ using namespace tether::io;
 
 namespace {
 
+static const char* TAG = "tplc-ec-pump";
+
 std::atomic<bool> g_stop{false};
 std::atomic<bool> g_link{false};
 std::atomic<uint64_t> g_cycles{0};
@@ -77,10 +80,18 @@ uint64_t nowUs() {
 void pumpLog(const char* level, const char* msg, ...) {
     va_list ap;
     va_start(ap, msg);
-    std::fprintf(stderr, "[ec-pump:%s] ", level);
-    std::vfprintf(stderr, msg, ap);
-    std::fprintf(stderr, "\n");
+    char buf[1024];
+    std::vsnprintf(buf, sizeof buf, msg, ap);
     va_end(ap);
+    /* the io server already classifies the level — keep its text and
+       let the framework render tag/timestamp uniformly with the rest
+       of the pump's output                                        */
+    if (std::strcmp(level, "error") == 0)
+        TETHER_LOGE("ec-pump-io", "{}", buf);
+    else if (std::strcmp(level, "warn") == 0)
+        TETHER_LOGW("ec-pump-io", "{}", buf);
+    else
+        TETHER_LOGI("ec-pump-io", "{}", buf);
 }
 
 /* ---- PDO<->file pump ---------------------------------------------------- */
@@ -281,6 +292,7 @@ int main(int argc, char** argv) {
     std::string fleetPath, fleetOut;
     uint16_t port = 47820, ioPort = 0;
     uint32_t hz = 500;
+    uint32_t scanTimeoutMs = 2000;  /* BRD scan budget — see setDiscoveryTimeoutMs */
     double runSecs = 0;
     bool scanOnly = false;
     for (int i = 1; i < argc; ++i) {
@@ -303,12 +315,16 @@ int main(int argc, char** argv) {
         else if (a == "--io-bind") ioBind  = need("--io-bind");
         else if (a == "--hz")      hz      = (uint32_t)std::stoul(need("--hz"));
         else if (a == "--time")    runSecs = std::stod(need("--time"));
+        else if (a == "--scan-timeout") scanTimeoutMs =
+            (uint32_t)std::stoul(need("--scan-timeout"));
         else if (a == "--help" || a == "-h") {
             std::fprintf(stderr,
                 "usage: %s (--peer HOST --port PORT | --iface NAME) "
                 "--simdir DIR [--fleet FILE|auto] [--scan] "
                 "[--fleet-out FILE] "
-                "[--io-port N] [--io-bind ADDR] [--hz N] [--time S]\n",
+                "[--io-port N] [--io-bind ADDR] [--hz N] [--time S]\n"
+                "               [--scan-timeout MS]   BRD scan budget "
+                "(default 2000; raise for slow-booting chains)\n",
                 argv[0]);
             return 0;
         } else {
@@ -326,8 +342,12 @@ int main(int argc, char** argv) {
     std::error_code ec;
     std::filesystem::create_directories(simdir, ec);
     if (ec) {
-        std::fprintf(stderr, "tplc-ec-pump: simdir %s: %s\n",
-                     simdir.c_str(), ec.message().c_str());
+        TETHER_LOGE(TAG,
+            "cannot create simdir '{}': {} — the pump publishes PDO "
+            "images (.tx/.rx files), the fleet topology and the .bus "
+            "endpoint catalog into this directory; without it there is "
+            "nowhere to pump process data into",
+            simdir, ec.message());
         return 1;
     }
 
@@ -343,36 +363,45 @@ int main(int argc, char** argv) {
                                       : fm.openHost(iface);
     if (!linkOk) {
         if (iface.empty()) {
-            std::fprintf(stderr,
-                "tplc-ec-pump: cannot open the UDP link socket for "
-                "peer %s:%u (local socket setup failed — this is not "
-                "about the peer answering; check for a conflicting "
-                "bind or invalid address)\n",
-                peer.c_str(), (unsigned)port);
+            TETHER_LOGE(TAG,
+                "cannot open the UDP link socket for peer {}:{} — "
+                "this is local socket setup failing, not the peer "
+                "answering or not; check for a conflicting bind or an "
+                "invalid address",
+                peer, port);
         } else {
             /* Tether's host bring-up logs the specifics (interface
                not found + available list, link down, permission
-               denied) — those go through TETHER_LOG to stdout, which
-               the serve spawn captures into pump.log alongside this. */
-            std::fprintf(stderr,
-                "tplc-ec-pump: cannot open raw EtherCAT link on "
-                "'%s' — typical causes: the interface does not exist "
-                "or is down (check 'ip link'), or CAP_NET_RAW is "
-                "missing (sudo setcap cap_net_raw+ep on this binary, "
-                "or run via runec)\n",
-                iface.c_str());
+               denied) through the same framework just above this. */
+            TETHER_LOGE(TAG,
+                "cannot open raw EtherCAT link on '{}' — typical "
+                "causes: the interface does not exist or is down "
+                "(check 'ip link'), or CAP_NET_RAW is missing (sudo "
+                "setcap cap_net_raw+ep on this binary, or run via "
+                "runec)",
+                iface);
         }
         return 1;
     }
+
+    /* scan budget: present slaves answer within ms, so this only
+       bounds dead-link probing (default 2 s; --scan-timeout raises
+       it for slow-booting chains after power-on)                 */
+    fm.master().setDiscoveryTimeoutMs(scanTimeoutMs);
 
     /* fleet topology: default two-coupler fleet, a line-based
        --fleet FILE, or --fleet auto / --scan resolving the chain
        from the bus itself (EK1100/ELxxxx per discovered slave).   */
     std::vector<tether::ethercat::beckhoff::FleetSlaveInfo> infos;
     if (scanOnly || fleetPath == "auto") {
-        std::fprintf(stderr,
-            "tplc-ec-pump: scanning bus for slaves%s\n",
-            scanOnly ? " (--scan)" : " (--fleet auto)");
+        TETHER_LOGI(TAG,
+            "scanning the bus{}: broadcasting a BRD (broadcast-read) "
+            "frame that every slave increments as it passes through — "
+            "the final working counter is the slave count — then "
+            "reading each slave's SII identity block (vendor, product, "
+            "revision, serial, name). Present slaves answer within "
+            "milliseconds; the scan gives up after {} ms",
+            scanOnly ? " (--scan)" : " (--fleet auto)", scanTimeoutMs);
         namespace d = tether::ethercat::beckhoff::detail;
         auto found = fm.master().discovery().discover({
             EtherCAT::DiscoveryOption::VendorId,
@@ -382,20 +411,22 @@ int main(int argc, char** argv) {
             EtherCAT::DiscoveryOption::DeviceNames});
         if (found.empty()) {
             if (iface.empty())
-                std::fprintf(stderr,
-                    "tplc-ec-pump: no slaves discovered — discovery "
-                    "broadcasts to %s:%u went unanswered; check that "
+                TETHER_LOGE(TAG,
+                    "no slaves discovered — discovery broadcasts to "
+                    "{}:{} went unanswered for the whole {} ms budget. "
+                    "The link itself opened fine, so this means "
+                    "nothing is answering at the other end: check that "
                     "the slave chain (or emulator) is actually running "
-                    "there and that the host:port are correct\n",
-                    peer.c_str(), (unsigned)port);
+                    "there and that the host:port are correct",
+                    peer, port, scanTimeoutMs);
             else
-                std::fprintf(stderr,
-                    "tplc-ec-pump: no slaves discovered on '%s' — "
-                    "the link is up but nothing answered the "
-                    "discovery broadcast; check wiring, slave power, "
-                    "and that this NIC is the one the chain is "
-                    "attached to\n",
-                    iface.c_str());
+                TETHER_LOGE(TAG,
+                    "no slaves discovered on '{}' — the link is up "
+                    "but nothing answered the discovery broadcast "
+                    "within {} ms: check wiring, slave power, and "
+                    "that this NIC is really the one the chain is "
+                    "attached to",
+                    iface, scanTimeoutMs);
             fm.close();
             return 1;
         }
@@ -412,9 +443,10 @@ int main(int argc, char** argv) {
         if (scanOnly) {
             /* table on stderr, fleet text on stdout so
                `tplc-ec-pump --scan > fleet.txt` just works       */
-            std::fprintf(stderr,
-                "tplc-ec-pump: scan — %zu slave(s), %zu coupler(s), "
-                "%zu module(s)\n",
+            TETHER_LOGI(TAG,
+                "scan result: {} slave(s) — {} coupler(s), {} "
+                "module(s); each row below shows the identity the "
+                "slave reported and the catalog part it resolves to",
                 found.size(), sr.couplers, sr.modules);
             for (size_t i = 0; i < found.size(); ++i) {
                 const auto& s = found[i];
@@ -432,23 +464,27 @@ int main(int argc, char** argv) {
                         id.vendor, id.product);
                     part = unk;
                 }
-                std::fprintf(stderr,
-                    "  %2zu  vendor=0x%08X product=0x%08X "
-                    "rev=0x%08X serial=%u  %s\n", i, id.vendor,
-                    id.product, s.revision_number.value_or(0),
-                    (unsigned)s.serial_number.value_or(0), part);
+                TETHER_LOGI(TAG,
+                    "  {:>2}  vendor=0x{:08X} product=0x{:08X} "
+                    "rev=0x{:08X} serial={}  {}",
+                    i, id.vendor, id.product,
+                    s.revision_number.value_or(0),
+                    s.serial_number.value_or(0), part);
             }
             if (!fleetOut.empty()) {
                 if (FILE* f = std::fopen(fleetOut.c_str(), "wb")) {
                     std::fwrite(sr.text.data(), 1, sr.text.size(), f);
                     std::fclose(f);
-                    std::fprintf(stderr,
-                        "tplc-ec-pump: fleet -> %s\n",
-                        fleetOut.c_str());
+                    TETHER_LOGI(TAG,
+                        "fleet description written to {} — pass it to "
+                        "future runs as --fleet {} to skip "
+                        "rediscovery",
+                        fleetOut, fleetOut);
                 } else {
-                    std::fprintf(stderr,
-                        "tplc-ec-pump: cannot write %s\n",
-                        fleetOut.c_str());
+                    TETHER_LOGE(TAG,
+                        "cannot write fleet description to {} — check "
+                        "the path exists and is writable",
+                        fleetOut);
                 }
             } else {
                 std::fputs(sr.text.c_str(), stdout);
@@ -469,34 +505,47 @@ int main(int argc, char** argv) {
                     writeBusCatalogArtifact(simdir, scanInfos);
             }
             for (const auto& u : sr.unknown)
-                std::fprintf(stderr,
-                    "tplc-ec-pump: unsupported slave vendor=0x%08X "
-                    "product=0x%08X\n", u.vendor, u.product);
+                TETHER_LOGW(TAG,
+                    "slave vendor=0x{:08X} product=0x{:08X} is not in "
+                    "the Beckhoff catalog — its PDO layout is unknown, "
+                    "so it cannot be mapped; extend the catalog in "
+                    "Tether's BeckhoffFleet or it stays unusable",
+                    u.vendor, u.product);
             fm.close();
             return sr.unknown.empty() ? 0 : 1;
         }
         if (!sr.unknown.empty()) {
             for (const auto& u : sr.unknown)
-                std::fprintf(stderr,
-                    "tplc-ec-pump: --fleet auto: unsupported slave "
-                    "vendor=0x%08X product=0x%08X\n",
+                TETHER_LOGE(TAG,
+                    "--fleet auto: slave vendor=0x{:08X} "
+                    "product=0x{:08X} is not in the Beckhoff catalog "
+                    "— without a catalog entry its PDO byte layout is "
+                    "unknown and the pump cannot map its process data",
                     u.vendor, u.product);
-            std::fprintf(stderr,
-                "tplc-ec-pump: extend the Beckhoff catalog or use "
-                "--fleet FILE\n");
+            TETHER_LOGE(TAG,
+                "refusing to pump a partially-unknown fleet: extend "
+                "the catalog in Tether's BeckhoffFleet for the "
+                "terminal(s) above, or write a --fleet FILE that "
+                "describes only the slaves you actually need");
             fm.close();
             return 1;
         }
         std::string ferr;
         infos = d::fleetInfosFromText(sr.text, &ferr);
         if (infos.empty()) {
-            std::fprintf(stderr, "tplc-ec-pump: %s\n", ferr.c_str());
+            TETHER_LOGE(TAG,
+                "the just-scanned fleet description failed to parse "
+                "back — this is a pump-internal inconsistency, please "
+                "report it: {}",
+                ferr);
             fm.close();
             return 1;
         }
-        std::fprintf(stderr,
-            "tplc-ec-pump: autodiscovered %zu slaves "
-            "(%zu couplers, %zu modules)\n",
+        TETHER_LOGI(TAG,
+            "autodiscovered {} slave(s) ({} coupler(s), {} module(s)) "
+            "— every node resolved to a catalog part, so no fleet "
+            "file is needed; the resolved description is published "
+            "to <simdir>/.fleet for reuse and inspection",
             found.size(), sr.couplers, sr.modules);
     } else if (fleetPath.empty()) {
         infos = tether::ethercat::beckhoff::fleetInfos();
@@ -505,8 +554,12 @@ int main(int argc, char** argv) {
         infos = tether::ethercat::beckhoff::detail::fleetInfosFromFile(
             fleetPath, &ferr);
         if (infos.empty()) {
-            std::fprintf(stderr, "tplc-ec-pump: %s\n",
-                         ferr.c_str());
+            TETHER_LOGE(TAG,
+                "cannot use fleet file '{}': {} — the file is a "
+                "line-based list of catalog part names (EK1100, "
+                "EL1004, …) in physical chain order, e.g. as written "
+                "by a previous scan",
+                fleetPath, ferr);
             return 1;
         }
     }
@@ -514,8 +567,12 @@ int main(int argc, char** argv) {
     std::vector<EtherCAT::DiscoveredSlave> discovered;
     const int n = fm.bringUp(infos, &discovered);
     if (n < 0 || static_cast<size_t>(n) != infos.size()) {
-        std::fprintf(stderr,
-            "tplc-ec-pump: bring-up failed (%d of %zu slaves)\n",
+        TETHER_LOGE(TAG,
+            "bring-up failed: {} of {} slave(s) reached a usable "
+            "state — the fleet-master log above shows which "
+            "transition (mailbox config, PRE_OP, SAFEOP, OP) failed "
+            "and why; most often this is a wiring/power issue on one "
+            "terminal or a slave rejecting the mailbox configuration",
             n, infos.size());
         return 1;
     }
@@ -527,8 +584,11 @@ int main(int argc, char** argv) {
        Beckhoff hardware ships in many revisions whose cataloged PDO
        layouts are backward compatible (the old kRevision equality
        check only ever passed for the emulated slave chain).        */
-    std::fprintf(stderr,
-        "tplc-ec-pump: identity check — fleet description vs bus:\n");
+    TETHER_LOGI(TAG,
+        "identity check — comparing the fleet description against "
+        "what the slaves actually report, because PDO byte layouts "
+        "are per product type: a wrong part at any position would "
+        "wire process data into the wrong bytes");
     int identityFails = 0;
     for (size_t i = 0; i < discovered.size() && i < infos.size(); ++i) {
         const auto& d = discovered[i];
@@ -538,15 +598,15 @@ int main(int argc, char** argv) {
         const uint32_t gotR = d.revision_number.value_or(0);
         const bool vOk = d.vendor_id && *d.vendor_id == inf.vendorId;
         const bool pOk = d.product_code && *d.product_code == inf.productCode;
-        std::fprintf(stderr,
-            "  slave %zu: expect %-8s vendor=0x%08X product=0x%08X — "
-            "found vendor=0x%08X product=0x%08X rev=0x%08X  %s\n",
-            i, inf.name.c_str(), inf.vendorId, inf.productCode,
+        TETHER_LOGI(TAG,
+            "  slave {}: expect {} vendor=0x{:08X} product=0x{:08X} — "
+            "found vendor=0x{:08X} product=0x{:08X} rev=0x{:08X}  {}",
+            i, inf.name, inf.vendorId, inf.productCode,
             gotV, gotP, gotR, (vOk && pOk) ? "OK" : "MISMATCH");
         if (!vOk)
-            std::fprintf(stderr,
-                "    vendor differs: expected 0x%08X (%s), the bus has "
-                "0x%08X — %s\n",
+            TETHER_LOGE(TAG,
+                "    vendor differs: expected 0x{:08X} ({}), the bus "
+                "has 0x{:08X} — {}",
                 inf.vendorId,
                 inf.vendorId == beckhoff_ids::kVendor ? "Beckhoff"
                                                       : "fleet file",
@@ -557,34 +617,38 @@ int main(int argc, char** argv) {
                     : "a non-Beckhoff (or unexpected) slave sits at "
                       "this position");
         if (!pOk)
-            std::fprintf(stderr,
-                "    product differs: expected 0x%08X (%s), the bus "
-                "has 0x%08X — the terminal at this position is a "
-                "different type than the fleet description assumes\n",
-                inf.productCode, inf.name.c_str(), gotP);
+            TETHER_LOGE(TAG,
+                "    product differs: expected 0x{:08X} ({}), the bus "
+                "has 0x{:08X} — the terminal at this position is a "
+                "different type than the fleet description assumes",
+                inf.productCode, inf.name, gotP);
         if (gotR != beckhoff_ids::kRevision)
-            std::fprintf(stderr,
-                "    note: revision 0x%08X differs from the emulator "
-                "reference 0x%08X — informational only, hardware "
+            TETHER_LOGI(TAG,
+                "    note: revision 0x{:08X} differs from the emulator "
+                "reference 0x{:08X} — informational only, hardware "
                 "revisions are backward compatible for the cataloged "
-                "PDO layouts\n",
-                gotR, (unsigned)beckhoff_ids::kRevision);
+                "PDO layouts",
+                gotR, beckhoff_ids::kRevision);
         if (!vOk || !pOk) ++identityFails;
     }
     if (identityFails) {
-        std::fprintf(stderr,
-            "tplc-ec-pump: %d identity check(s) failed — the fleet "
-            "description must match the physical slaves exactly, "
-            "because PDO byte layouts are per product type and a "
-            "mismatch would wire process data to the wrong bytes.\n"
-            "  fix: re-scan the bus (tplc scan or the IDE scan button) "
+        TETHER_LOGE(TAG,
+            "{} identity check(s) failed — the fleet description must "
+            "match the physical slaves exactly, because PDO byte "
+            "layouts are per product type and a mismatch would wire "
+            "process data to the wrong bytes. "
+            "fix: re-scan the bus (tplc scan or the IDE scan button) "
             "to regenerate <simdir>/.fleet from the hardware as-is, "
             "or edit the fleet file to match what is actually "
-            "connected.\n",
+            "connected",
             identityFails);
         return 1;
     }
-    std::fprintf(stderr, "tplc-ec-pump: %d slaves in OP\n", n);
+    TETHER_LOGI(TAG,
+        "{} slave(s) in OP — the fleet is operational; publishing "
+        "TxPDO images to <key>.tx files and feeding <key>.rx files "
+        "to the slaves at {} Hz",
+        n, hz);
 
     // PDO entry map for every I/O module (couplers carry no process data).
     std::vector<PdoLink> links;
@@ -596,9 +660,13 @@ int main(int argc, char** argv) {
             const int e = fm.findEntry(
                 static_cast<uint16_t>(inf.chainIndex), tx);
             if (e < 0) {
-                std::fprintf(stderr,
-                    "tplc-ec-pump: no %s PDO entry for %s\n",
-                    tx ? "Tx" : "Rx", inf.key.c_str());
+                TETHER_LOGE(TAG,
+                    "no {} PDO entry for {} — the slave accepted "
+                    "bring-up but did not expose the process-data "
+                    "entry the catalog says it must have; this usually "
+                    "means a catalog/PDO-layout mismatch, please "
+                    "report it",
+                    tx ? "Tx" : "Rx", inf.key);
                 return 1;
             }
             links.push_back({inf.key, tx, e, size});
@@ -714,19 +782,26 @@ int main(int argc, char** argv) {
     std::unique_ptr<Server> ioServer;
     if (ioPort != 0) {
         if (!catalog.install(ioSchemas.graph, ioSchemas.manifest)) {
-            std::fprintf(stderr, "tplc-ec-pump: IO catalog install failed\n");
+            TETHER_LOGE(TAG,
+                "IO schema catalog install failed — the master-side "
+                "PDO signals cannot be published over tether_io; "
+                "report this, it is a pump-internal inconsistency");
             return 1;
         }
         for (auto& e : pending) {
             const auto slot = catalog.slotFor(e.ref);
             if (!slot) {
-                std::fprintf(stderr, "tplc-ec-pump: IO slot resolve failed\n");
+                TETHER_LOGE(TAG,
+                    "IO slot resolve failed for a PDO signal — "
+                    "pump-internal inconsistency, please report");
                 return 1;
             }
             e.signal.schema = e.ref;
             e.signal.schemaSlot = *slot;
             if (!registry.addSignal(e.signal)) {
-                std::fprintf(stderr, "tplc-ec-pump: IO register failed\n");
+                TETHER_LOGE(TAG,
+                    "IO signal registration failed — pump-internal "
+                    "inconsistency, please report");
                 return 1;
             }
         }
@@ -740,13 +815,18 @@ int main(int argc, char** argv) {
             registry, std::make_unique<TcpTransportServer>(ioPort, ioBind),
             ioCfg);
         if (!ioServer->start()) {
-            std::fprintf(stderr,
-                "tplc-ec-pump: IO listen %s:%u failed\n",
-                ioBind.c_str(), ioPort);
+            TETHER_LOGE(TAG,
+                "cannot listen for tether_io clients on {}:{} — "
+                "check for a conflicting bind or pick another "
+                "--io-port",
+                ioBind, ioPort);
             return 1;
         }
-        std::fprintf(stderr, "tplc-ec-pump: tether_io on %s:%u\n",
-                     ioBind.c_str(), ioPort);
+        TETHER_LOGI(TAG,
+            "master-side PDO views observable over tether_io on "
+            "{}:{} (signals master.<key>.di<N>/.ai<N>/.do<N>/.ao<N> "
+            "plus master.link/.cycles/.errors)",
+            ioBind, ioPort);
     }
 
     std::filesystem::create_directories(simdir);
@@ -799,7 +879,8 @@ int main(int argc, char** argv) {
 
     g_link.store(false);
     if (ioServer) ioServer->stop();
-    std::fprintf(stderr, "tplc-ec-pump: pump ran %llu cycles\n",
-                 static_cast<unsigned long long>(cyclesDone));
+    TETHER_LOGI(TAG,
+        "pump stopped after {} cycle(s), {} exchange error(s)",
+        cyclesDone, g_errors.load());
     return 0;
 }
