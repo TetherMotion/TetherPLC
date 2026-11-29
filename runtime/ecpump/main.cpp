@@ -342,13 +342,25 @@ int main(int argc, char** argv) {
     const bool linkOk = iface.empty() ? fm.open(peer, port)
                                       : fm.openHost(iface);
     if (!linkOk) {
-        /* iface failures are already diagnosed by Tether's host
-           bring-up (interface not found + list, link down, permission
-           denied + runec guidance) — nothing left to add here.     */
         if (iface.empty()) {
             std::fprintf(stderr,
-                "tplc-ec-pump: link open failed for %s:%u\n",
+                "tplc-ec-pump: cannot open the UDP link socket for "
+                "peer %s:%u (local socket setup failed — this is not "
+                "about the peer answering; check for a conflicting "
+                "bind or invalid address)\n",
                 peer.c_str(), (unsigned)port);
+        } else {
+            /* Tether's host bring-up logs the specifics (interface
+               not found + available list, link down, permission
+               denied) — those go through TETHER_LOG to stdout, which
+               the serve spawn captures into pump.log alongside this. */
+            std::fprintf(stderr,
+                "tplc-ec-pump: cannot open raw EtherCAT link on "
+                "'%s' — typical causes: the interface does not exist "
+                "or is down (check 'ip link'), or CAP_NET_RAW is "
+                "missing (sudo setcap cap_net_raw+ep on this binary, "
+                "or run via runec)\n",
+                iface.c_str());
         }
         return 1;
     }
@@ -369,8 +381,21 @@ int main(int argc, char** argv) {
             EtherCAT::DiscoveryOption::SerialNumber,
             EtherCAT::DiscoveryOption::DeviceNames});
         if (found.empty()) {
-            std::fprintf(stderr,
-                "tplc-ec-pump: no slaves discovered\n");
+            if (iface.empty())
+                std::fprintf(stderr,
+                    "tplc-ec-pump: no slaves discovered — discovery "
+                    "broadcasts to %s:%u went unanswered; check that "
+                    "the slave chain (or emulator) is actually running "
+                    "there and that the host:port are correct\n",
+                    peer.c_str(), (unsigned)port);
+            else
+                std::fprintf(stderr,
+                    "tplc-ec-pump: no slaves discovered on '%s' — "
+                    "the link is up but nothing answered the "
+                    "discovery broadcast; check wiring, slave power, "
+                    "and that this NIC is the one the chain is "
+                    "attached to\n",
+                    iface.c_str());
             fm.close();
             return 1;
         }
@@ -494,28 +519,69 @@ int main(int argc, char** argv) {
             n, infos.size());
         return 1;
     }
+    /* Identity check: the fleet description (--fleet auto/FILE or the
+       built-in default) must agree with the physical slaves on vendor
+       and product, because the PDO byte layouts this pump publishes
+       are per product type — a mismatch would wire process data into
+       the wrong bytes.  Revision is reported but NOT enforced: real
+       Beckhoff hardware ships in many revisions whose cataloged PDO
+       layouts are backward compatible (the old kRevision equality
+       check only ever passed for the emulated slave chain).        */
+    std::fprintf(stderr,
+        "tplc-ec-pump: identity check — fleet description vs bus:\n");
     int identityFails = 0;
     for (size_t i = 0; i < discovered.size() && i < infos.size(); ++i) {
         const auto& d = discovered[i];
         const auto& inf = infos[i];
-        auto eq = [](const std::optional<uint32_t>& got, uint32_t want,
-                     const char* what, size_t idx) {
-            if (!got || *got != want) {
-                std::fprintf(stderr,
-                    "tplc-ec-pump: slave %zu %s mismatch\n",
-                    idx, what);
-                return false;
-            }
-            return true;
-        };
-        if (!eq(d.vendor_id, inf.vendorId, "vendor", i) ||
-            !eq(d.product_code, inf.productCode, "product", i) ||
-            !eq(d.revision_number, beckhoff_ids::kRevision, "revision", i))
-            ++identityFails;
+        const uint32_t gotV = d.vendor_id.value_or(0);
+        const uint32_t gotP = d.product_code.value_or(0);
+        const uint32_t gotR = d.revision_number.value_or(0);
+        const bool vOk = d.vendor_id && *d.vendor_id == inf.vendorId;
+        const bool pOk = d.product_code && *d.product_code == inf.productCode;
+        std::fprintf(stderr,
+            "  slave %zu: expect %-8s vendor=0x%08X product=0x%08X — "
+            "found vendor=0x%08X product=0x%08X rev=0x%08X  %s\n",
+            i, inf.name.c_str(), inf.vendorId, inf.productCode,
+            gotV, gotP, gotR, (vOk && pOk) ? "OK" : "MISMATCH");
+        if (!vOk)
+            std::fprintf(stderr,
+                "    vendor differs: expected 0x%08X (%s), the bus has "
+                "0x%08X — %s\n",
+                inf.vendorId,
+                inf.vendorId == beckhoff_ids::kVendor ? "Beckhoff"
+                                                      : "fleet file",
+                gotV,
+                gotV == beckhoff_ids::kVendor
+                    ? "the slave IS Beckhoff, so the fleet file lists "
+                      "the wrong device at this position"
+                    : "a non-Beckhoff (or unexpected) slave sits at "
+                      "this position");
+        if (!pOk)
+            std::fprintf(stderr,
+                "    product differs: expected 0x%08X (%s), the bus "
+                "has 0x%08X — the terminal at this position is a "
+                "different type than the fleet description assumes\n",
+                inf.productCode, inf.name.c_str(), gotP);
+        if (gotR != beckhoff_ids::kRevision)
+            std::fprintf(stderr,
+                "    note: revision 0x%08X differs from the emulator "
+                "reference 0x%08X — informational only, hardware "
+                "revisions are backward compatible for the cataloged "
+                "PDO layouts\n",
+                gotR, (unsigned)beckhoff_ids::kRevision);
+        if (!vOk || !pOk) ++identityFails;
     }
     if (identityFails) {
         std::fprintf(stderr,
-            "tplc-ec-pump: %d identity check(s) failed\n", identityFails);
+            "tplc-ec-pump: %d identity check(s) failed — the fleet "
+            "description must match the physical slaves exactly, "
+            "because PDO byte layouts are per product type and a "
+            "mismatch would wire process data to the wrong bytes.\n"
+            "  fix: re-scan the bus (tplc scan or the IDE scan button) "
+            "to regenerate <simdir>/.fleet from the hardware as-is, "
+            "or edit the fleet file to match what is actually "
+            "connected.\n",
+            identityFails);
         return 1;
     }
     std::fprintf(stderr, "tplc-ec-pump: %d slaves in OP\n", n);

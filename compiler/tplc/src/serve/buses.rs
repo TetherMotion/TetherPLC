@@ -202,12 +202,28 @@ fn spawn_bus_pump(cfg: &ServeCfg, mgr: &mut BusManager, b: &BusCfg) -> Result<()
     let (args, raw) = bus_pump_args(cfg, b);
     let dir = bus_dir(cfg, &b.name);
     std::fs::create_dir_all(&dir).map_err(|e| format!("bus dir: {e}"))?;
-    let log = std::fs::OpenOptions::new()
+    /* fresh log per spawn — an append-only log accumulates stale
+       failures from previous runs and the tail then misleads the very
+       diagnostics it feeds.  Append mode + cloned handles so stdout
+       and stderr interleave correctly (O_APPEND writes atomically at
+       end-of-file).  stdout MUST be captured: Tether's TETHER_LOG
+       diagnostics (interface-not-found, permission errors, slave
+       tables) are printf-based and go to stdout, not stderr.      */
+    let logpath = dir.join("pump.log");
+    let _ = std::fs::write(&logpath, "");
+    let logfile = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(dir.join("pump.log"))
+        .open(&logpath)
+        .ok();
+    let logout = logfile
+        .as_ref()
+        .and_then(|f| f.try_clone().ok())
         .map(Stdio::from)
-        .unwrap_or_else(|_| Stdio::null());
+        .unwrap_or_else(|| Stdio::null());
+    let logerr = logfile
+        .map(Stdio::from)
+        .unwrap_or_else(|| Stdio::null());
     let runec = crate::tools::which_on_path("runec");
     let via_runec = if raw {
         match raw_cap_route(&pump, runec.as_deref()) {
@@ -222,14 +238,14 @@ fn spawn_bus_pump(cfg: &ServeCfg, mgr: &mut BusManager, b: &BusCfg) -> Result<()
         Command::new("runec")
             .arg(&pump)
             .args(&args)
-            .stdout(Stdio::null())
-            .stderr(log)
+            .stdout(logout)
+            .stderr(logerr)
             .spawn()
     } else {
         Command::new(&pump)
             .args(&args)
-            .stdout(Stdio::null())
-            .stderr(log)
+            .stdout(logout)
+            .stderr(logerr)
             .spawn()
     };
     let mut child = match child {
