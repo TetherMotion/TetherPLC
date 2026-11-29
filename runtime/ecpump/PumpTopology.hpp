@@ -30,6 +30,7 @@
 #include "tether/Beckhoff/PwmTerminal.hpp"
 #include "tether/Beckhoff/SafetyTerminal.hpp"
 #include "tether/Beckhoff/StepperTerminal.hpp"
+#include "tether/ethercat/BeckhoffEsiCatalog.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -43,6 +44,8 @@
 #include <vector>
 
 namespace tplc::ecpump {
+namespace esi = EtherCAT::Beckhoff::Esi;
+
 
 using tether::ethercat::beckhoff::FleetSlaveInfo;
 
@@ -56,10 +59,18 @@ struct PdoEntryMeta {
     uint32_t bit_offset = 0;   ///< bit offset within the direction's SM image
 };
 
+struct ProcessRegionMeta {
+    uint8_t  channel = 0;
+    uint16_t length = 0;
+    uint16_t image_offset = 0;  ///< byte offset in the endpoint's concatenated image
+};
+
 struct PumpSlaveInfo : FleetSlaveInfo {
     std::string part;
     bool siiLayout = false;
     std::vector<PdoEntryMeta> entries;
+    std::vector<ProcessRegionMeta> txRegions;
+    std::vector<ProcessRegionMeta> rxRegions;
 };
 
 inline const EtherCAT::Beckhoff::DeviceIdentity* lookupBeckhoffIdentity(
@@ -160,12 +171,30 @@ inline const EtherCAT::SII::SIISyncManager* firstProcessSm(
     return nullptr;
 }
 
-inline uint16_t processImageSize(const EtherCAT::DiscoveredSlave& s,
-                                 bool tx) {
+inline std::vector<ProcessRegionMeta> processRegions(
+    const EtherCAT::DiscoveredSlave& s, bool tx) {
+    std::vector<ProcessRegionMeta> out;
+#if TETHER_ENABLE_SII
     const uint8_t type = tx ? EtherCAT::SII::SM_TYPE_PROCESS_IN
                             : EtherCAT::SII::SM_TYPE_PROCESS_OUT;
-    if (const auto* sm = firstProcessSm(s, type, nullptr)) return sm->length;
-    return 0;
+    if (!s.sync_managers) return out;
+    uint16_t imageOff = 0;
+    for (size_t i = 0; i < s.sync_managers->size() && i < 8; ++i) {
+        const auto& sm = (*s.sync_managers)[i];
+        if (sm.sm_type != type || !sm.isEnabled() || !sm.length) continue;
+        out.push_back({static_cast<uint8_t>(i), sm.length, imageOff});
+        imageOff = static_cast<uint16_t>(imageOff + sm.length);
+    }
+#endif
+    return out;
+}
+
+inline uint16_t processImageSize(const EtherCAT::DiscoveredSlave& s,
+                                 bool tx) {
+    uint16_t total = 0;
+    for (const auto& r : processRegions(s, tx))
+        total = static_cast<uint16_t>(total + r.length);
+    return total;
 }
 
 
@@ -239,11 +268,13 @@ inline std::vector<FleetSlaveInfo> fleetInfosFromTextAny(
 
         const auto* lt = legacy::fleetModuleType(upper);
         const auto* id = lookupBeckhoffIdentityByName(upper);
-        if (!lt && !id)
+        const auto* ed = (!lt && !id) ? esi::findByPart(upper.c_str()) : nullptr;
+        if (!lt && !id && !ed)
             return fail("fleet: unknown module type '" + word + "'");
         if (coupler == 0) coupler = 1;  // coupler-less chains are one segment
-        const std::string part = lt ? lt->name : id->name;
-        const uint32_t product = lt ? lt->product : id->product_code;
+        const std::string part = lt ? lt->name : (id ? id->name : ed->part);
+        const uint32_t product = lt ? lt->product :
+            (id ? id->product_code : ed->product_code);
         const std::string baseLower = lowerPart(part) + ".c" + std::to_string(coupler);
         const int occ = ++seen[baseLower];
         FleetSlaveInfo mi;
@@ -290,21 +321,26 @@ inline std::vector<PdoEntryMeta> pdoEntries(const EtherCAT::DiscoveredSlave& s,
                                             bool tx) {
 #if TETHER_ENABLE_SII
     std::vector<PdoEntryMeta> out;
-    const uint8_t type = tx ? EtherCAT::SII::SM_TYPE_PROCESS_IN
-                            : EtherCAT::SII::SM_TYPE_PROCESS_OUT;
-    uint8_t channel = 0;
-    if (!firstProcessSm(s, type, &channel)) return out;
+    const auto regions = processRegions(s, tx);
+    if (regions.empty()) return out;
     const auto& pdos = tx ? s.tx_pdos : s.rx_pdos;
     if (!pdos) return out;
-    uint32_t bit = 0;
-    for (const auto& pdo : *pdos) {
-        if (pdo.sync_manager != channel) continue;
-        for (const auto& e : pdo.entries) {
-            if (e.bit_length) {
-                out.push_back({tx, pdo.pdo_index, e.index, e.subindex,
-                               e.data_type, e.bit_length, bit});
+
+    /* The endpoint image concatenates process-data SM regions in channel
+       order.  Entries keep their bit order inside each region; unmapped
+       padding at the end of an SM is preserved because the next region
+       starts at its SM-length boundary, not at the end of mapped bits. */
+    for (const auto& region : regions) {
+        uint32_t bit = static_cast<uint32_t>(region.image_offset) * 8;
+        for (const auto& pdo : *pdos) {
+            if (pdo.sync_manager != region.channel) continue;
+            for (const auto& e : pdo.entries) {
+                if (e.bit_length) {
+                    out.push_back({tx, pdo.pdo_index, e.index, e.subindex,
+                                   e.data_type, e.bit_length, bit});
+                }
+                bit += e.bit_length;
             }
-            bit += e.bit_length;
         }
     }
     return out;
@@ -332,6 +368,8 @@ inline std::vector<PumpSlaveInfo> pumpTopologyFromSii(
         inf.txSize = processImageSize(s, true);
         inf.rxSize = processImageSize(s, false);
         inf.siiLayout = s.sync_managers.has_value();
+        inf.txRegions = processRegions(s, true);
+        inf.rxRegions = processRegions(s, false);
         inf.entries = pdoEntries(s, true);
         const auto rxEntries = pdoEntries(s, false);
         inf.entries.insert(inf.entries.end(), rxEntries.begin(), rxEntries.end());
@@ -360,6 +398,50 @@ inline std::vector<PumpSlaveInfo> pumpTopologyFromSii(
         out.push_back(std::move(inf));
     }
     return out;
+}
+
+/** Semantic channel byte offsets inside an endpoint image, using the
+    generated ESI catalog's entry names.  Offsets are relative to the
+    concatenated direction image (the .tx/.rx endpoint), not ESC RAM.
+    Digital offsets are byte-group offsets; analog offsets are int16
+    element offsets.  Empty means the legacy packed di/ai/do/ao fields
+    should be used. */
+inline void semanticChannelOffsets(const PumpSlaveInfo& inf, bool tx,
+                                   std::vector<uint16_t>& digitalBytes,
+                                   std::vector<uint16_t>& analogBytes) {
+    digitalBytes.clear();
+    analogBytes.clear();
+    const auto* dev = esi::findByProduct(inf.productCode);
+    if (!dev) return;
+    const auto& regions = tx ? inf.txRegions : inf.rxRegions;
+    if (regions.empty()) return;
+
+    std::vector<uint32_t> digitalBitPositions;
+    for (const auto& region : regions) {
+        uint32_t bit = static_cast<uint32_t>(region.image_offset) * 8;
+        for (uint16_t ei = 0; ei < dev->entry_count; ++ei) {
+            const auto& e = esi::kEntries[dev->first_entry + ei];
+            if ((e.tx != 0) != tx || e.sm != region.channel) continue;
+            const bool digital = e.bit_length == 1 &&
+                std::strcmp(e.name, tx ? "Input" : "Output") == 0;
+            const bool analog = e.bit_length == 16 &&
+                (std::strcmp(e.name, tx ? "Value" : "Analog output") == 0 ||
+                 (!tx && std::strcmp(e.name, "Output") == 0));
+            if (digital) digitalBitPositions.push_back(bit);
+            if (analog && (bit % 8) == 0)
+                analogBytes.push_back(static_cast<uint16_t>(bit / 8));
+            bit += e.bit_length;
+        }
+    }
+
+    if (!digitalBitPositions.empty()) {
+        const size_t groups = (digitalBitPositions.size() + 7) / 8;
+        digitalBytes.assign(groups, 0);
+        for (size_t g = 0; g < groups; ++g) {
+            const uint32_t first = digitalBitPositions[g * 8];
+            digitalBytes[g] = static_cast<uint16_t>(first / 8);
+        }
+    }
 }
 
 inline std::vector<PumpSlaveInfo> pumpTopologyFromLegacy(

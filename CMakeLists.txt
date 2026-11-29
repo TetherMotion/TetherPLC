@@ -1786,6 +1786,12 @@ if(NOT CMAKE_CROSSCOMPILING)
         bash ${CMAKE_SOURCE_DIR}/tests/ec/fleet_e2e.sh)
     set_tests_properties(ec_fleet_e2e PROPERTIES
       SKIP_RETURN_CODE 77 TIMEOUT 240 RESOURCE_LOCK plc_scan)
+    add_test(NAME ec_complex_layout_e2e
+      COMMAND ${CMAKE_COMMAND} -E env
+        "BUILD=$<TARGET_FILE_DIR:tether-plc>"
+        bash ${CMAKE_SOURCE_DIR}/tests/ec/complex_layout_e2e.sh)
+    set_tests_properties(ec_complex_layout_e2e PROPERTIES
+      SKIP_RETURN_CODE 77 TIMEOUT 90 RESOURCE_LOCK plc_scan)
     # Same scenario over raw L2 frames on a veth pair (EC_IFACE mode);
     # skips when runec/ip or CAP_NET_ADMIN is unavailable
     add_test(NAME ec_fleet_e2e_veth

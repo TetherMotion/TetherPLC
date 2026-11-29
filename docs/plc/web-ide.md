@@ -83,6 +83,15 @@ multi-select + optional `selWire`, `pending` (wire being dragged),
   `--libdir`); placing a catalog block fires `need-libsrc`, the IDE
   fetches the `libsrc` meta-op and stores the source in `stSources`, so the
   project stays self-contained.
+- **Block documentation** — every palette item and canvas block opens a
+  styled HTML tooltip on hover/focus with the block kind, a prose
+  description, and its input/output interface (direction, IEC type, init,
+  and source pin comments). Built-in operators/FBs carry hand-written
+  documentation; library and project blocks use the comment block attached
+  to the ST declaration (nearest block naming the POU, else the file
+  header) and trailing `//` comments in VAR sections. `tplcc blocks --json`
+  exposes the same `description` fields. The library search matches
+  descriptions as well as names, types, and hints.
 - **Device blocks (`kind: 'device'`)** — fieldbus terminals such as
   Beckhoff EK modules. The palette's Devices group offers templates
   (EK1108 8×DI, EK1123 8×DO, EK1122 2×AI+2×AO, EK1110 4×DI+4×DO) plus a

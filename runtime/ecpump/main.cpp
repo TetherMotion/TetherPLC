@@ -98,11 +98,19 @@ void pumpLog(const char* level, const char* msg, ...) {
 
 /* ---- PDO<->file pump ---------------------------------------------------- */
 
+struct PdoSegment {
+    int      entry = -1;       /* PDOManager entry index                  */
+    uint16_t image_offset = 0; /* byte offset in concatenated endpoint    */
+    uint16_t size = 0;         /* SM-region payload bytes                 */
+};
+
 struct PdoLink {
     std::string key;        /* fleet key, e.g. "el1004.c1"             */
     bool        txpdo;      /* true: TxPDO (.tx file), false: RxPDO    */
-    int         entry;      /* PDOManager entry index                  */
-    uint16_t    size;       /* PDO payload bytes                       */
+    uint16_t    chainIndex = 0;
+    uint16_t    size;       /* concatenated PDO payload bytes          */
+    std::vector<PdoSegment> segments; /* one per process-data SM region  */
+    std::vector<uint8_t> scratch;     /* endpoint-sized staging image    */
 };
 
 bool writeFileAtomic(const std::filesystem::path& path,
@@ -517,7 +525,7 @@ int main(int argc, char** argv) {
                 const char* part = "?";
                 char unk[80];
                 if (d::fleetIsCouplerProduct(id.product)) part = "EK1100 (coupler)";
-                else if (const auto* t = d::fleetModuleForProduct(id.product)) part = t->name;
+                else if (const auto* t = d::fleetModuleForProduct(id.product)) part = t->part;
                 else {
                     std::snprintf(unk, sizeof unk,
                         "UNKNOWN vendor=0x%08X product=0x%08X", id.vendor, id.product);
@@ -730,25 +738,69 @@ int main(int argc, char** argv) {
     }
 
     // PDO entry map for every I/O module (couplers carry no process data).
+    // SII-layout slaves can expose several process-data SM regions; the
+    // endpoint file remains one concatenated image, so keep one mapping
+    // segment per region.
     std::vector<PdoLink> links;
+    const auto& mapping = fm.pdo().mapping();
     for (const auto& inf : infos) {
         if (inf.isCoupler) continue;
         for (bool tx : {true, false}) {
             const uint16_t size = tx ? inf.txSize : inf.rxSize;
             if (!size) continue;
-            const int e = fm.findEntry(
-                static_cast<uint16_t>(inf.chainIndex), tx);
-            if (e < 0) {
+            const auto& regions = tx ? inf.txRegions : inf.rxRegions;
+            PdoLink link;
+            link.key = inf.key;
+            link.txpdo = tx;
+            link.chainIndex = static_cast<uint16_t>(inf.chainIndex);
+            link.size = size;
+            link.scratch.resize(size);
+
+            if (regions.empty()) {
+                /* Legacy packed slaves register exactly one SM2/SM3 entry. */
+                const int e = fm.findEntry(
+                    static_cast<uint16_t>(inf.chainIndex), tx);
+                if (e >= 0) link.segments.push_back({e, 0, size});
+            } else {
+                for (const auto& region : regions) {
+                    int found = -1;
+                    for (size_t ei = 0; ei < mapping.entry_count(); ++ei) {
+                        const auto* ent = mapping.get_entry(ei);
+                        if (!ent || !ent->enabled ||
+                            ent->slave_index != inf.chainIndex ||
+                            (ent->direction == EtherCAT::PDO::PDODirection::TxPDO) != tx ||
+                            ent->sync_manager != region.channel)
+                            continue;
+                        if (ent->data_size == region.length)
+                            found = static_cast<int>(ei);
+                        break;
+                    }
+                    if (found >= 0)
+                        link.segments.push_back(
+                            {found, region.image_offset, region.length});
+                }
+            }
+
+            if (link.segments.empty()) {
                 TETHER_LOGE(TAG,
                     "no {} PDO entry for {} — the slave accepted "
                     "bring-up but did not expose the process-data "
-                    "entry the catalog says it must have; this usually "
+                    "entry the topology says it must have; this usually "
                     "means a catalog/PDO-layout mismatch, please "
                     "report it",
                     tx ? "Tx" : "Rx", inf.key);
                 return 1;
             }
-            links.push_back({inf.key, tx, e, size});
+            uint32_t covered = 0;
+            for (const auto& seg : link.segments) covered += seg.size;
+            if (covered != size) {
+                TETHER_LOGE(TAG,
+                    "{} {} PDO entries cover {} of {} endpoint bytes — "
+                    "multi-SM layout mismatch, please report",
+                    inf.key, tx ? "Tx" : "Rx", covered, size);
+                return 1;
+            }
+            links.push_back(std::move(link));
         }
     }
 
@@ -793,15 +845,29 @@ int main(int argc, char** argv) {
         pending.push_back(std::move(e));
     };
 
-    // Entry lookup is resolved lazily inside each readFn so a stale
-    // index can never dereference a reallocated mapping.
+    // Endpoint lookup is resolved lazily inside each readFn so a stale
+    // index can never dereference a reallocated mapping.  SII endpoints
+    // can consist of several process-data SM regions; reassemble the
+    // concatenated byte view here, mirroring the cyclic file pump.
     auto entryBytes = [&](uint16_t chainIndex, bool txpdo,
                           uint16_t off, void* dst, size_t len) {
-        const int e = fm.findEntry(chainIndex, txpdo);
-        if (e < 0) return;
-        const auto* ent = fm.pdo().mapping().get_entry(e);
-        if (!ent || off + len > ent->data_size) return;
-        std::memcpy(dst, ent->storage + off, len);
+        std::memset(dst, 0, len);
+        for (const auto& link : links) {
+            if (link.chainIndex != chainIndex || link.txpdo != txpdo) continue;
+            for (const auto& seg : link.segments) {
+                const auto* ent = fm.pdo().mapping().get_entry(seg.entry);
+                if (!ent) continue;
+                for (size_t i = 0; i < len; ++i) {
+                    const uint32_t pos = off + static_cast<uint32_t>(i);
+                    if (pos < seg.image_offset || pos >= seg.image_offset + seg.size)
+                        continue;
+                    const uint32_t inner = pos - seg.image_offset;
+                    if (inner < ent->data_size)
+                        static_cast<uint8_t*>(dst)[i] = ent->storage[inner];
+                }
+            }
+            return;
+        }
     };
 
     uint8_t nodeIdx = 0;
@@ -809,6 +875,44 @@ int main(int argc, char** argv) {
         ++nodeIdx;
         if (inf.isCoupler) continue;
         const uint16_t ci = static_cast<uint16_t>(inf.chainIndex);
+        if (inf.siiLayout) {
+            std::vector<uint16_t> diBytes, aiBytes, doBytes, aoBytes;
+            semanticChannelOffsets(inf, true, diBytes, aiBytes);
+            semanticChannelOffsets(inf, false, doBytes, aoBytes);
+            for (uint8_t g = 0; g < diBytes.size(); ++g) {
+                const std::string nm = inf.key + ".di" + std::to_string(g);
+                const uint16_t off = diBytes[g];
+                addSig(nodeIdx, 1, g, ValueType::U8, nm,
+                       [&, ci, off](void* dst) {
+                           entryBytes(ci, true, off, dst, 1);
+                       });
+            }
+            for (uint8_t c = 0; c < aiBytes.size(); ++c) {
+                const std::string nm = inf.key + ".ai" + std::to_string(c);
+                const uint16_t off = aiBytes[c];
+                addSig(nodeIdx, 2, c, ValueType::I16, nm,
+                       [&, ci, off](void* dst) {
+                           entryBytes(ci, true, off, dst, 2);
+                       });
+            }
+            for (uint8_t g = 0; g < doBytes.size(); ++g) {
+                const std::string nm = inf.key + ".do" + std::to_string(g);
+                const uint16_t off = doBytes[g];
+                addSig(nodeIdx, 3, g, ValueType::U8, nm,
+                       [&, ci, off](void* dst) {
+                           entryBytes(ci, false, off, dst, 1);
+                       });
+            }
+            for (uint8_t c = 0; c < aoBytes.size(); ++c) {
+                const std::string nm = inf.key + ".ao" + std::to_string(c);
+                const uint16_t off = aoBytes[c];
+                addSig(nodeIdx, 4, c, ValueType::I16, nm,
+                       [&, ci, off](void* dst) {
+                           entryBytes(ci, false, off, dst, 2);
+                       });
+            }
+            continue;
+        }
         for (uint8_t g = 0; g < inf.diSize; ++g) {
             const std::string nm = inf.key + ".di" + std::to_string(g);
             addSig(nodeIdx, 1, g, ValueType::U8, nm,
@@ -927,28 +1031,48 @@ int main(int argc, char** argv) {
     uint64_t cyclesDone = 0;
     auto next = std::chrono::steady_clock::now();
     while (!g_stop && std::chrono::steady_clock::now() < deadline) {
-        // RxPDO (master->slave): file -> entry storage.
+        // RxPDO (master->slave): concatenated endpoint file -> per-SM
+        // entry storage.  The staging image is mutable storage owned by
+        // the link, so const traversal is fine in this single-threaded loop.
         for (const auto& l : links) {
             if (l.txpdo) continue;
-            auto* e = fm.pdo().mapping().get_entry_mut(l.entry);
-            if (!e || e->data_size != l.size) continue;
-            readFile(std::filesystem::path(simdir) /
-                         (l.key + ".rx"),
-                     e->storage, e->data_size);
+            auto& scratch = const_cast<std::vector<uint8_t>&>(l.scratch);
+            if (!readFile(std::filesystem::path(simdir) / (l.key + ".rx"),
+                          scratch.data(), scratch.size()))
+                continue;
+            for (const auto& seg : l.segments) {
+                auto* e = fm.pdo().mapping().get_entry_mut(seg.entry);
+                if (!e || e->data_size != seg.size ||
+                    seg.image_offset + seg.size > scratch.size()) continue;
+                std::memcpy(e->storage, scratch.data() + seg.image_offset,
+                            seg.size);
+            }
         }
         if (!fm.exchange()) {
             ++g_errors;
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
         }
-        // TxPDO (slave->master): entry storage -> file.
+        // TxPDO (slave->master): per-SM entry storage -> concatenated
+        // endpoint file.
         for (const auto& l : links) {
             if (!l.txpdo) continue;
-            const auto* e = fm.pdo().mapping().get_entry(l.entry);
-            if (!e || e->data_size != l.size) continue;
-            writeFileAtomic(std::filesystem::path(simdir) /
-                                (l.key + ".tx"),
-                            e->storage, e->data_size);
+            auto& scratch = const_cast<std::vector<uint8_t>&>(l.scratch);
+            bool ok = true;
+            for (const auto& seg : l.segments) {
+                const auto* e = fm.pdo().mapping().get_entry(seg.entry);
+                if (!e || e->data_size != seg.size ||
+                    seg.image_offset + seg.size > scratch.size()) {
+                    ok = false;
+                    break;
+                }
+                std::memcpy(scratch.data() + seg.image_offset, e->storage,
+                            seg.size);
+            }
+            if (ok)
+                writeFileAtomic(std::filesystem::path(simdir) /
+                                    (l.key + ".tx"),
+                                scratch.data(), scratch.size());
         }
         g_cycles.store(cyclesDone + 1);
         ++cyclesDone;

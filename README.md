@@ -477,8 +477,9 @@ $TPLCC build --library --name MqttEvents   libraries/mqtt/mqtt_events.st -o even
 | `canopen`, `iolink`, `profinet` | fieldbus function blocks |
 | `compat/tc2`, `compat/tc3` | TwinCAT-style wrapper FBs |
 
-`$TPLCC blocks --json` lists every FB/FUNCTION with pin signatures —
-this is what the WebUI palette and the `blocks` meta-op serve.
+`$TPLCC blocks --json` lists every FB/FUNCTION with pin signatures and
+source documentation — this is what the WebUI palette and the `blocks`
+meta-op serve.
 
 ---
 

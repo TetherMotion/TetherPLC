@@ -130,19 +130,23 @@ PY
 
 # ---- PLC program + map ----------------------------------------------------
 # TetherPLC AT addresses are byte offsets (%I<byte>.<bit>).
+# EL3104's real SII layout is 4 bytes/channel (2 status bytes + int16
+# value), so analog inputs land at byte offsets 2/6/10/14 inside each
+# 16-byte endpoint.  EL1004/EL2004 expose only their four real channel
+# bits; the legacy upper padding bits are not part of the process image.
 cat > $WORK/ecfleet.st <<'EOF'
 PROGRAM EcFleet
 VAR
     di_c1   AT %IB0   : BYTE;
     di_c2   AT %IB1   : BYTE;
-    ai_c1_0 AT %IW2   : INT;
-    ai_c1_1 AT %IW4   : INT;
-    ai_c1_2 AT %IW6   : INT;
-    ai_c1_3 AT %IW8   : INT;
-    ai_c2_0 AT %IW10  : INT;
-    ai_c2_1 AT %IW12  : INT;
-    ai_c2_2 AT %IW14  : INT;
-    ai_c2_3 AT %IW16  : INT;
+    ai_c1_0 AT %IW4   : INT;
+    ai_c1_1 AT %IW8   : INT;
+    ai_c1_2 AT %IW12  : INT;
+    ai_c1_3 AT %IW16  : INT;
+    ai_c2_0 AT %IW20  : INT;
+    ai_c2_1 AT %IW24  : INT;
+    ai_c2_2 AT %IW28  : INT;
+    ai_c2_3 AT %IW32  : INT;
     do_c1   AT %QB0   : BYTE;
     do_c2   AT %QB1   : BYTE;
     ao_c1_0 AT %QW2   : INT;
@@ -170,11 +174,11 @@ cat > $WORK/map.txt <<'EOF'
 # fleet TxPDO -> %I, %Q -> fleet RxPDO.  pdo= channels are validated
 # against the pump's <simdir>/.bus catalog (TPLC_E_MAP_PDO) and resolve
 # to the same <endpoint>.tx/.rx files the pump writes/reads.
-image in 18 out 18
+image in 34 out 18
 in  off=0  size=1 pdo=el1004.c1
 in  off=1  size=1 pdo=el1004.c2
-in  off=2  size=8 pdo=el3104.c1
-in  off=10 size=8 pdo=el3104.c2
+in  off=2  size=16 pdo=el3104.c1
+in  off=18 size=16 pdo=el3104.c2
 out off=0  size=1 pdo=el2004.c1 safe=zero
 out off=1  size=1 pdo=el2004.c2 safe=zero
 out off=2  size=8 pdo=el4104.c1 safe=zero
@@ -239,8 +243,8 @@ BRIDGE_PID=$!
 
 # ---- stimulus round 1 ------------------------------------------------------
 # slave-side inputs (Tether IO params on the slave instance)
-io_set "$SLAVE_IO" fleet.el1004.c1.di0 165 || true
-io_set "$SLAVE_IO" fleet.el1004.c2.di0 60  || true
+io_set "$SLAVE_IO" fleet.el1004.c1.di0 5   || true
+io_set "$SLAVE_IO" fleet.el1004.c2.di0 12  || true
 io_set "$SLAVE_IO" fleet.el3104.c1.ai0 100 || true
 io_set "$SLAVE_IO" fleet.el3104.c1.ai1 50  || true
 io_set "$SLAVE_IO" fleet.el3104.c1.ai2 10  || true
@@ -252,7 +256,7 @@ io_set "$SLAVE_IO" fleet.el3104.c2.ai3 9   || true
 
 # TetherPLC-side check: stimuli must be visible in the master's TxPDO
 # view (proves the EtherCAT leg into the PLC's process image)
-wait_io "$PUMP_IO" el1004.c1.di0 165 15 && ok "DI c1.0 -> master TxPDO" \
+wait_io "$PUMP_IO" el1004.c1.di0 5 15 && ok "DI c1.0 -> master TxPDO" \
     || bad "DI c1.0 -> master TxPDO"
 wait_io "$PUMP_IO" el3104.c1.ai0 100 15 && ok "AI c1.0 -> master TxPDO" \
     || bad "AI c1.0 -> master TxPDO"
@@ -261,8 +265,8 @@ wait_io "$PUMP_IO" el3104.c1.ai0 100 15 && ok "AI c1.0 -> master TxPDO" \
 check_out() { # <slave-io-name> <expected>
     if wait_io "$SLAVE_IO" "$1" "$2" 20; then ok "$1 == $2"; else bad "$1 == $2"; fi
 }
-check_out el2004.c1.do0 60    # do_c1 := di_c2
-check_out el2004.c2.do0 165   # do_c2 := di_c1
+check_out el2004.c1.do0 12    # do_c1 := di_c2
+check_out el2004.c2.do0 5     # do_c2 := di_c1
 check_out el4104.c1.ao0 200   # ai0*2
 check_out el4104.c1.ao1 150   # ai1+100
 check_out el4104.c1.ao2 6     # ai2-ai3
@@ -276,16 +280,16 @@ check_out el4104.c2.ao3 7     # const
 check_mout() {
     if wait_io "$PUMP_IO" "$1" "$2" 10; then ok "master $1 == $2"; else bad "master $1 == $2"; fi
 }
-check_mout el2004.c1.do0 60
+check_mout el2004.c1.do0 12
 check_mout el4104.c1.ao0 200
 check_mout el4104.c2.ao3 7
 
 # ---- stimulus round 2 (reactivity) ----------------------------------------
-io_set "$SLAVE_IO" fleet.el1004.c1.di0 0x3c || true   # 60
-io_set "$SLAVE_IO" fleet.el1004.c2.di0 0xa5 || true   # 165
+io_set "$SLAVE_IO" fleet.el1004.c1.di0 12   || true
+io_set "$SLAVE_IO" fleet.el1004.c2.di0 5    || true
 io_set "$SLAVE_IO" fleet.el3104.c1.ai0 -50  || true
-check_out el2004.c1.do0 165   # swapped
-check_out el2004.c2.do0 60
+check_out el2004.c1.do0 5     # swapped
+check_out el2004.c2.do0 12
 check_out el4104.c1.ao0 -100  # ai0*2
 check_out el4104.c1.ao3 50    # -ai0
 
