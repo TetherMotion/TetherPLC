@@ -239,6 +239,13 @@ schema/ packaging/ scripts/   package schema, deb packaging, misc
   v2 JSON (key/coupler_idx/channel counts/SII name/supported) and
   feeds the WebUI Discovery bus tree via `GET /bus`; `.bus` validates
   `pdo=` endpoints.
+- `tplc-ec-pump` links Tether's shared libraries from `Tether/build`.
+  Rebuilding the pump alone is not enough when Tether sources changed:
+  an old `libtether_ethercat_master_shared.so` ignores
+  `--scan-timeout` and raw scans against a dead link can run ~80 s.
+  Rebuild the Tether target (`cmake --build Tether/build --target
+  tether_ethercat_master_shared -j8`) as well; `tplc serve` also kills
+  a scan after its hard deadline so a stale library cannot hang the UI.
 - Multi-bus: each bus is its own pump on `<simdir>/<bus>/` — endpoints
   qualify as `pdo=<bus>/<endpoint>` (files `<simdir>/<bus>/<ep>.tx|.rx`),
   the root bus stays unqualified. `tplc serve` manages pumps via

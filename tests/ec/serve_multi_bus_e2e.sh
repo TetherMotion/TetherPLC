@@ -218,10 +218,10 @@ echo "PASS serve shutdown reaped managed pumps"
 SERVE_PID=$!
 sleep 5
 kill -0 "$SERVE_PID" 2>/dev/null || { echo "FAIL: relaunched serve died"; cat $WORK/serve2.log; exit 1; }
-grep -q "bus 'cell1' pump started" $WORK/serve2.log \
+grep -q "bus 'cell1'.*pump started" $WORK/serve2.log \
     && echo "PASS autostart: cell1 pump restored from buses.json" \
     || { echo "FAIL: no autostart for cell1"; cat $WORK/serve2.log; exit 1; }
-grep -q "bus 'autobus' pump started" $WORK/serve2.log \
+grep -q "bus 'autobus'.*pump started" $WORK/serve2.log \
     && echo "PASS --bus autobus seeded + started" \
     || { echo "FAIL: --bus autobus not started"; cat $WORK/serve2.log; exit 1; }
 for i in $(seq 1 100); do

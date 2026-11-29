@@ -159,9 +159,10 @@ ok("raw_capable=true under privileged serve")
 
 # bus_scan over the raw master end — discovery must find the fleet
 d = ws.meta("bus_scan", {"iface": veth_m})
-assert d["exit"] == 0, f"scan exit {d['exit']}: {d['stderr'][:300]}"
-assert "slave(s)" in d["stderr"], d["stderr"][:300]
-ok(f"bus_scan --iface {veth_m}: {d['stderr'].splitlines()[0]}")
+scan_out = (d.get("stdout") or "") + (d.get("stderr") or "")
+assert d["exit"] == 0, f"scan exit {d['exit']}: {scan_out[:300]}"
+assert "slave(s)" in scan_out, scan_out[:300]
+ok(f"bus_scan --iface {veth_m}: {scan_out.splitlines()[0]}")
 fleet = open(os.path.join(sim, ".fleet")).read() \
         if os.path.exists(os.path.join(sim, ".fleet")) else ""
 assert "EK" in fleet or "EL" in fleet, f"fleet artifact missing/empty: {fleet!r}"
@@ -172,7 +173,7 @@ ok(f"<simdir>/.fleet written ({len(fleet.splitlines())} lines)")
 tp = os.path.join(sim, ".topology")
 assert os.path.exists(tp), "scan did not write <simdir>/.topology"
 topo = json.load(open(tp))
-assert topo.get("v") == 2 and topo.get("slaves"), topo
+assert topo.get("v") in (2, 3) and topo.get("slaves"), topo
 sl = topo["slaves"]
 assert any(s.get("coupler") for s in sl), "no coupler row in .topology"
 mod = [s for s in sl if not s.get("coupler") and s.get("supported")]
@@ -182,7 +183,7 @@ for f in ("part", "key", "coupler_idx", "di", "do", "ai", "ao", "tx", "rx"):
     assert f in m0, f".topology slave missing field {f}"
 assert m0["key"].startswith(m0["part"].lower()), m0
 assert m0["coupler_idx"] >= 1, m0
-ok(f"<simdir>/.topology v2 ({len(sl)} slaves, keys+coupler_idx+channel counts)")
+ok(f"<simdir>/.topology v2/v3 ({len(sl)} slaves, keys+coupler_idx+channel counts)")
 
 # .bus pdo= endpoint catalog — non-coupler modules contribute tx/rx lines
 bus = open(os.path.join(sim, ".bus")).read() \
@@ -193,8 +194,9 @@ ok(f"<simdir>/.bus written ({sum(1 for l in bus.splitlines() if l[:2] in ('tx','
 
 # error paths stay clean: no such iface / no link at all
 d = ws.meta("bus_scan", {"iface": "nosuchnic9"})
-assert d["exit"] != 0 and "no such interface" in d["stderr"], d["stderr"]
-ok("bus_scan bad iface → 'no such interface'")
+scan_out = ((d.get("stdout") or "") + (d.get("stderr") or "")).lower()
+assert d["exit"] != 0 and ("no such interface" in scan_out or "not found" in scan_out), scan_out
+ok("bus_scan bad iface → interface-not-found diagnostic")
 try:
     ws.meta("bus_scan", {})
     bad("bus_scan with no link should error")

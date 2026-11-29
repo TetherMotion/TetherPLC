@@ -39,6 +39,10 @@ if [ "$mode" = "stale" ] || { [ "$mode" = "rebuilt" ] && [ "$n" -le 1 ]; }; then
         case "$a" in --scan) echo "unknown arg --scan" >&2; exit 2;; esac
     done
 fi
+if [ "$mode" = "hang" ]; then
+    sleep 30
+    exit 0
+fi
 # "current" pump: parse --fleet-out, write a fleet line, exit 0
 out=""
 while [ $# -gt 0 ]; do
@@ -67,7 +71,7 @@ for _ in $(seq 50); do
 done
 
 python3 - "$PORT" <<'PY'
-import json, sys, os
+import json, sys, os, time
 sys.path.insert(0, os.path.join(os.getcwd(), 'tests/serve'))
 from ws_client import WS
 
@@ -105,6 +109,15 @@ open(os.environ["FAKE_COUNT"], "w").write("0")
 r = ws.meta("bus_scan", {"peer": "127.0.0.1", "port": 34980})
 check("healthy pump → exit 0", r.get("exit") == 0, str(r)[:200])
 check("healthy pump → pump path reported", "fakebin" in r.get("pump", ""), r.get("pump", ""))
+
+open(os.environ["FAKE_MODE"], "w").write("hang")
+open(os.environ["FAKE_COUNT"], "w").write("0")
+t0 = time.monotonic()
+r = ws.meta("bus_scan", {"peer": "127.0.0.1", "port": 34980, "timeout_ms": 300})
+elapsed = time.monotonic() - t0
+check("hanging pump → bounded scan", elapsed < 3.0, f"{elapsed:.2f}s")
+check("hanging pump → timed_out flag", r.get("timed_out") is True, str(r)[:200])
+check("hanging pump → timeout diagnostic", "timed out" in r.get("stderr", ""), r.get("stderr", "")[:200])
 
 sys.exit(1 if fails else 0)
 PY

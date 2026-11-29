@@ -1,6 +1,58 @@
 use super::*;
+use std::time::{Duration, Instant};
 
 /* ---------------- bus scan + sim run (WS meta-ops) ---------------- */
+
+struct ScanRun {
+    status: Option<std::process::ExitStatus>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    timed_out: bool,
+}
+
+fn run_scan_command(cmd: &mut Command, timeout: Duration) -> std::io::Result<ScanRun> {
+    let base = std::env::temp_dir().join(format!(
+        "tplc_bus_scan_{}_{}",
+        std::process::id(),
+        unique()
+    ));
+    let out_path = base.with_extension("out");
+    let err_path = base.with_extension("err");
+    let out = std::fs::File::create(&out_path)?;
+    let err = std::fs::File::create(&err_path)?;
+    let mut child = cmd
+        .stdout(Stdio::from(out))
+        .stderr(Stdio::from(err))
+        .spawn()?;
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) if Instant::now() >= deadline => {
+                timed_out = true;
+                let _ = child.kill();
+                break child.wait().ok();
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let stdout = std::fs::read(&out_path).unwrap_or_default();
+    let stderr = std::fs::read(&err_path).unwrap_or_default();
+    let _ = std::fs::remove_file(&out_path);
+    let _ = std::fs::remove_file(&err_path);
+    Ok(ScanRun {
+        status,
+        stdout,
+        stderr,
+        timed_out,
+    })
+}
 
 /// `bus_scan` — spawn `tplc-ec-pump --scan` against a peer/iface; the
 /// discovered fleet lands in <simdir>/.fleet for GET /bus to serve.
@@ -18,6 +70,12 @@ pub(crate) fn do_bus_scan(cfg: &ServeCfg, req: &serde_json::Value) -> Result<ser
     let iface = req.get("iface").and_then(|v| v.as_str()).unwrap_or("");
     let port = req.get("port").and_then(|v| v.as_u64()).unwrap_or(34980);
     let hz = req.get("hz").and_then(|v| v.as_u64()).unwrap_or(500);
+    let scan_ms = req
+        .get("timeout_ms")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(500)
+        .clamp(50, 5000) as u32;
+    let hard_ms = scan_ms.saturating_add(1000).clamp(500, 6000);
     /* `bus` namespaces the scan into <simdir>/<bus>/ — endpoints on that
        bus are then referenced as pdo=<bus>/<endpoint>. */
     let bus = req.get("bus").and_then(|v| v.as_str()).unwrap_or("");
@@ -48,6 +106,8 @@ pub(crate) fn do_bus_scan(cfg: &ServeCfg, req: &serde_json::Value) -> Result<ser
         "--hz".into(),
         hz.to_string(),
         "--scan".into(),
+        "--scan-timeout".into(),
+        scan_ms.to_string(),
         "--fleet-out".into(),
         fleet_out.to_string_lossy().into_owned(),
     ]);
@@ -66,11 +126,15 @@ pub(crate) fn do_bus_scan(cfg: &ServeCfg, req: &serde_json::Value) -> Result<ser
         false
     };
     let spawn = |pump: &std::path::Path, runec: bool| {
-        if runec {
-            Command::new("runec").arg(pump).args(&args).output()
+        let mut cmd = if runec {
+            let mut c = Command::new("runec");
+            c.arg(pump);
+            c
         } else {
-            Command::new(pump).args(&args).output()
-        }
+            Command::new(pump)
+        };
+        cmd.args(&args);
+        run_scan_command(&mut cmd, Duration::from_millis(hard_ms as u64))
     };
     let mut out = spawn(&pump, via_runec);
     // A stale resolved binary (an old pump reached via PATH/bindir before
@@ -82,7 +146,8 @@ pub(crate) fn do_bus_scan(cfg: &ServeCfg, req: &serde_json::Value) -> Result<ser
     let stale = match &out {
         Err(_) => true,
         Ok(o) => {
-            !o.status.success()
+            !o.timed_out
+                && !o.status.map(|s| s.success()).unwrap_or(false)
                 && String::from_utf8_lossy(&o.stderr).contains("unknown arg")
         }
     };
@@ -98,7 +163,8 @@ pub(crate) fn do_bus_scan(cfg: &ServeCfg, req: &serde_json::Value) -> Result<ser
     // concern (build.rs verifies freshness after cmake), not something
     // to attempt inside the serialized meta worker.
     if let Ok(o) = &out {
-        if !o.status.success()
+        if !o.timed_out
+            && !o.status.map(|s| s.success()).unwrap_or(false)
             && String::from_utf8_lossy(&o.stderr).contains("unknown arg")
         {
             return Err(format!(
@@ -112,7 +178,8 @@ pub(crate) fn do_bus_scan(cfg: &ServeCfg, req: &serde_json::Value) -> Result<ser
     // hit CAP_NET_RAW (e.g. the file cap was wiped by a relink) —
     // escalate via runec when it's installed.
     if !via_runec {
-        let perm_denied = matches!(&out, Ok(o) if !o.status.success()
+        let perm_denied = matches!(&out, Ok(o) if !o.timed_out
+            && !o.status.map(|s| s.success()).unwrap_or(false)
             && String::from_utf8_lossy(&o.stderr).contains("CAP_NET_RAW"));
         if perm_denied && runec.is_some() {
             out = spawn(&pump, true);
@@ -120,9 +187,23 @@ pub(crate) fn do_bus_scan(cfg: &ServeCfg, req: &serde_json::Value) -> Result<ser
     }
     let out = out.map_err(|e| format!("tplc-ec-pump spawn failed ({e})"))?;
     let fleet = std::fs::read_to_string(&fleet_out).unwrap_or_default();
+    let mut stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    if out.timed_out {
+        if !stderr.is_empty() {
+            stderr.push('\n');
+        }
+        stderr.push_str(&format!(
+            "bus scan timed out after {hard_ms} ms — killed tplc-ec-pump; \
+             check the interface, slave power and wiring (raise timeout_ms \
+             only for slow-booting chains)"
+        ));
+    }
     Ok(serde_json::json!({
-        "exit": out.status.code().unwrap_or(-1),
-        "stderr": String::from_utf8_lossy(&out.stderr),
+        "exit": out.status.and_then(|s| s.code()).unwrap_or(-1),
+        "stderr": stderr,
+        "stdout": String::from_utf8_lossy(&out.stdout),
+        "timed_out": out.timed_out,
+        "timeout_ms": hard_ms,
         "pump": pump.to_string_lossy(),
         "fleet": fleet,
         "bus": bus,
