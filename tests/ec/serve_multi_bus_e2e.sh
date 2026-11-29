@@ -210,4 +210,26 @@ if pgrep -f "tplc-ec-pump.*$SIM/cell1" >/dev/null 2>&1; then
 fi
 echo "PASS serve shutdown reaped managed pumps"
 
+# autostart: relaunching serve brings buses.json configs back up with
+# no meta ops, and --bus seeds+starts a new bus in one shot
+"$TPLC" serve --ctl "$CTL" --port "$PORT" --simdir "$SIM" \
+    --no-webui --bus autobus=udp:127.0.0.1:$UDP_PORT_C \
+    >$WORK/serve2.log 2>&1 &
+SERVE_PID=$!
+sleep 5
+kill -0 "$SERVE_PID" 2>/dev/null || { echo "FAIL: relaunched serve died"; cat $WORK/serve2.log; exit 1; }
+grep -q "bus 'cell1' pump started" $WORK/serve2.log \
+    && echo "PASS autostart: cell1 pump restored from buses.json" \
+    || { echo "FAIL: no autostart for cell1"; cat $WORK/serve2.log; exit 1; }
+grep -q "bus 'autobus' pump started" $WORK/serve2.log \
+    && echo "PASS --bus autobus seeded + started" \
+    || { echo "FAIL: --bus autobus not started"; cat $WORK/serve2.log; exit 1; }
+for i in $(seq 1 100); do
+    [ -s "$SIM/autobus/.bus" ] && break
+    sleep 0.2
+done
+[ -s "$SIM/autobus/.bus" ] \
+    && echo "PASS --bus pump publishes into its own simdir" \
+    || { echo "FAIL: no autobus/.bus"; exit 1; }
+
 echo "== all serve multi-bus checks passed"

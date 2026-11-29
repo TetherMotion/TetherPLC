@@ -430,6 +430,78 @@ pub(crate) fn stop_all_buses(cfg: &ServeCfg) {
     }
 }
 
+/// Upsert a bus config into buses.json without touching any running
+/// pump — used for --bus seeding at startup.
+pub(crate) fn upsert_bus_cfg(cfg: &ServeCfg, b: BusCfg) -> Result<(), String> {
+    let mut mgr = cfg.buses.lock().unwrap();
+    let mut configs = load_bus_configs(cfg, &mut mgr);
+    configs.retain(|c| c.name != b.name);
+    configs.push(b);
+    save_bus_configs(cfg, &mut mgr, &configs)
+}
+
+/// Parse a `--bus` spec: `name=udp:peer[:port]` for a UDP slave chain,
+/// `name=raw:iface` or bare `name=iface` for a raw NIC.
+pub(crate) fn parse_bus_spec(spec: &str) -> Result<BusCfg, String> {
+    let (name, link) = spec
+        .split_once('=')
+        .ok_or_else(|| "--bus needs name=link (e.g. cell1=eth1 or cell2=udp:192.168.1.10)".to_string())?;
+    if !valid_bus_name(name) {
+        return Err(format!("bad bus name '{name}' — [A-Za-z0-9_.-], 1-32 chars"));
+    }
+    let mut b = BusCfg {
+        name: name.to_string(),
+        kind: String::new(),
+        peer: String::new(),
+        port: default_bus_port(),
+        iface: String::new(),
+        hz: default_bus_hz(),
+    };
+    if let Some(rest) = link.strip_prefix("udp:") {
+        b.kind = "udp".into();
+        /* host:port only when exactly one colon separates them —
+           bare hosts and ipv6 peers pass through whole */
+        if rest.matches(':').count() == 1 {
+            let (h, p) = rest.split_once(':').unwrap();
+            if let Ok(port) = p.parse::<u16>() {
+                b.peer = h.to_string();
+                b.port = port;
+            } else {
+                b.peer = rest.to_string();
+            }
+        } else {
+            b.peer = rest.to_string();
+        }
+        if b.peer.is_empty() {
+            return Err(format!("--bus {name}: udp link needs a peer host"));
+        }
+    } else {
+        b.kind = "raw".into();
+        b.iface = link.strip_prefix("raw:").unwrap_or(link).to_string();
+        if b.iface.is_empty() {
+            return Err(format!("--bus {name}: raw link needs an interface"));
+        }
+    }
+    Ok(b)
+}
+
+/// Spawn managed pumps for every configured bus — called once when
+/// serve boots. Failures are logged, never fatal: a bus whose NIC is
+/// unplugged shouldn't take the IDE down.
+pub(crate) fn autostart_buses(cfg: &ServeCfg) {
+    let mut mgr = cfg.buses.lock().unwrap();
+    let configs = load_bus_configs(cfg, &mut mgr);
+    for b in &configs {
+        if mgr.procs.contains_key(&b.name) {
+            continue;
+        }
+        match spawn_bus_pump(cfg, &mut mgr, b) {
+            Ok(()) => eprintln!("tplc serve: bus '{}' pump started", b.name),
+            Err(e) => eprintln!("tplc serve: bus '{}' autostart failed: {e}", b.name),
+        }
+    }
+}
+
 /* ---- GET /bus payload ---- */
 
 /// Per-bus artifact entries for GET /bus: every immediate subdir of
@@ -576,6 +648,36 @@ mod tests {
             buses: Arc::new(Mutex::new(BusManager::default())),
         };
         (cfg, dir)
+    }
+
+    #[test]
+    fn bus_specs_parse() {
+        let b = parse_bus_spec("cell1=eth1").unwrap();
+        assert_eq!(b.kind, "raw");
+        assert_eq!(b.iface, "eth1");
+
+        let b = parse_bus_spec("cell1=raw:enp3s0").unwrap();
+        assert_eq!(b.kind, "raw");
+        assert_eq!(b.iface, "enp3s0");
+
+        let b = parse_bus_spec("cell2=udp:192.168.1.10").unwrap();
+        assert_eq!(b.kind, "udp");
+        assert_eq!(b.peer, "192.168.1.10");
+        assert_eq!(b.port, 34980);
+
+        let b = parse_bus_spec("cell2=udp:192.168.1.10:34981").unwrap();
+        assert_eq!(b.peer, "192.168.1.10");
+        assert_eq!(b.port, 34981);
+
+        /* ipv6 peers pass through whole — no host:port misparsing */
+        let b = parse_bus_spec("c=udp:::1").unwrap();
+        assert_eq!(b.peer, "::1");
+        assert_eq!(b.port, 34980);
+
+        assert!(parse_bus_spec("noeq").is_err());
+        assert!(parse_bus_spec("bad/name=eth1").is_err());
+        assert!(parse_bus_spec("c=udp:").is_err());
+        assert!(parse_bus_spec("c=raw:").is_err());
     }
 
     #[test]

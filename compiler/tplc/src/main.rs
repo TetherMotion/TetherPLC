@@ -282,6 +282,7 @@ fn cmd_serve(tools: &Tools, args: &[String]) -> i32 {
     };
     let mut no_webui = false;
     let mut ctl_set = false;
+    let mut bus_specs: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
@@ -307,8 +308,10 @@ fn cmd_serve(tools: &Tools, args: &[String]) -> i32 {
             "--io" => cfg.spawn_io = true,
             "--io-port" => cfg.io_port_hint = val(&mut i).parse().unwrap_or(0),
             "--simdir" => cfg.simdir = std::path::PathBuf::from(val(&mut i)),
+            "--bus" => bus_specs.push(val(&mut i)),
             "--help" | "-h" => {
-                eprintln!("tplc serve [--ctl SOCK] [--port N] [--bind A] [--webui DIR] [--tplc-io HP] [--libdir D]… [--io]");
+                eprintln!("tplc serve [--ctl SOCK] [--port N] [--bind A] [--webui DIR] [--tplc-io HP] [--libdir D]… [--io]\n\
+                           [--bus name=ethN]… [--bus name=udp:host[:port]]…   EtherCAT buses — persisted in buses.json, auto-started");
                 return 0;
             }
             s => {
@@ -341,6 +344,22 @@ fn cmd_serve(tools: &Tools, args: &[String]) -> i32 {
             .clone()
             .map(|r| r.join(".tplc").join("sim"))
             .unwrap_or_else(|| std::env::temp_dir().join("tplc-sim"));
+    }
+    /* --bus seeds buses.json before serve's autostart picks the
+       configs up — repeatable, upsert semantics */
+    for spec in &bus_specs {
+        match serve::parse_bus_spec(spec) {
+            Ok(b) => {
+                if let Err(e) = serve::upsert_bus_cfg(&cfg, b) {
+                    eprintln!("tplc serve: --bus {spec}: {e}");
+                    return 2;
+                }
+            }
+            Err(e) => {
+                eprintln!("tplc serve: {e}");
+                return 2;
+            }
+        }
     }
     serve::serve(tools, &cfg)
 }

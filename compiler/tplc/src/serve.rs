@@ -289,6 +289,9 @@ pub fn serve(tools: &Tools, cfg: &ServeCfg) -> i32 {
         cfg.tplc_io.as_ref().map(|u| format!(" io {u}")).unwrap_or_default(),
     );
     install_stop_handler();
+    /* buses.json configs carry explicit user intent — their pumps
+       belong to the running PLC, so bring them up with serve */
+    autostart_buses(cfg);
     l.set_nonblocking(true).ok();
     loop {
         if STOP.load(Ordering::Relaxed) {

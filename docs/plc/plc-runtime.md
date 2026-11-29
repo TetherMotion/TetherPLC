@@ -212,6 +212,19 @@ its artifacts namespaced by a per-bus simdir:
   and scans into `<simdir>/<bus>/`. `GET /bus` returns the merged
   catalog plus a `buses[]` array (configured/unmanaged dirs, link
   config, pump running/pid/exit status, per-bus artifacts).
+- Startup: `tplc serve` auto-starts every configured bus's pump when
+  it boots (failures are logged, never fatal — an unplugged NIC must
+  not take the IDE down), and `--bus` seeds configs from the command
+  line, repeatable with upsert semantics:
+
+  ```
+  tplc serve --bus cell1=eth1 --bus cell2=udp:192.168.1.10:34980 \
+             --bus io-link=raw:enp3s0
+  ```
+
+  (`name=iface` / `name=raw:iface` for raw NICs, `name=udp:host[:port]`
+  for UDP slave chains; default port 34980, cycle 500 Hz — edit the
+  card in the WebUI or `bus_save` for other rates.)
 - Pumps started outside `tplc serve` still work: any `<simdir>/<name>/`
   holding pump artifacts surfaces as an *unmanaged* bus in `bus_list`/
   `GET /bus`, and the bridge picks its `.bus` up automatically.
