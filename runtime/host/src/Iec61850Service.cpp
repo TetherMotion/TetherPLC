@@ -509,7 +509,9 @@ int32_t Iec61850Service::rcbGet(void*, uint32_t h, const char* rcbRef,
             h *= 16777619u;
         }
         out->entry_id = h;
-        MmsValue_delete(eid);
+        /* eid is borrowed — owned by the RCB and released by
+           ClientReportControlBlock_destroy below; deleting it here
+           was a double-free (ASan-pinned heap-use-after-free). */
     }
     ClientReportControlBlock_destroy(rcb);
     impl_->conns[h - 1].invoke_id++;

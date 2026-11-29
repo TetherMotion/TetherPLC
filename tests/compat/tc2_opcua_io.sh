@@ -12,7 +12,7 @@ TPLCC=${TPLCC:-compiler/target/debug/tplcc}
 BUILD=${BUILD:-./build}
 TETHER_DIR=${TETHER_DIR:-Tether}
 SRV=${MOTION_SERVER:-$TETHER_DIR/build/bin/tether_io_motion_server}
-PORT=${MOTION_PORT:-14105}
+PORT=${MOTION_PORT:-$((20000 + ($$ % 20000)))}
 UAPORT=${UA_PORT:-14199}
 [ -x "$TPLCC" ] || { echo "tplcc missing: $TPLCC" >&2; exit 77; }
 [ -x "$BUILD/tether-plc-sim" ] || { echo "tether-plc-sim missing" >&2; exit 77; }

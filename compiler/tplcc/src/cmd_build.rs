@@ -13,6 +13,43 @@ use tplc_pkg::format::SectionType;
 use tplc_pkg::writer::PackageWriter;
 use crate::helpers::*;
 use crate::libs;
+
+/* Per-invocation build scratch dir.  This used to be the fixed path
+   /tmp/tplcc_build shared by every tplcc process — under parallel
+   test/build loads concurrent invocations overwrote each other's
+   prog.o/libtplc_rt.a mid-link ("failed to open object file") or,
+   worse, silently packaged a neighbor's object.  pid+nanos is unique
+   among concurrent processes; the drop guard removes the debris on
+   normal returns (failure paths that process::exit leave it, which
+   aids debugging). */
+struct BuildTmp(PathBuf);
+impl BuildTmp {
+    fn new() -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "tplcc_build_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+impl std::ops::Deref for BuildTmp {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+impl Drop for BuildTmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     let mut out_path = PathBuf::from("out.tplc");
     let mut change_against: Option<PathBuf> = None;
@@ -576,8 +613,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    let tmp = std::env::temp_dir().join("tplcc_build");
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = BuildTmp::new();
     let bc = tmp.join("prog.bc");
     let obj = tmp.join("prog.o");
     emit_bitcode(&llmod, &bc).unwrap();
@@ -873,8 +909,7 @@ fn build_library_pkg(
         eprintln!("tplcc: bad target triple {triple}: {e}");
         return ExitCode::FAILURE;
     }
-    let tmp = std::env::temp_dir().join("tplcc_build");
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = BuildTmp::new();
     let bc = tmp.join("lib.bc");
     let obj = tmp.join("lib.o");
     emit_bitcode(&llmod, &bc).unwrap();

@@ -33,6 +33,38 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "PASS $1"; }
 bad() { fail=$((fail+1)); echo "FAIL $1"; }
 
+# the first check is a broadcast Who-Is to 255.255.255.255 — in
+# sandboxed/containerized networks broadcast does not loop back to
+# a local peer, so bit 0 can never set and the test fails spuriously.
+# Probe loopback first and skip honestly (same class as the EtherCAT
+# BRD limitation in AGENTS.md).
+python3 - <<'EOF' || { echo "SKIP: UDP broadcast does not loop back in this environment"; exit 77; }
+import socket, threading, time, sys
+ls = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+ls.bind(('0.0.0.0', 0))
+port = ls.getsockname()[1]
+ls.settimeout(1.5)
+got = []
+def listen():
+    try:
+        ls.recvfrom(64)
+        got.append(1)
+    except socket.timeout:
+        pass
+t = threading.Thread(target=listen, daemon=True)
+t.start()
+time.sleep(0.1)
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+try:
+    s.sendto(b'probe', ('255.255.255.255', port))
+except OSError:
+    sys.exit(1)
+t.join()
+sys.exit(0 if got else 1)
+EOF
+
 python3 tests/compat/bacnet_test_peer.py \
     >"$WORK/peer.log" 2>&1 &
 PEER_PID=$!

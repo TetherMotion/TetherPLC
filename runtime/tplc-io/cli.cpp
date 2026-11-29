@@ -183,6 +183,23 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    if (cmd == "setstr" && argc >= 5) {
+        ClientCatalogEntry e;
+        int kind = resolve(argv[3], true, e);
+        if (kind != 1) {
+            fprintf(stderr, "no writable param: %s\n", argv[3]);
+            return 1;
+        }
+        auto r = client.setParamVar(e.id, argv[4], strlen(argv[4]));
+        if (!r) {
+            fprintf(stderr, "set failed: %s\n",
+                    r.error().message.c_str());
+            return 1;
+        }
+        printf("ok\n");
+        return 0;
+    }
+
     fprintf(stderr, "unknown command: %s\n", cmd.c_str());
     return 2;
 }

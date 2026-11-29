@@ -14,7 +14,10 @@ TPLCC=${TPLCC:-compiler/target/debug/tplcc}
 BUILD=${BUILD:-./build}
 TETHER_DIR=${TETHER_DIR:-Tether}
 SRV=${MOTION_SERVER:-$TETHER_DIR/build/bin/tether_io_motion_server}
-PORT=${MOTION_PORT:-14105}
+# unique port per run — a fixed port races the previous run's server,
+# which needs ~200ms to die after the trap kills it, and SO_REUSEADDR
+# does not cover a still-active listener (listen fails, server exits)
+PORT=${MOTION_PORT:-$((20000 + ($$ % 20000)))}
 [ -x "$TPLCC" ] || { echo "tplcc missing: $TPLCC" >&2; exit 77; }
 [ -x "$BUILD/tether-plc-sim" ] || { echo "tether-plc-sim missing" >&2; exit 77; }
 [ -x "$SRV" ] || { echo "motion server missing: $SRV" >&2; exit 77; }
@@ -29,8 +32,15 @@ trap 'kill $SRV_PID 2>/dev/null; rm -rf "$WORK"' EXIT
 "$SRV" --bind 127.0.0.1 --port "$PORT" --axes 4 --clock sim \
     >"$SRV_LOG" 2>&1 &
 SRV_PID=$!
-sleep 0.4
-kill -0 "$SRV_PID" 2>/dev/null || { bad "motion server start"; \
+# startup is ~50ms idle but can exceed the old fixed 400ms sleep under
+# parallel build/test load — poll instead of sleeping once
+up=0
+for _ in $(seq 1 100); do
+    kill -0 "$SRV_PID" 2>/dev/null || break
+    grep -q "Server started" "$SRV_LOG" 2>/dev/null && { up=1; break; }
+    sleep 0.05
+done
+[ "$up" = 1 ] || { bad "motion server start"; \
     cat "$SRV_LOG"; echo "== $pass pass, $fail fail"; exit 1; }
 
 "$TPLCC" build --library --name Tc2_NCI \
