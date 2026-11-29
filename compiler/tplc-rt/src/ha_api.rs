@@ -264,7 +264,7 @@ unsafe fn json_field_scoped(
     core::ptr::copy_nonoverlapping(key.as_ptr(), pat.as_mut_ptr().add(1), key.len());
     pat[key.len() + 1] = b'"';
     let plen = key.len() + 2;
-    let mut from = scope_from;
+    let from = scope_from;
     loop {
         let hit = find_bytes(buf, len, &pat[..plen], from);
         if hit < 0 {
@@ -377,7 +377,7 @@ unsafe fn build_request(this: *mut u8) -> usize {
         ok: true,
     };
     let mut body_len = 0usize;
-    let mut body_off = 0usize; // offset inside req where body starts (filled later)
+    let body_off = 0usize; // offset inside req where body starts (filled later)
 
     // ---- body first (into a scratch position after the header room)?
     // simpler: compose body into a temp region at the tail of __req,
