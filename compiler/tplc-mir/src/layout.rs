@@ -20,6 +20,7 @@ mod builtin_iec;
 mod builtin_motion;
 mod builtin_ua_eip;
 mod builtin_mqtt_ec;
+mod builtin_ha;
 mod builtin_misc_fb;
 mod builtin_tail_a;
 mod builtin_tail_b;
@@ -142,6 +143,7 @@ pub fn builtin_fb_layout(name: &str) -> Option<FbLayout> {
         "FB_Eip" => off = builtin_ua_eip::arm_fb_eip(off, &mut m),
         "FB_Iec61850" => off = builtin_iec::arm_fb_iec61850(off, &mut m),
         "FB_Mqtt" => off = builtin_mqtt_ec::arm_fb_mqtt(off, &mut m),
+        "FB_HaApi" => off = builtin_ha::arm_fb_ha_api(off, &mut m),
         "FB_EcSync" => off = builtin_mqtt_ec::arm_fb_ec_sync(off, &mut m),
         "FB_EcDiagRead" => off = builtin_mqtt_ec::arm_fb_ec_diag_read(off, &mut m),
         "FB_CanOpen" => off = builtin_misc_fb::arm_fb_can_open(off, &mut m),

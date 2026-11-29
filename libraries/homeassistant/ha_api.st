@@ -1,0 +1,334 @@
+// ha_api.st — Home Assistant REST transport (http://).
+//
+// FB_HaApiEntity is the API-side counterpart of FB_HaEntity: it reads
+// an entity's state with `GET /api/states/<entity>`, commands it with
+// `POST /api/services/<domain>/<service>`, and can mirror a PLC value
+// into HA with `POST /api/states/<entity>` (readout/display fallback).
+// The exchange is nonblocking (one bounded step per scan) and lives in
+// the FB_HaApi builtin over the tplc-net service.
+//
+// Limitations, by design:
+//   - http:// only. Use the MQTT path (or a TLS proxy) for https://.
+//   - HA REST has no push/event stream: button/event *inbound* pulses
+//     still need MQTT statestream. Reads are polled at CYCLE.
+//   - `POST /api/states/<entity>` creates/updates a state object, not
+//     a registry entity; it disappears on HA restart. Creating real
+//     entities is MQTT discovery's job (FB_HaEntity/FB_HaBridge).
+//
+// Use FB_HaSync for automatic MQTT-first / API-fallback behaviour.
+
+// ---- string helpers (names kept distinct from ha_bridge.st) ----
+
+// LREAL -> "123.456" (3 decimals, no exponent)
+FUNCTION F_HaApiRealStr : STRING[24]
+VAR_INPUT
+    f : LREAL;
+END_VAR
+VAR
+    neg : BOOL;
+    ip : DINT;
+    frac : DINT;
+    d1 : DINT;
+    d2 : DINT;
+    d3 : DINT;
+    digs : STRING[10];
+    s : STRING[24];
+END_VAR
+    neg := f < 0.0;
+    IF neg THEN f := -f; END_IF;
+    ip := LREAL_TO_DINT(f);
+    frac := LREAL_TO_DINT((f - DINT_TO_LREAL(ip)) * 1000.0 + 0.5);
+    IF frac > 999 THEN
+        ip := ip + 1;
+        frac := 0;
+    END_IF;
+    digs := '0123456789';
+    s := '';
+    IF ip = 0 THEN
+        s := '0';
+    ELSE
+        WHILE ip > 0 DO
+            s := CONCAT(MID(digs, 1, (ip MOD 10) + 1), s);
+            ip := ip / 10;
+        END_WHILE;
+    END_IF;
+    d1 := frac / 100;
+    d2 := (frac MOD 100) / 10;
+    d3 := frac MOD 10;
+    s := CONCAT(s, '.');
+    s := CONCAT(s, MID(digs, 1, d1 + 1));
+    s := CONCAT(s, MID(digs, 1, d2 + 1));
+    s := CONCAT(s, MID(digs, 1, d3 + 1));
+    IF neg THEN s := CONCAT('-', s); END_IF;
+    F_HaApiRealStr := s;
+END_FUNCTION
+
+// DINT -> decimal string
+FUNCTION F_HaApiIntStr : STRING[16]
+VAR_INPUT
+    v : DINT;
+END_VAR
+VAR
+    neg : BOOL;
+    digs : STRING[10];
+    s : STRING[16];
+END_VAR
+    neg := v < 0;
+    IF neg THEN v := -v; END_IF;
+    digs := '0123456789';
+    s := '';
+    IF v = 0 THEN
+        s := '0';
+    ELSE
+        WHILE v > 0 DO
+            s := CONCAT(MID(digs, 1, (v MOD 10) + 1), s);
+            v := v / 10;
+        END_WHILE;
+    END_IF;
+    IF neg THEN s := CONCAT('-', s); END_IF;
+    F_HaApiIntStr := s;
+END_FUNCTION
+
+// string -> JSON string literal (double quotes escaped)
+FUNCTION F_HaApiJsonStr : STRING[127]
+VAR_INPUT
+    s : STRING[63];
+END_VAR
+VAR
+    i : DINT;
+    c : STRING[1];
+    o : STRING[127];
+END_VAR
+    o := '"';
+    FOR i := 1 TO LEN(s) DO
+        c := MID(s, 1, i);
+        IF c = '"' THEN
+            o := CONCAT(o, '\"');
+        ELSE
+            o := CONCAT(o, c);
+        END_IF;
+    END_FOR;
+    o := CONCAT(o, '"');
+    F_HaApiJsonStr := o;
+END_FUNCTION
+
+// append `"key":"val"` to a JSON attribute fragment
+FUNCTION F_HaApiAttrStr : STRING[255]
+VAR_INPUT
+    acc : STRING[255];
+    key : STRING[31];
+    val : STRING[31];
+END_VAR
+VAR
+    o : STRING[255];
+END_VAR
+    o := acc;
+    IF LEN(val) = 0 THEN
+        F_HaApiAttrStr := o;
+        RETURN;
+    END_IF;
+    IF LEN(o) > 0 THEN o := CONCAT(o, ','); END_IF;
+    o := CONCAT(o, '"');
+    o := CONCAT(o, key);
+    o := CONCAT(o, '":"');
+    o := CONCAT(o, val);
+    o := CONCAT(o, '"');
+    F_HaApiAttrStr := o;
+END_FUNCTION
+
+// append `"key":<n>` (n < 0 = omit)
+FUNCTION F_HaApiAttrNum : STRING[255]
+VAR_INPUT
+    acc : STRING[255];
+    key : STRING[31];
+    val : DINT;
+END_VAR
+VAR
+    o : STRING[255];
+END_VAR
+    o := acc;
+    IF val < 0 THEN
+        F_HaApiAttrNum := o;
+        RETURN;
+    END_IF;
+    IF LEN(o) > 0 THEN o := CONCAT(o, ','); END_IF;
+    o := CONCAT(o, '"');
+    o := CONCAT(o, key);
+    o := CONCAT(o, '":');
+    o := CONCAT(o, F_HaApiIntStr(val));
+    F_HaApiAttrNum := o;
+END_FUNCTION
+
+// ======================= FB_HaApiEntity ============================
+FUNCTION_BLOCK FB_HaApiEntity
+VAR_INPUT
+    Execute : BOOL;
+    Cycle : TIME;            // read poll period (0 -> 1 s)
+    Timeout : TIME;          // per-exchange deadline (0 -> 5 s)
+    Host : STRING[63];
+    Port : UDINT;            // 0 -> 8123
+    Token : STRING[127];     // long-lived access token
+    Entity : STRING[63];     // domain.object_id
+    Kind : UDINT;            // 0..7, same vocabulary as FB_HaEntity
+    Domain : STRING[31];     // command domain override ('' = entity prefix)
+    Service : STRING[31];    // command service override ('' = from Kind)
+    // ---- desired values (PLC -> HA) ----
+    Value : LREAL;
+    BVal : BOOL;
+    Txt : STRING[63];
+    // ---- request pulses ----
+    Read : BOOL;             // rising edge: force an immediate GET
+    Write : BOOL;            // rising edge: POST /api/states (readout)
+    Command : BOOL;          // rising edge: POST /api/services
+    // ---- readout metadata (attributes on Write) ----
+    Unit : STRING[15];
+    DevCls : STRING[31];
+    StatCls : STRING[31];
+    Icon : STRING[31];
+    Prec : DINT;             // suggested_display_precision; <0 = omit
+END_VAR
+VAR_OUTPUT
+    Connected : BOOL;        // last exchange 2xx
+    Busy : BOOL;
+    Done : BOOL;
+    Err : BOOL;
+    ErrId : UDINT;
+    HttpCode : DINT;
+    OutValue : LREAL;
+    OutBVal : BOOL;
+    OutTxt : STRING[63];
+    StateTxt : STRING[127];  // raw HA state string
+    ReqCnt : UDINT;          // completed exchanges (read + command + write)
+END_VAR
+VAR
+    api : FB_HaApi;
+    dom : STRING[31];
+    svc : STRING[31];
+    vj : STRING[63];
+    attrs : STRING[255];
+    pulse : BOOL;
+    pCmd : BOOL;
+    pWrite : BOOL;
+    pRead : BOOL;
+    cmdPrev : BOOL;
+    wrPrev : BOOL;
+    rdPrev : BOOL;
+    p : DINT;
+    donePrev : BOOL;
+END_VAR
+    // ---- request latches (one exchange at a time) ----
+    IF Command AND NOT cmdPrev THEN pCmd := TRUE; END_IF;
+    IF Write AND NOT wrPrev THEN pWrite := TRUE; END_IF;
+    IF Read AND NOT rdPrev THEN pRead := TRUE; END_IF;
+    cmdPrev := Command;
+    wrPrev := Write;
+    rdPrev := Read;
+
+    // ---- static link config ----
+    api.HOST := Host;
+    IF Port > 0 THEN api.PORT := Port; ELSE api.PORT := 8123; END_IF;
+    api.TOKEN := Token;
+    api.ENTITY := Entity;
+    api.CYCLE := Cycle;
+    api.TIMEOUT := Timeout;
+
+    // ---- domain/service/value defaults ----
+    dom := Domain;
+    IF LEN(dom) = 0 THEN
+        p := FIND(Entity, '.');
+        IF p > 1 THEN
+            dom := MID(Entity, p - 1, 1);
+        ELSE
+            dom := 'homeassistant';
+        END_IF;
+    END_IF;
+    svc := Service;
+    IF LEN(svc) = 0 THEN
+        IF Kind = 2 THEN
+            IF dom = 'cover' THEN
+                IF BVal THEN svc := 'open_cover'; ELSE svc := 'close_cover'; END_IF;
+            ELSIF dom = 'lock' THEN
+                IF BVal THEN svc := 'lock'; ELSE svc := 'unlock'; END_IF;
+            ELSE
+                IF BVal THEN svc := 'turn_on'; ELSE svc := 'turn_off'; END_IF;
+            END_IF;
+        ELSIF Kind = 3 THEN
+            svc := 'set_value';
+        ELSIF Kind = 4 THEN
+            svc := 'press';
+        ELSIF Kind = 5 THEN
+            svc := 'set_value';
+        END_IF;
+    END_IF;
+
+    IF Kind = 0 OR Kind = 3 THEN
+        vj := F_HaApiRealStr(Value);
+    ELSIF Kind = 1 OR Kind = 2 THEN
+        IF BVal THEN vj := '"ON"'; ELSE vj := '"OFF"'; END_IF;
+    ELSIF Kind = 5 THEN
+        vj := F_HaApiJsonStr(Txt);
+    ELSE
+        vj := '';
+    END_IF;
+
+    // ---- readout attributes ----
+    attrs := '';
+    attrs := F_HaApiAttrStr(attrs, 'unit_of_measurement', Unit);
+    attrs := F_HaApiAttrStr(attrs, 'device_class', DevCls);
+    attrs := F_HaApiAttrStr(attrs, 'state_class', StatCls);
+    attrs := F_HaApiAttrStr(attrs, 'icon', Icon);
+    attrs := F_HaApiAttrNum(attrs, 'suggested_display_precision', Prec);
+
+    // ---- drive the exchange (never switch OP while BUSY) ----
+    pulse := FALSE;
+    IF Execute AND NOT api.BUSY THEN
+        IF pCmd THEN
+            api.OP := 2;
+            api.DOMAIN := dom;
+            api.SERVICE := svc;
+            api.VALJSON := vj;
+            api.ATTRS := '';
+            api.EXEC := TRUE;
+            pulse := TRUE;
+            pCmd := FALSE;
+        ELSIF pWrite THEN
+            api.OP := 3;
+            api.DOMAIN := dom;
+            api.SERVICE := '';
+            api.VALJSON := vj;
+            api.ATTRS := attrs;
+            api.EXEC := TRUE;
+            pulse := TRUE;
+            pWrite := FALSE;
+        ELSE
+            api.OP := 1;
+            api.DOMAIN := '';
+            api.SERVICE := '';
+            api.VALJSON := '';
+            api.ATTRS := '';
+            IF pRead THEN
+                api.EXEC := TRUE;
+                pulse := TRUE;
+                pRead := FALSE;
+            ELSE
+                api.EXEC := FALSE;
+            END_IF;
+        END_IF;
+    END_IF;
+    IF NOT pulse THEN api.EXEC := FALSE; END_IF;
+    api();
+
+    // ---- outputs ----
+    Busy := api.BUSY;
+    Done := api.DONE;
+    Err := api.ERRID <> 0;
+    ErrId := api.ERRID;
+    HttpCode := api.HTTPCODE;
+    Connected := api.ERRID = 0 AND api.HTTPCODE >= 200 AND api.HTTPCODE < 300;
+    OutValue := api.OUTVALUE;
+    OutBVal := api.OUTBVAL;
+    OutTxt := api.OUTTXT;
+    StateTxt := api.STATE;
+    IF api.DONE AND NOT donePrev THEN ReqCnt := ReqCnt + 1; END_IF;
+    donePrev := api.DONE;
+END_FUNCTION_BLOCK

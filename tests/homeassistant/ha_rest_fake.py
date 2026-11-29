@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
-"""Minimal fake Home Assistant REST API for `tplc ha discover/add` e2e.
+"""Minimal fake Home Assistant REST API for HA e2e tests.
 
-Serves GET /api/states with a couple of entities.  Requires
-`Authorization: Bearer test` (any other token -> 401), matching HA's
-long-lived-token contract closely enough to exercise the client.
+Serves:
+  GET  /api/states                 -> entity list (discovery)
+  GET  /api/states/<entity_id>     -> one entity state
+  POST /api/services/<domain>/<svc>-> 200 (command; body logged)
+  POST /api/states/<entity_id>     -> 200 (state write; body logged)
+
+Requires `Authorization: Bearer test` (any other token -> 401),
+matching HA's long-lived-token contract closely enough to exercise
+the client.  An optional second argument is a JSONL request log the
+shell tests inspect for command/write payloads.
 """
 import json
 import sys
@@ -24,34 +31,88 @@ STATES = [
     },
     {
         "entity_id": "switch.circulation_pump",
-        "state": "on",
+        "state": "off",
         "attributes": {"friendly_name": "Circulation pump"},
     },
 ]
+
+LOG = None
+
+
+def log(rec):
+    if not LOG:
+        return
+    with open(LOG, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, separators=(",", ":")) + "\n")
 
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def do_GET(self):
-        if self.path.split("?")[0] != "/api/states":
-            self.send_error(404)
-            return
+    def _authed(self):
         if self.headers.get("Authorization") != "Bearer test":
             self.send_error(401)
-            return
-        body = json.dumps(STATES).encode()
-        self.send_response(200)
+            return False
+        return True
+
+    def _json(self, code, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
+    def do_GET(self):
+        if not self._authed():
+            return
+        path = self.path.split("?")[0]
+        log({"method": "GET", "path": path})
+        if path == "/api/states":
+            self._json(200, STATES)
+            return
+        if path.startswith("/api/states/"):
+            ent = path[len("/api/states/"):]
+            for s in STATES:
+                if s["entity_id"] == ent:
+                    self._json(200, s)
+                    return
+            self._json(404, {"message": "Entity not found."})
+            return
+        self.send_error(404)
+
+    def do_POST(self):
+        if not self._authed():
+            return
+        path = self.path.split("?")[0]
+        n = int(self.headers.get("Content-Length", "0") or 0)
+        raw = self.rfile.read(n) if n else b""
+        try:
+            body = json.loads(raw.decode() or "{}")
+        except Exception:
+            body = {"_raw": raw.decode(errors="replace")}
+        log({"method": "POST", "path": path, "body": body})
+        if path.startswith("/api/services/"):
+            self._json(200, [])
+            return
+        if path.startswith("/api/states/"):
+            self._json(200, {"entity_id": path[len("/api/states/"):]})
+            return
+        self.send_error(404)
+
+
+class Srv(ThreadingHTTPServer):
+    allow_reuse_address = True
+
 
 def main():
+    global LOG
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 11890
-    srv = ThreadingHTTPServer(("127.0.0.1", port), H)
+    if len(sys.argv) > 2:
+        LOG = sys.argv[2]
+        open(LOG, "w", encoding="utf-8").close()
+    srv = Srv(("127.0.0.1", port), H)
     print(f"fake HA REST on {port}", flush=True)
     srv.serve_forever()
 

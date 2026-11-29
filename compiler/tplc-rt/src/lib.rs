@@ -149,6 +149,7 @@ mod ua_client;
 mod eip;
 mod iec61850;
 mod mqtt;
+mod ha_api;
 mod ec_sync;
 mod ec_diag_read;
 mod can_open;
@@ -221,6 +222,8 @@ pub use eip::*;
 pub use iec61850::*;
 #[allow(unused_imports)]
 pub use mqtt::*;
+#[allow(unused_imports)]
+pub use ha_api::*;
 #[allow(unused_imports)]
 pub use ec_sync::*;
 #[allow(unused_imports)]

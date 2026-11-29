@@ -61,6 +61,10 @@ VAR_INPUT
     Name : STRING[31];
     Unit : STRING[15];
     DevCls : STRING[31];     // HA device_class (temperature, ...)
+    StatCls : STRING[31];    // HA state_class (measurement, ...)
+    Icon : STRING[31];       // mdi icon
+    EntCat : STRING[15];     // entity_category (diagnostic/config)
+    Prec : DINT;             // suggested_display_precision; <0 omit
     MinV : LREAL;
     MaxV : LREAL;
     StepV : LREAL;
@@ -117,6 +121,10 @@ END_VAR
     br.CHAN[1].Name := Name;
     br.CHAN[1].Unit := Unit;
     br.CHAN[1].DevCls := DevCls;
+    br.CHAN[1].StatCls := StatCls;
+    br.CHAN[1].Icon := Icon;
+    br.CHAN[1].EntCat := EntCat;
+    br.CHAN[1].Prec := Prec;
     br.CHAN[1].MinV := MinV;
     br.CHAN[1].MaxV := MaxV;
     br.CHAN[1].StepV := StepV;

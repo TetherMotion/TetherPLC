@@ -22,11 +22,14 @@ COMMON OPTIONS (add):
   --device ID                 MQTT topic root / HA device id (default tplc)
   --host H --port P --user U --pass P
   --tls --insecure --ca F --cert F --key F
+  --link auto|mqtt|api        transport (default mqtt; auto = MQTT first)
+  --ha-url URL --ha-token T   Home Assistant REST endpoint (api/auto)
   --cycle S                   scan time seconds (default 0.1)
   --name-fb NAME              generated FUNCTION_BLOCK name
   --var NAME                  PLC variable (single --entity only)
   --name N --obj ID --unit U --dev-class C --min V --max V --step V
-                              overrides (single binding only)
+  --state-class S --icon I --entity-category C --precision N
+                              readout/display metadata (single binding only)
 
 ENV:
   TPLC_HA_TOKEN / HA_TOKEN    used when --token is omitted
@@ -178,6 +181,10 @@ struct AddOpts {
     min: Option<f64>,
     max: Option<f64>,
     step: Option<f64>,
+    state_class: Option<String>,
+    icon: Option<String>,
+    entity_category: Option<String>,
+    precision: Option<i32>,
 }
 
 fn add(args: &[String]) -> i32 {
@@ -187,7 +194,7 @@ fn add(args: &[String]) -> i32 {
         url: String::new(),
         token: String::new(),
         mode: "auto".into(),
-        broker: HaBroker::default(),
+        broker: HaBroker { link: "mqtt".into(), ..HaBroker::default() },
         out: None,
         json: false,
         fb_name: "FB_HaGenerated".into(),
@@ -199,6 +206,10 @@ fn add(args: &[String]) -> i32 {
         min: None,
         max: None,
         step: None,
+        state_class: None,
+        icon: None,
+        entity_category: None,
+        precision: None,
     };
     let mut i = 0;
     while i < args.len() {
@@ -231,6 +242,13 @@ fn add(args: &[String]) -> i32 {
             "--cert" => o.broker.cert = val(&mut i),
             "--key" => o.broker.key = val(&mut i),
             "--cycle" => o.broker.cycle = val(&mut i).parse().unwrap_or(0.1),
+            "--link" => o.broker.link = val(&mut i),
+            "--ha-url" => o.broker.ha_url = val(&mut i),
+            "--ha-token" => o.broker.ha_token = val(&mut i),
+            "--state-class" => o.state_class = Some(val(&mut i)),
+            "--icon" => o.icon = Some(val(&mut i)),
+            "--entity-category" => o.entity_category = Some(val(&mut i)),
+            "--precision" => o.precision = val(&mut i).parse().ok(),
             "--out" => o.out = Some(val(&mut i)),
             "--json" => o.json = true,
             "--name-fb" => o.fb_name = val(&mut i),
@@ -349,6 +367,10 @@ fn add(args: &[String]) -> i32 {
             o.min,
             o.max,
             o.step,
+            o.state_class.as_deref(),
+            o.icon.as_deref(),
+            o.entity_category.as_deref(),
+            o.precision,
         ) {
             Ok(b) => b,
             Err(e) => {
@@ -382,6 +404,18 @@ fn add(args: &[String]) -> i32 {
         }
         if let Some(v) = o.step {
             b.step = v;
+        }
+        if let Some(v) = &o.state_class {
+            b.state_class = v.clone();
+        }
+        if let Some(v) = &o.icon {
+            b.icon = v.clone();
+        }
+        if let Some(v) = &o.entity_category {
+            b.entity_category = v.clone();
+        }
+        if let Some(v) = o.precision {
+            b.precision = v;
         }
     }
 
@@ -433,6 +467,9 @@ fn offline_entity(id: &str) -> Option<HaEntity> {
         min: None,
         max: None,
         step: None,
+        state_class: None,
+        icon: None,
+        precision: None,
         kind,
         direction: direction.to_string(),
         supported,

@@ -51,6 +51,12 @@ pub struct HaEntity {
     pub max: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state_class: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub precision: Option<i32>,
     /// Library channel kind for an *export* (new HA entity), if the
     /// domain is supported.
     pub kind: u32,
@@ -84,6 +90,16 @@ pub struct HaBinding {
     pub var: String,
     /// IEC type of `var`.
     pub ty: String,
+    /// Full HA entity id (`domain.object_id`); the REST path.
+    pub entity_id: String,
+    /// HA `state_class` (measurement / total_increasing / ...).
+    pub state_class: String,
+    /// MDI icon (`mdi:thermometer`).
+    pub icon: String,
+    /// HA `entity_category` (diagnostic / config).
+    pub entity_category: String,
+    /// `suggested_display_precision`; < 0 = omit.
+    pub precision: i32,
     /// `plc_to_ha` | `ha_to_plc` | `both`.
     pub direction: String,
 }
@@ -105,6 +121,12 @@ pub struct HaBroker {
     pub key: String,
     /// Scan time in seconds.
     pub cycle: f64,
+    /// Transport: `auto` (MQTT first, REST fallback), `mqtt`, `api`.
+    pub link: String,
+    /// Home Assistant base URL for the REST transport.
+    pub ha_url: String,
+    /// Long-lived token for the REST transport ('' = supply at runtime).
+    pub ha_token: String,
 }
 
 impl Default for HaBroker {
@@ -123,6 +145,9 @@ impl Default for HaBroker {
             cert: String::new(),
             key: String::new(),
             cycle: 0.1,
+            link: "auto".into(),
+            ha_url: String::new(),
+            ha_token: String::new(),
         }
     }
 }
@@ -194,6 +219,7 @@ fn entity_from_value(v: &Value) -> Option<HaEntity> {
         None => (0, "plc_to_ha", false),
     };
     let writable = matches!(kind, 2 | 3 | 4 | 5);
+    let precision = a_num("suggested_display_precision").map(|v| v as i32);
     Some(HaEntity {
         import_topic: format!("homeassistant/{domain}/{object_id}/state"),
         name: a_str("friendly_name").unwrap_or_else(|| humanize(&object_id)),
@@ -202,6 +228,9 @@ fn entity_from_value(v: &Value) -> Option<HaEntity> {
         min: a_num("min"),
         max: a_num("max"),
         step: a_num("step"),
+        state_class: a_str("state_class"),
+        icon: a_str("icon"),
+        precision,
         kind,
         direction: direction.to_string(),
         supported,
@@ -235,6 +264,20 @@ pub fn direction_for_kind(kind: u32) -> &'static str {
         0 | 1 => "plc_to_ha",
         4 | 6 | 7 => "ha_to_plc",
         _ => "both",
+    }
+}
+
+/// Default HA domain (component) for an export channel kind.
+pub fn domain_for_kind(kind: u32) -> &'static str {
+    match kind {
+        0 => "sensor",
+        1 => "binary_sensor",
+        2 => "switch",
+        3 => "number",
+        4 => "button",
+        5 => "text",
+        6 => "event",
+        _ => "sensor",
     }
 }
 
@@ -275,6 +318,11 @@ pub fn import_binding(e: &HaEntity, var: Option<&str>) -> HaBinding {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| e.suggested_var.clone()),
         ty: ty_for(7, &e.domain).to_string(),
+        entity_id: e.entity_id.clone(),
+        state_class: e.state_class.clone().unwrap_or_default(),
+        icon: e.icon.clone().unwrap_or_default(),
+        entity_category: String::new(),
+        precision: e.precision.unwrap_or(-1),
         direction: "ha_to_plc".into(),
     }
 }
@@ -304,6 +352,11 @@ pub fn export_binding(e: &HaEntity, var: Option<&str>) -> Result<HaBinding, Stri
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| e.suggested_var.clone()),
         ty: ty_for(e.kind, &e.domain).to_string(),
+        entity_id: format!("{}.{}", e.domain, e.object_id),
+        state_class: e.state_class.clone().unwrap_or_default(),
+        icon: e.icon.clone().unwrap_or_default(),
+        entity_category: String::new(),
+        precision: e.precision.unwrap_or(-1),
         direction: direction_for_kind(e.kind).into(),
     })
 }
@@ -320,6 +373,10 @@ pub fn signal_binding(
     min: Option<f64>,
     max: Option<f64>,
     step: Option<f64>,
+    state_class: Option<&str>,
+    icon: Option<&str>,
+    entity_category: Option<&str>,
+    precision: Option<i32>,
 ) -> Result<HaBinding, String> {
     // A signal may be written `Main.PV` on the CLI; the generated
     // FUNCTION_BLOCK pin must be a plain identifier, so keep the last
@@ -369,6 +426,11 @@ pub fn signal_binding(
         } else {
             ty.to_string()
         },
+        entity_id: format!("{}.{}", domain_for_kind(kind), obj),
+        state_class: truncate(state_class.unwrap_or(""), 31),
+        icon: truncate(icon.unwrap_or(""), 31),
+        entity_category: truncate(entity_category.unwrap_or(""), 15),
+        precision: precision.unwrap_or(-1),
         direction: direction_for_kind(kind).into(),
     })
 }
@@ -401,6 +463,221 @@ fn fmt_real(v: f64) -> String {
     }
 }
 
+fn fmt_time_ms(secs: f64) -> String {
+    let ms = (secs * 1000.0).round().max(10.0) as u64;
+    format!("T#{ms}ms")
+}
+
+fn ha_endpoint(url: &str) -> (String, u16) {
+    match parse_url(url) {
+        Ok((_scheme, host, port, _path)) => (host, port),
+        Err(_) => ("homeassistant.local".into(), 8123),
+    }
+}
+
+/// REST / auto transport: one `FB_HaApiEntity` (api) or `FB_HaSync`
+/// (auto) per binding.  Kept separate from the MQTT renderer because
+/// the REST blocks carry entity ids + readout metadata and use
+/// change-detected service/state pulses instead of CHAN[] config.
+fn render_transport_st(fb_name: &str, bindings: &[HaBinding], broker: &HaBroker) -> String {
+    let api_only = broker.link == "api";
+    let blk = if api_only { "FB_HaApiEntity" } else { "FB_HaSync" };
+    let prefix = if api_only { "api" } else { "sync" };
+    let (host, port) = ha_endpoint(&broker.ha_url);
+    let mut o = String::new();
+    o.push_str("// Generated by `tplc ha add` / the WebUI Home Assistant wizard.\n");
+    o.push_str(&format!(
+        "// Transport: {} — one {} per binding.\n//\n",
+        if api_only { "REST (http://)" } else { "auto (MQTT first, REST fallback)" },
+        blk
+    ));
+    o.push_str("// Build the libraries once:\n");
+    if api_only {
+        o.push_str("//   tplcc build --library --name HaApi libraries/homeassistant/ha_api.st -o ha_api.tplc\n");
+    } else {
+        o.push_str("//   tplcc build --library --name HaBridge libraries/homeassistant/ha_bridge.st -o ha_bridge.tplc\n");
+        o.push_str("//   tplcc build --library --name HaEntity libraries/homeassistant/ha_entity.st --lib ha_bridge.tplc -o ha_entity.tplc\n");
+        o.push_str("//   tplcc build --library --name HaApi libraries/homeassistant/ha_api.st -o ha_api.tplc\n");
+        o.push_str("//   tplcc build --library --name HaSync libraries/homeassistant/ha_sync.st --lib ha_entity.tplc --lib ha_api.tplc -o ha_sync.tplc\n");
+    }
+    o.push_str(&format!(
+        "// then: tplcc build --library --name {fb_name} <this file> --lib ha_{}.tplc -o ha_generated.tplc\n\n",
+        if api_only { "api" } else { "sync" }
+    ));
+    if broker.ha_url.starts_with("https://") {
+        o.push_str("// NOTE: FB_HaApi speaks http:// only — use MQTT or a TLS proxy for https.\n\n");
+    }
+    o.push_str(&format!("FUNCTION_BLOCK {fb_name}\n"));
+
+    let inputs: Vec<&HaBinding> = bindings
+        .iter()
+        .filter(|b| b.direction == "plc_to_ha" || b.direction == "both")
+        .collect();
+    let outputs: Vec<&HaBinding> = bindings
+        .iter()
+        .filter(|b| b.direction == "ha_to_plc" || b.direction == "both")
+        .collect();
+    if !inputs.is_empty() {
+        o.push_str("VAR_INPUT\n");
+        for b in &inputs {
+            o.push_str(&format!("    {} : {};\n", b.var, b.ty));
+        }
+        o.push_str("END_VAR\n");
+    }
+    o.push_str("VAR_OUTPUT\n");
+    o.push_str("    Connected : BOOL;\n");
+    for b in &outputs {
+        let name = if b.direction == "both" {
+            format!("{}_State", b.var)
+        } else {
+            b.var.clone()
+        };
+        o.push_str(&format!("    {} : {};\n", name, b.ty));
+    }
+    o.push_str("END_VAR\n");
+    o.push_str("VAR\n");
+    for k in 1..=bindings.len() {
+        o.push_str(&format!("    {prefix}{k} : {blk};\n"));
+    }
+    o.push_str("    init : BOOL;\n");
+    for (i, b) in bindings.iter().enumerate() {
+        if b.direction == "plc_to_ha" || b.direction == "both" {
+            o.push_str(&format!("    last{} : {};\n", i + 1, b.ty));
+        }
+    }
+    o.push_str("END_VAR\n");
+
+    // ---- one-shot config ----
+    o.push_str("    IF NOT init THEN\n");
+    for (i, b) in bindings.iter().enumerate() {
+        let inst = format!("{prefix}{}", i + 1);
+        let ind = "        ";
+        o.push_str(&format!("{ind}{inst}.Execute := TRUE;\n"));
+        if api_only {
+            o.push_str(&format!("{ind}{inst}.Cycle := {};\n", fmt_time_ms(broker.cycle)));
+            o.push_str(&format!("{ind}{inst}.Timeout := T#5s;\n"));
+            o.push_str(&format!("{ind}{inst}.Host := {};\n", st_str(&host)));
+            o.push_str(&format!("{ind}{inst}.Port := {port};\n"));
+            if broker.ha_token.is_empty() {
+                o.push_str(&format!("{ind}// {inst}.Token := ''; supply a long-lived token at runtime\n"));
+            } else {
+                o.push_str(&format!("{ind}{inst}.Token := {};\n", st_str(&broker.ha_token)));
+            }
+            o.push_str(&format!("{ind}{inst}.Entity := {};\n", st_str(&b.entity_id)));
+            o.push_str(&format!("{ind}{inst}.Kind := {};\n", b.kind));
+            o.push_str(&format!("{ind}{inst}.Unit := {};\n", st_str(&b.unit)));
+            o.push_str(&format!("{ind}{inst}.DevCls := {};\n", st_str(&b.device_class)));
+            o.push_str(&format!("{ind}{inst}.StatCls := {};\n", st_str(&b.state_class)));
+            o.push_str(&format!("{ind}{inst}.Icon := {};\n", st_str(&b.icon)));
+            o.push_str(&format!("{ind}{inst}.Prec := {};\n", b.precision));
+        } else {
+            o.push_str(&format!("{ind}{inst}.CycleTime := {};\n", fmt_real(broker.cycle)));
+            o.push_str(&format!("{ind}{inst}.Dev := {};\n", st_str(&broker.dev)));
+            o.push_str(&format!("{ind}{inst}.Host := {};\n", st_str(&broker.host)));
+            o.push_str(&format!("{ind}{inst}.Port := {};\n", broker.port));
+            o.push_str(&format!("{ind}{inst}.User := {};\n", st_str(&broker.user)));
+            o.push_str(&format!("{ind}{inst}.Pass := {};\n", st_str(&broker.pass)));
+            o.push_str(&format!("{ind}{inst}.MqttVer := {};\n", broker.mqtt_ver));
+            o.push_str(&format!("{ind}{inst}.Transport := {};\n", broker.transport));
+            if broker.use_tls {
+                o.push_str(&format!("{ind}{inst}.UseTls := TRUE;\n"));
+            }
+            if broker.insecure {
+                o.push_str(&format!("{ind}{inst}.TlsInsecure := TRUE;\n"));
+            }
+            o.push_str(&format!("{ind}{inst}.HbS := 30;\n"));
+            o.push_str(&format!("{ind}{inst}.Link := 0;\n"));
+            o.push_str(&format!("{ind}{inst}.HaHost := {};\n", st_str(&host)));
+            o.push_str(&format!("{ind}{inst}.HaPort := {port};\n"));
+            if broker.ha_token.is_empty() {
+                o.push_str(&format!("{ind}// {inst}.HaToken := ''; supply a long-lived token at runtime\n"));
+            } else {
+                o.push_str(&format!("{ind}{inst}.HaToken := {};\n", st_str(&broker.ha_token)));
+            }
+            o.push_str(&format!("{ind}{inst}.HaCycle := {};\n", fmt_time_ms(broker.cycle)));
+            o.push_str(&format!("{ind}{inst}.En := TRUE;\n"));
+            o.push_str(&format!("{ind}{inst}.Kind := {};\n", b.kind));
+            o.push_str(&format!("{ind}{inst}.ObjId := {};\n", st_str(&b.obj_id)));
+            o.push_str(&format!("{ind}{inst}.EntityId := {};\n", st_str(&b.entity_id)));
+            if !b.topic.is_empty() {
+                o.push_str(&format!("{ind}{inst}.Topic := {};\n", st_str(&b.topic)));
+            }
+            o.push_str(&format!("{ind}{inst}.Name := {};\n", st_str(&b.name)));
+            o.push_str(&format!("{ind}{inst}.Unit := {};\n", st_str(&b.unit)));
+            o.push_str(&format!("{ind}{inst}.DevCls := {};\n", st_str(&b.device_class)));
+            o.push_str(&format!("{ind}{inst}.StatCls := {};\n", st_str(&b.state_class)));
+            o.push_str(&format!("{ind}{inst}.Icon := {};\n", st_str(&b.icon)));
+            o.push_str(&format!("{ind}{inst}.Prec := {};\n", b.precision));
+            if b.min != 0.0 || b.max != 0.0 {
+                o.push_str(&format!("{ind}{inst}.MinV := {};\n", fmt_real(b.min)));
+                o.push_str(&format!("{ind}{inst}.MaxV := {};\n", fmt_real(b.max)));
+            }
+            if b.step != 0.0 {
+                o.push_str(&format!("{ind}{inst}.StepV := {};\n", fmt_real(b.step)));
+            }
+        }
+    }
+    o.push_str("        init := TRUE;\n");
+    o.push_str("    END_IF;\n");
+
+    // ---- per-scan values / change pulses ----
+    for (i, b) in bindings.iter().enumerate() {
+        let inst = format!("{prefix}{}", i + 1);
+        if b.direction == "plc_to_ha" || b.direction == "both" {
+            let field = match b.kind {
+                1 | 2 => "BVal",
+                5 => "Txt",
+                _ => "Value",
+            };
+            o.push_str(&format!("    {inst}.{field} := {};\n", b.var));
+            let pulse = if api_only && matches!(b.kind, 2 | 3 | 5) {
+                "Command"
+            } else {
+                "Write"
+            };
+            o.push_str(&format!(
+                "    IF {} <> last{} THEN\n        {inst}.{pulse} := TRUE;\n        last{} := {};\n    ELSE\n        {inst}.{pulse} := FALSE;\n    END_IF;\n",
+                b.var,
+                i + 1,
+                i + 1,
+                b.var
+            ));
+        }
+        if b.direction == "ha_to_plc" || b.direction == "both" {
+            let name = if b.direction == "both" {
+                format!("{}_State", b.var)
+            } else {
+                b.var.clone()
+            };
+            let src = match b.kind {
+                4 | 1 | 2 => format!("{inst}.OutBVal"),
+                5 | 6 => format!("{inst}.OutTxt"),
+                7 => {
+                    if b.ty == "BOOL" {
+                        format!("{inst}.OutBVal")
+                    } else if b.ty.to_ascii_uppercase().starts_with("STRING") {
+                        format!("{inst}.OutTxt")
+                    } else {
+                        format!("{inst}.OutValue")
+                    }
+                }
+                _ => format!("{inst}.OutValue"),
+            };
+            o.push_str(&format!("    {} := {};\n", name, src));
+        }
+    }
+    for k in 1..=bindings.len() {
+        o.push_str(&format!("    {prefix}{k}();\n"));
+    }
+    let conn = (1..=bindings.len())
+        .map(|k| format!("{prefix}{k}.Connected"))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    o.push_str(&format!("    Connected := {conn};\n"));
+    o.push_str("END_FUNCTION_BLOCK\n");
+    o
+}
+
 /// Render a reusable `FUNCTION_BLOCK` for the given bindings.
 ///
 /// One binding → `FB_HaEntity`; several → `FB_HaBridge` instances with
@@ -408,6 +685,9 @@ fn fmt_real(v: f64) -> String {
 pub fn render_st(fb_name: &str, bindings: &[HaBinding], broker: &HaBroker) -> String {
     if bindings.is_empty() {
         return "// no Home Assistant bindings\n".into();
+    }
+    if broker.link == "api" || broker.link == "auto" {
+        return render_transport_st(fb_name, bindings, broker);
     }
     let mut o = String::new();
     o.push_str("// Generated by `tplc ha add` / the WebUI Home Assistant wizard.\n");
@@ -972,6 +1252,10 @@ pub fn humanize(s: &str) -> String {
 mod tests {
     use super::*;
 
+    fn mqtt_broker() -> HaBroker {
+        HaBroker { link: "mqtt".into(), ..HaBroker::default() }
+    }
+
     #[test]
     fn parses_entities_and_maps_kinds() {
         let raw = r#"[
@@ -1011,6 +1295,9 @@ mod tests {
             min: Some(-20.0),
             max: Some(50.0),
             step: Some(0.5),
+            state_class: None,
+            icon: None,
+            precision: None,
             kind: 0,
             direction: "plc_to_ha".into(),
             supported: true,
@@ -1041,6 +1328,10 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
+            None,
+            None,
         )
         .unwrap();
         assert_eq!(b.kind, 1);
@@ -1059,6 +1350,10 @@ mod tests {
             Some(0.0),
             Some(100.0),
             Some(0.5),
+            None,
+            None,
+            None,
+            None,
         )
         .unwrap();
         assert_eq!(n.kind, 3);
@@ -1079,9 +1374,13 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
+            None,
+            None,
         )
         .unwrap();
-        let one = render_st("FB_HaGen", &[b.clone()], &HaBroker::default());
+        let one = render_st("FB_HaGen", &[b.clone()], &mqtt_broker());
         assert!(one.contains("FUNCTION_BLOCK FB_HaGen"));
         assert!(one.contains("ha.Kind := 0;"));
         assert!(one.contains("ha.Value := PV;"));
@@ -1097,9 +1396,13 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
+            None,
+            None,
         )
         .unwrap();
-        let two = render_st("FB_HaGen", &[b, b2], &HaBroker::default());
+        let two = render_st("FB_HaGen", &[b, b2], &mqtt_broker());
         assert!(two.contains("br1.CHAN[1].Kind := 0;"));
         assert!(two.contains("br1.CHAN[2].Kind := 2;"));
         assert!(two.contains("Pump_State := br1.CHAN[2].BVal;"));
@@ -1121,11 +1424,15 @@ mod tests {
                     None,
                     None,
                     None,
+                    None,
+                    None,
+                    None,
+                    None,
                 )
                 .unwrap()
             })
             .collect();
-        let st = render_st("FB_HaGen", &bs, &HaBroker::default());
+        let st = render_st("FB_HaGen", &bs, &mqtt_broker());
         assert!(st.contains("br1.CHAN[16].Kind := 0;"));
         assert!(st.contains("br2.CHAN[1].Kind := 0;"));
         assert!(st.contains("Connected := br1.Connected AND br2.Connected;"));
@@ -1144,6 +1451,9 @@ mod tests {
             min: None,
             max: None,
             step: None,
+            state_class: None,
+            icon: None,
+            precision: None,
             kind: 1,
             direction: "plc_to_ha".into(),
             supported: true,
@@ -1152,10 +1462,10 @@ mod tests {
             suggested_var: "Door".into(),
         };
         let b = import_binding(&e, None);
-        let one = render_st("FB_HaGen", &[b.clone()], &HaBroker::default());
+        let one = render_st("FB_HaGen", &[b.clone()], &mqtt_broker());
         assert!(one.contains("ha.Kind := 7;"));
         assert!(one.contains("Door := ha.OutBVal;"));
-        let two = render_st("FB_HaGen", &[b.clone(), b], &HaBroker::default());
+        let two = render_st("FB_HaGen", &[b.clone(), b], &mqtt_broker());
         assert!(two.contains("Door := br1.CHAN[1].BVal;"));
     }
 

@@ -109,6 +109,32 @@ END_VAR
     F_HaRealStr := s;
 END_FUNCTION
 
+// DINT -> decimal string (discovery numeric fields)
+FUNCTION F_HaIntStr : STRING[16]
+VAR_INPUT
+    v : DINT;
+END_VAR
+VAR
+    neg : BOOL;
+    digs : STRING[10];
+    s : STRING[16];
+END_VAR
+    neg := v < 0;
+    IF neg THEN v := -v; END_IF;
+    digs := '0123456789';
+    s := '';
+    IF v = 0 THEN
+        s := '0';
+    ELSE
+        WHILE v > 0 DO
+            s := CONCAT(MID(digs, 1, (v MOD 10) + 1), s);
+            v := v / 10;
+        END_WHILE;
+    END_IF;
+    IF neg THEN s := CONCAT('-', s); END_IF;
+    F_HaIntStr := s;
+END_FUNCTION
+
 // STRING -> LREAL: optional sign, int + up to 6 frac digits,
 // stops at first non-numeric; invalid -> 0.0
 FUNCTION F_HaStrReal : LREAL
@@ -226,6 +252,10 @@ TYPE ST_HaChan : STRUCT
     Name : STRING[31];
     Unit : STRING[15];
     DevCls : STRING[31];
+    StatCls : STRING[31]; // state_class (measurement/total_increasing)
+    Icon : STRING[31];    // mdi icon
+    EntCat : STRING[15];  // entity_category (diagnostic/config)
+    Prec : DINT;          // suggested_display_precision; -1 = omit
     Topic : STRING[127]; // kind 7: state topic to mirror
     MinV : LREAL;
     MaxV : LREAL;
@@ -505,6 +535,28 @@ END_VAR
                         j := CONCAT(j, ',"dev_cla":"');
                         j := CONCAT(j, clsT);
                         j := CONCAT(j, '"');
+                    END_IF;
+                    IF LEN(CHAN[i].StatCls) > 0
+                       AND LEN(j) + LEN(CHAN[i].StatCls) + 15 < 250 THEN
+                        j := CONCAT(j, ',"stat_cla":"');
+                        j := CONCAT(j, CHAN[i].StatCls);
+                        j := CONCAT(j, '"');
+                    END_IF;
+                    IF LEN(CHAN[i].Icon) > 0
+                       AND LEN(j) + LEN(CHAN[i].Icon) + 10 < 250 THEN
+                        j := CONCAT(j, ',"ic":"');
+                        j := CONCAT(j, CHAN[i].Icon);
+                        j := CONCAT(j, '"');
+                    END_IF;
+                    IF LEN(CHAN[i].EntCat) > 0
+                       AND LEN(j) + LEN(CHAN[i].EntCat) + 14 < 250 THEN
+                        j := CONCAT(j, ',"ent_cat":"');
+                        j := CONCAT(j, CHAN[i].EntCat);
+                        j := CONCAT(j, '"');
+                    END_IF;
+                    IF CHAN[i].Prec >= 0 AND LEN(j) + 26 < 250 THEN
+                        j := CONCAT(j, ',"sug_dsp_prc":');
+                        j := CONCAT(j, F_HaIntStr(CHAN[i].Prec));
                     END_IF;
                     IF CHAN[i].MaxV > CHAN[i].MinV THEN
                         rs := F_HaRealStr(CHAN[i].MinV);
