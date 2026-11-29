@@ -186,5 +186,99 @@ else
     bad "MQTT discovery created entity in real HA"
 fi
 
+echo "== phase 2: $pass pass, $fail fail"
+
+# =============== phase 3: generated --link api/auto code, runtime ===============
+
+TPLCBIN=compiler/target/debug/tplc
+if [ -x "$TPLCBIN" ]; then
+    "$TPLCBIN" ha add --link api --ha-url "http://127.0.0.1:$HAPORT" \
+        --ha-token "$TOK" --signal 'Main.PV:LREAL:0:genpv' \
+        --state-class measurement --precision 1 --unit '%' --dev-class humidity \
+        --out "$WORK/gen_api.st" >/dev/null 2>&1 \
+        && ok "generate --link api" || bad "generate --link api"
+    "$TPLCBIN" ha add --link auto --ha-url "http://127.0.0.1:$HAPORT" \
+        --ha-token "$TOK" --device tplc_e2e --host 127.0.0.1 --port $MQPORT \
+        --signal 'Main.Hum:LREAL:0:genhum' \
+        --out "$WORK/gen_auto.st" >/dev/null 2>&1 \
+        && ok "generate --link auto" || bad "generate --link auto"
+
+    # wrapper: drive PV/Hum, watch Connected
+    cat > "$WORK/gen_case.st" <<'STEOF'
+PROGRAM ha_gen_case
+VAR
+    api : FB_HaGenApi;
+    auto : FB_HaGenAuto;
+    st : INT;
+    cA, cS : BOOL;
+    mask AT %QD0 : UDINT;
+END_VAR
+    IF st = 0 THEN
+        st := 1;
+    END_IF;
+    api(PV := 55.5);
+    auto(Hum := 66.5);
+    IF api.Connected THEN cA := TRUE; END_IF;
+    IF auto.Connected THEN cS := TRUE; END_IF;
+    mask := 0;
+    IF cA THEN mask := mask + 1; END_IF;
+    IF cS THEN mask := mask + 2; END_IF;
+END_PROGRAM
+STEOF
+    # generated FBs are libraries; rename for the two instances
+    sed 's/FUNCTION_BLOCK FB_HaGenerated/FUNCTION_BLOCK FB_HaGenApi/' "$WORK/gen_api.st" > "$WORK/gen_api_lib.st"
+    sed 's/FUNCTION_BLOCK FB_HaGenerated/FUNCTION_BLOCK FB_HaGenAuto/' "$WORK/gen_auto.st" > "$WORK/gen_auto_lib.st"
+    "$TPLCC" build --library --name HaEntity libraries/homeassistant/ha_entity.st \
+        --lib "$WORK/ha_bridge.tplc" -o "$WORK/ha_entity.tplc" >/dev/null 2>&1 \
+        || { bad "HaEntity library build"; echo "== $pass pass, $fail fail"; exit 1; }
+    "$TPLCC" build --library --name HaSync libraries/homeassistant/ha_sync.st \
+        --lib "$WORK/ha_entity.tplc" --lib "$WORK/ha_api.tplc" --lib "$WORK/ha_bridge.tplc" \
+        -o "$WORK/ha_sync.tplc" >/dev/null 2>&1 || { bad "HaSync library build"; echo "== $pass pass, $fail fail"; exit 1; }
+    okgen=1
+    "$TPLCC" build --library --name GenApi "$WORK/gen_api_lib.st" \
+        --lib "$WORK/ha_api.tplc" -o "$WORK/gen_api.tplc" >/dev/null 2>&1 || okgen=0
+    "$TPLCC" build --library --name GenAuto "$WORK/gen_auto_lib.st" \
+        --lib "$WORK/ha_sync.tplc" -o "$WORK/gen_auto.tplc" >/dev/null 2>&1 || okgen=0
+    [ $okgen -eq 1 ] && ok "generated libraries compile" || bad "generated libraries compile"
+
+    "$TPLCC" build "$WORK/gen_case.st" \
+        --lib "$WORK/gen_api.tplc" --lib "$WORK/gen_auto.tplc" \
+        --lib "$WORK/ha_api.tplc" --lib "$WORK/ha_sync.tplc" \
+        --lib "$WORK/ha_entity.tplc" --lib "$WORK/ha_bridge.tplc" \
+        -o "$WORK/gen_case.tplc" >"$WORK/build3.log" 2>&1 \
+        && ok "generated consumer build" \
+        || { bad "generated consumer build"; cat "$WORK/build3.log"; echo "== $pass pass, $fail fail"; exit 1; }
+
+    {
+        for i in $(seq 0 600); do
+            t=$((i * 10000000))
+            if [ "$i" -eq 600 ]; then
+                echo "step $i time=$t in 0=00 expect 0=03"
+            else
+                echo "step $i time=$t in 0=00"
+            fi
+        done
+    } > "$WORK/gen.steps"
+    IMG=/tplc_hagen_$$; CTL="$WORK/gen.ctl"
+    "$BUILD/tether-plc-sim" --image "$IMG" \
+        --package "$WORK/gen_case.tplc" \
+        --steps "$WORK/gen.steps" --plc "$BUILD/tether-plc" \
+        --ctl "$CTL" --settle-ms 3000 >"$WORK/sim3.log" 2>&1
+    rc=$?
+    if [ $rc -eq 0 ] && grep -q "all matched" "$WORK/sim3.log"; then
+        ok "sim: generated api+auto blocks Connected (real HA)"
+    else
+        bad "sim: generated api+auto blocks Connected (real HA)"
+        tail -8 "$WORK/sim3.log"
+    fi
+
+    # external: the api-mode state write landed in HA
+    BODY=$(curl -s --max-time 5 -H "Authorization: Bearer $TOK" \
+        "http://127.0.0.1:$HAPORT/api/states/sensor.genpv" 2>/dev/null)
+    echo "$BODY" | grep -q '"state":"55.5' \
+        && ok "api-mode generated state write in real HA" \
+        || { bad "api-mode generated state write in real HA"; echo "$BODY" | head -c 200; }
+fi
+
 echo "== $pass pass, $fail fail"
 [ $fail -eq 0 ]
