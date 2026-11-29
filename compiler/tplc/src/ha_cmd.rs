@@ -3,8 +3,8 @@
 //! `ha_discover` meta-op backend for the WebUI.
 
 use crate::ha::{
-    export_binding, fetch_entities, humanize, import_binding, render_st, signal_binding, HaBinding,
-    HaBroker, HaConn, HaEntity,
+    apply_mqtt_url, export_binding, fetch_entities, humanize, import_binding, render_st,
+    signal_binding, HaBinding, HaBroker, HaConn, HaEntity,
 };
 
 const USAGE: &str = "\
@@ -20,6 +20,8 @@ USAGE:
 COMMON OPTIONS (add):
   --mode auto|import|export   entity handling (default auto = import)
   --device ID                 MQTT topic root / HA device id (default tplc)
+  --mqtt-url URL               broker URL: mqtt:// mqtts:// ws:// wss://
+                               (http(s):// select MQTT-over-WebSocket)
   --host H --port P --user U --pass P
   --tls --insecure --ca F --cert F --key F
   --link auto|mqtt|api        transport (default mqtt; auto = MQTT first)
@@ -232,6 +234,13 @@ fn add(args: &[String]) -> i32 {
             "--token" => o.token = val(&mut i),
             "--mode" => o.mode = val(&mut i),
             "--device" => o.broker.dev = val(&mut i),
+            "--mqtt-url" => {
+                let url = val(&mut i);
+                if let Err(e) = apply_mqtt_url(&mut o.broker, &url) {
+                    eprintln!("tplc ha add: invalid --mqtt-url `{url}`: {e}");
+                    return 2;
+                }
+            }
             "--host" => o.broker.host = val(&mut i),
             "--port" => o.broker.port = val(&mut i).parse().unwrap_or(1883),
             "--user" => o.broker.user = val(&mut i),

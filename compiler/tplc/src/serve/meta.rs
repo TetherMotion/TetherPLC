@@ -103,6 +103,10 @@ pub(crate) fn meta_dispatch(
                 Err(e) => fail(&e),
             }
         }
+        "mqtt_probe" => match crate::mqttprobe::probe_json(req) {
+            Ok(v) => serde_json::json!({"ok": true, "data": v}),
+            Err(e) => fail(&e),
+        },
         "sim_run" => match do_sim_run(cfg, req) {
             Ok(v) => serde_json::json!({"ok": true, "data": v}),
             Err(e) => fail(&e),

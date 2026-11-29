@@ -152,6 +152,175 @@ impl Default for HaBroker {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MqttUrlParts {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub pass: String,
+    pub has_auth: bool,
+    pub transport: u32,
+    pub use_tls: bool,
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn pct_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex_val(b[i + 1]), hex_val(b[i + 2])) {
+                out.push((h << 4) | l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub fn parse_mqtt_url(input: &str) -> Result<MqttUrlParts, String> {
+    let raw = input.trim();
+    if raw.is_empty() {
+        return Err("MQTT URL is empty".into());
+    }
+    if raw.chars().any(char::is_whitespace) {
+        return Err("MQTT URL must not contain whitespace".into());
+    }
+    let (scheme, rest) = match raw.split_once("://") {
+        Some((s, r)) => (s.to_ascii_lowercase(), r),
+        None => ("mqtt".into(), raw),
+    };
+    if rest.is_empty() {
+        return Err("MQTT URL has no host".into());
+    }
+    let (transport, use_tls, default_port) = match scheme.as_str() {
+        "mqtt" | "tcp" => (1, false, 1883),
+        "mqtts" | "ssl" => (2, true, 8883),
+        "ws" | "http" => (3, false, 80),
+        "wss" | "https" => (4, true, 443),
+        _ => return Err(format!("unsupported MQTT URL scheme `{scheme}`")),
+    };
+    let rest = rest.split('#').next().unwrap_or("");
+    let split = rest
+        .find(|c| c == '/' || c == '?')
+        .unwrap_or(rest.len());
+    let authority = &rest[..split];
+    let suffix = &rest[split..];
+    if authority.is_empty() {
+        return Err("MQTT URL has no host".into());
+    }
+
+    let (userinfo, hostport) = match authority.rsplit_once('@') {
+        Some((u, h)) => (Some(u), h),
+        None => (None, authority),
+    };
+    if hostport.is_empty() {
+        return Err("MQTT URL has no host".into());
+    }
+    let (user, pass, has_auth) = match userinfo {
+        Some(u) => {
+            let (user, pass) = match u.split_once(':') {
+                Some((a, b)) => (a, b),
+                None => (u, ""),
+            };
+            (pct_decode(user), pct_decode(pass), true)
+        }
+        None => (String::new(), String::new(), false),
+    };
+
+    let (host, port) = if hostport.starts_with('[') {
+        let end = hostport
+            .find(']')
+            .ok_or_else(|| "malformed IPv6 MQTT URL (missing ])".to_string())?;
+        let host = &hostport[..=end];
+        let tail = &hostport[end + 1..];
+        let port = if tail.is_empty() {
+            default_port
+        } else {
+            let p = tail
+                .strip_prefix(':')
+                .ok_or_else(|| "malformed IPv6 MQTT URL authority".to_string())?;
+            p.parse::<u16>()
+                .map_err(|_| format!("invalid MQTT port `{p}`"))?
+        };
+        (host.to_string(), port)
+    } else {
+        if hostport.matches(':').count() > 1 {
+            return Err("IPv6 MQTT hosts must use [addr] notation".into());
+        }
+        match hostport.rsplit_once(':') {
+            Some((h, p)) => {
+                if h.is_empty() {
+                    return Err("MQTT URL has no host".into());
+                }
+                if p.is_empty() {
+                    return Err("MQTT URL has an empty port".into());
+                }
+                (
+                    h.to_string(),
+                    p.parse::<u16>()
+                        .map_err(|_| format!("invalid MQTT port `{p}`"))?,
+                )
+            }
+            None => (hostport.to_string(), default_port),
+        }
+    };
+    if port == 0 {
+        return Err("MQTT port must be 1..65535".into());
+    }
+
+    let mut path = suffix;
+    if path == "/" {
+        path = "";
+    }
+    let mut owned_path;
+    if path.starts_with('?') {
+        owned_path = String::with_capacity(path.len() + 1);
+        owned_path.push('/');
+        owned_path.push_str(path);
+        path = &owned_path;
+    }
+    let host = if transport == 3 || transport == 4 {
+        format!("{host}{path}")
+    } else {
+        host
+    };
+    Ok(MqttUrlParts {
+        host,
+        port,
+        user,
+        pass,
+        has_auth,
+        transport,
+        use_tls,
+    })
+}
+
+pub fn apply_mqtt_url(broker: &mut HaBroker, input: &str) -> Result<(), String> {
+    let p = parse_mqtt_url(input)?;
+    broker.host = p.host;
+    broker.port = p.port;
+    broker.transport = p.transport;
+    broker.use_tls = p.use_tls;
+    if p.has_auth {
+        broker.user = p.user;
+        broker.pass = p.pass;
+    }
+    Ok(())
+}
+
 /* ------------------------------------------------------------------ */
 /* discovery                                                           */
 /* ------------------------------------------------------------------ */
@@ -1467,6 +1636,78 @@ mod tests {
         assert!(one.contains("Door := ha.OutBVal;"));
         let two = render_st("FB_HaGen", &[b.clone(), b], &mqtt_broker());
         assert!(two.contains("Door := br1.CHAN[1].BVal;"));
+    }
+
+    #[test]
+    fn parses_mqtt_broker_urls() {
+        let p = parse_mqtt_url("homeassistant.local:1883").unwrap();
+        assert_eq!(p.host, "homeassistant.local");
+        assert_eq!(p.port, 1883);
+        assert_eq!(p.transport, 1);
+        assert!(!p.use_tls);
+        assert!(!p.has_auth);
+
+        let p = parse_mqtt_url("mqtts://user%40ha:p%40ss@broker.example").unwrap();
+        assert_eq!(p.host, "broker.example");
+        assert_eq!(p.port, 8883);
+        assert_eq!(p.user, "user@ha");
+        assert_eq!(p.pass, "p@ss");
+        assert!(p.has_auth);
+        assert_eq!(p.transport, 2);
+        assert!(p.use_tls);
+
+        let p = parse_mqtt_url("https://ha.example:4443/mqtt?ingress=1").unwrap();
+        assert_eq!(p.host, "ha.example/mqtt?ingress=1");
+        assert_eq!(p.port, 4443);
+        assert_eq!(p.transport, 4);
+        assert!(p.use_tls);
+
+        let p = parse_mqtt_url("http://ha.example/mqtt").unwrap();
+        assert_eq!(p.host, "ha.example/mqtt");
+        assert_eq!(p.port, 80);
+        assert_eq!(p.transport, 3);
+        assert!(!p.use_tls);
+
+        assert!(parse_mqtt_url("ftp://ha.example").is_err());
+        assert!(parse_mqtt_url("mqtt://ha.example:0").is_err());
+    }
+
+    #[test]
+    fn mqtt_url_renders_as_decomposed_block_config() {
+        let mut broker = mqtt_broker();
+        apply_mqtt_url(&mut broker, "https://ha.example:4443/mqtt").unwrap();
+        let b = signal_binding(
+            "Main.PV",
+            Some("LREAL"),
+            Some(0),
+            Some("PV"),
+            Some("pv"),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let st = render_st("FB_HaGen", &[b], &broker);
+        assert!(st.contains("ha.Host := 'ha.example/mqtt';"));
+        assert!(st.contains("ha.Port := 4443;"));
+        assert!(st.contains("ha.Transport := 4;"));
+        assert!(st.contains("ha.UseTls := TRUE;"));
+
+        let mut broker = mqtt_broker();
+        broker.user = "kept".into();
+        broker.pass = "secret".into();
+        apply_mqtt_url(&mut broker, "mqtt://broker.example:1884").unwrap();
+        assert_eq!(broker.user, "kept");
+        assert_eq!(broker.pass, "secret");
+        apply_mqtt_url(&mut broker, "mqtt://u%40x:p%2Fq@broker.example:1884").unwrap();
+        assert_eq!(broker.user, "u@x");
+        assert_eq!(broker.pass, "p/q");
     }
 
     #[test]

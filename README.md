@@ -452,16 +452,30 @@ tplc ha add --entity sensor.outdoor_temperature --var OutdoorTemp --out ha.st
 # expose a PLC signal as a new HA entity (one binding → FB_HaEntity,
 # several → one FB_HaBridge)
 tplc ha add --signal 'Main.PV:LREAL:0:pv' --name 'PV' --unit degC --out ha.st
+
+# broker URLs configure host/port/transport in one step; http(s):// mean
+# MQTT over WebSocket (ws/wss), so reverse-proxied listeners work too
+tplc ha add --signal 'Main.PV:LREAL:0:pv' --mqtt-url 'https://ha.example/mqtt' --out ha.st
 ```
 
-The WebUI **Discovery** pane (and **Devices**) has the same flow as an
-opt-in **Home Assistant discovery bus**: press **+ add HA bus**, enter
-the HA URL + a long-lived access token, press **scan**, filter/select
-entities, and press **+ import** (or tick several and **import
-selected**). The **PLC signals** table below exposes project variables
-as new HA entities. Both directions use one small broker form (device,
-host, port, credentials, TLS, cycle) instead of per-channel parameter
-soup.
+The WebUI has a dedicated **Configure → Home Assistant** tab. It
+supports multiple named HA instances as top-level instance tabs; below
+the selected instance are **inputs**, **outputs**, and **connection**
+sub-tabs. Inputs can create a new HA-controlled entity definition —
+typically a **switch**, plus number/text/button/event — either straight
+into the target POU's FBD network or into an instance-scoped catalog
+for later **+ FBD** insertion. The same sub-tab scans HA and imports
+existing entities as PLC inputs. Outputs cover the two PLC→HA shapes:
+numeric **sensor** and boolean **binary_sensor**, either as new
+cataloged outputs or by exposing existing POU variables.
+
+Each instance has its own HA REST URL/token session and MQTT broker
+configuration (device, MQTT URL, credentials, TLS, cycle). The broker
+URL accepts `mqtt://`, `mqtts://`, `ws://`, `wss://`, and `http(s)://`
+as MQTT-over-WebSocket aliases, including an upgrade path such as
+`https://ha.example/mqtt`. The **Devices** document remains a shortcut
+for inserting entities into the current FBD network and links back to
+the HA tab for configuration.
 
 Import (HA → PLC) uses Home Assistant's `mqtt_statestream` integration
 (statestream topic `homeassistant/<domain>/<object>/state`); export

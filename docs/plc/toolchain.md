@@ -146,6 +146,7 @@ WebSocket: `GET /ws` upgrades to a per-client ctl UDS connection
   | `libsrc` | `lib:<name\|index>`, `file:<name>` | `{text}` — direct `.st` or extracted from a `.tplc` |
   | `pkgmap` | `package:<b64>`, `map:<text>` | `{package:<b64>}` — `tplcc pkg add-section` injects the deploy map |
   | `ha_discover` | `url:<http(s)://…>`, `token:<long-lived>` | `{entities:[…]}` — normalized Home Assistant entities (read-only) |
+  | `mqtt_probe` | `url:<mqtt(s)/ws(s)/http(s)://…>` (or `host`/`port`/`transport`/`use_tls`), `user`,`pass`,`insecure`,`ca`,`cert`,`key`,`mqtt_ver`,`timeout_ms?` | `{connected, detail, transport, tls, mqtt_version, elapsed_ms}` — real MQTT CONNECT → CONNACK; `detail` carries the CONNACK reason on refusal |
 
   Request `{id, op, …}` → reply `{id, ok:true, data}` or
   `{id, ok:false, error}`.

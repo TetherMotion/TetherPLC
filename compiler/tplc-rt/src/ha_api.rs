@@ -35,6 +35,7 @@ const HA_OUTVALUE: usize = 936;
 const HA_OUTBVAL: usize = 944;
 const HA_OUTTXT: usize = 946; // str cap127
 const HA_HANDLE: usize = 1076;
+#[allow(dead_code)]
 const HA_RESULT: usize = 1080;
 const HA_PHASE: usize = 1084;
 const HA_DEADLINE: usize = 1088;
@@ -56,6 +57,7 @@ const HA_EVENT: usize = 4456;
 const HA_WSSTATE: usize = 4460;
 const HA_WSID: usize = 4464;
 const HA_CONSUMED: usize = 4468;
+#[allow(dead_code)]
 const HA_FRAG: usize = 4472;
 
 const RESP_CAP: usize = 2048;
@@ -67,6 +69,7 @@ const ERR_NOSERVICE: u32 = 2;
 const ERR_CONNECT: u32 = 3;
 const ERR_IO: u32 = 4;
 const ERR_TIMEOUT: u32 = 5;
+#[allow(dead_code)]
 const ERR_PARSE: u32 = 6;
 const ERR_HTTP: u32 = 7;
 const ERR_BUFFER: u32 = 8;
@@ -376,8 +379,6 @@ unsafe fn build_request(this: *mut u8) -> usize {
         len: 0,
         ok: true,
     };
-    let mut body_len = 0usize;
-    let body_off = 0usize; // offset inside req where body starts (filled later)
 
     // ---- body first (into a scratch position after the header room)?
     // simpler: compose body into a temp region at the tail of __req,
@@ -436,7 +437,7 @@ unsafe fn build_request(this: *mut u8) -> usize {
         }
         _ => {}
     }
-    body_len = blen;
+    let body_len = blen;
 
     // ---- request line + headers ----
     match op {
@@ -482,7 +483,6 @@ unsafe fn build_request(this: *mut u8) -> usize {
             None => return 0,
         }
     }
-    let _ = body_off;
     total
 }
 

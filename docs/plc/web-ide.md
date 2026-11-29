@@ -247,61 +247,65 @@ all three shapes; `tests/mixed/e2e.sh` builds them against
 writes, apply latch) are covered by `tests/tempctrl/cases/t13_handoff.st`
 in the vectors suite.
 
-## 4d. Home Assistant discovery + signal onboarding
+## 4d. Home Assistant instances + signal onboarding
 
-The **Discovery** pane (and the Devices document) offers an opt-in
-**Home Assistant discovery bus** that removes the per-channel parameter
-soup from `FB_HaBridge`/`FB_HaEntity`:
+Home Assistant has its own **Configure → Home Assistant** tab (it is no
+longer part of **Discovery**). The tab supports multiple named HA
+instances: instance names are the top-level tabs, and the selected
+instance has **inputs**, **outputs**, and **connection** sub-tabs. The
+Devices document still offers in-context insertion into the chosen FBD
+network and a **configure** jump to this tab.
 
-- **Add the bus** — press **+ add HA bus** in the dashed add card. The
-  card then appears in place with a `not scanned` / `N entities` status
-  chip and a **remove** button. The flag and the URL/broker settings
-  persist in `localStorage`.
-- **Discovery** — enter the HA URL and a long-lived access token, press
-  **scan**. The pane calls the `ha_discover` meta-op (`tplc serve` →
-  `compiler/tplc/src/ha.rs` → `GET /api/states`) and renders a
-  filterable entity table (domain + text). No HA API calls happen in
-  the browser; the same Rust model backs `tplc ha discover`. Discovery
-  is REST; the generated blocks use the MQTT broker configured in the
-  card.
-- **Import (HA → PLC)** — selecting entities and pressing **+ import**
-  or **import selected** creates channel kind 7, which subscribes to
-  Home Assistant's MQTT statestream topic
+- **Instances** — **+ add** creates a named instance. REST URL and MQTT
+  broker settings persist per instance in `localStorage`; the active
+  instance is restored across reloads. Long-lived access tokens are
+  session-scoped per instance and are not written into the project.
+  Removing an instance does not alter already-generated FBD blocks —
+  generated blocks carry a copy of their connection parameters.
+- **Inputs → new input from Home Assistant** — creates an HA-controlled
+  entity definition. **switch** is the default dashboard-switch case;
+  number/text are bidirectional setpoints and button/event are
+  momentary HA→PLC inputs. The **add to FBD now** checkbox either
+  inserts the binding immediately or stores it in the instance-scoped
+  project catalog. Catalog rows can later be inserted with **+ FBD** or
+  removed without touching already-generated logic.
+- **Inputs → existing inputs from Home Assistant** — enter the
+  connection settings, press **scan**, filter/select entities, and use
+  **+ import** / **import selected**. Import creates channel kind 7,
+  which subscribes to Home Assistant's MQTT statestream topic
   (`homeassistant/<domain>/<object>/state`) and parses it into a PLC
-  variable. One entity → `FB_HaEntity`; several → one inline-ST block
-  driving `FB_HaBridge` (one MQTT connection, fanning out over
-  `br1..brN` beyond 16 channels). The current
-  entity state is visible in the table. On the MQTT link import stays
-  read-only (statestream has no back-channel); on the api/auto links
-  the generated `FB_HaApiEntity`/`FB_HaSync` blocks can also command
-  the entity (`POST /api/services/<domain>/<service>`) and receive
-  real-time pushes over `/api/websocket`.
-- **Export (PLC → HA)** — the **PLC signals** table lists the target
-  POU's interface variables. Pick an entity kind (sensor,
-  binary_sensor, switch, number, button, text, event), optionally a
-  name/unit/device class, then **+ expose** (or tick several and
-  **expose selected**). The binding is pre-filled from the variable
-  type/name and inserted with variable blocks already wired to the
-  desired-value pin (and `<name>_STATE` for both-direction kinds).
-  One signal → `FB_HaEntity`; several → one `FB_HaBridge` group
-  (`br1..brN`, 16 channels each).
-- **Broker form** — one collapsible row (device, host, port,
-  user/pass, TLS, insecure, cycle) is shared by every generated
-  binding and persisted in `localStorage`. The HA URL persists too;
-  the access token stays in `sessionStorage` for the tab. The **link**
-  selector picks the runtime transport: `mqtt` (default, FB_HaBridge
-  groups), `api` (REST only — read/command/state write + websocket
-  push; entity creation unavailable), or `auto` (FB_HaSync: MQTT
-  first, REST fallback within a scan). api/auto bake the long-lived
-  token into the generated ST — treat generated artifacts as secrets,
-  and note the runtime REST path is plain http:// only.
+  variable. Existing entity ids are never re-published over MQTT. One
+  entity → `FB_HaEntity`; several → one inline-ST block driving
+  `FB_HaBridge` (one MQTT connection, fanning out over `br1..brN`
+  beyond 16 channels). On api/auto links the generated blocks can also
+  command the entity (`POST /api/services/<domain>/<service>`) and
+  receive pushes over `/api/websocket`.
+- **Outputs** — the two PLC→HA output shapes are explicit: numeric
+  **sensor** and boolean **binary_sensor**. New outputs can be
+  cataloged or inserted immediately; existing POU variables can be
+  exposed directly (BOOL → binary_sensor, numeric → sensor). Inserted
+  signals get variable blocks already wired to the desired-value pin.
+- **Connection** — per-instance HA REST URL + token, scan action, and
+  the MQTT broker form (device, MQTT URL, user/pass, TLS, insecure,
+  cycle, link). The URL accepts `mqtt://`/`tcp://` (plain),
+  `mqtts://`/`ssl://` (TLS), `ws://`/`http://` (WebSocket), and
+  `wss://`/`https://` (WebSocket + TLS); a path such as
+  `https://ha.example/mqtt` is preserved as the WebSocket upgrade path.
+  The **link** selector picks the runtime transport: `mqtt` (default,
+  FB_HaBridge groups), `api` (REST only — read/command/state write +
+  websocket push; entity creation unavailable), or `auto` (FB_HaSync:
+  MQTT first, REST fallback within a scan). api/auto bake the
+  long-lived token into the generated ST — treat generated artifacts as
+  secrets, and note the runtime REST path is plain http:// only.
 - **Library attach** — inserting a binding fetches
   `ha_entity.st`/`ha_bridge.st` through the existing `libsrc` flow, so
   the project stays self-contained.
 - **CLI** — `tplc ha discover --url … --token …` and `tplc ha add
   --entity …` / `--signal …` generate the same bindings as a
   `FUNCTION_BLOCK` (one binding → `FB_HaEntity`, several →
-  `FB_HaBridge`).
+  `FB_HaBridge`). `tplc ha add --mqtt-url URL` accepts the same MQTT
+  URL schemes and decomposes them into host/port/transport (optional
+  `user:pass@` userinfo included).
 
 `ha_discover` is a read-only meta-op; it never mutates project or
 runtime state.

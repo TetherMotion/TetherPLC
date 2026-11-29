@@ -21,6 +21,7 @@ mod ctlcmd;
 mod git;
 mod ha;
 mod ha_cmd;
+mod mqttprobe;
 mod project;
 mod run;
 mod serve;
