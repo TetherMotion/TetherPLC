@@ -249,14 +249,21 @@ in the vectors suite.
 
 ## 4d. Home Assistant discovery + signal onboarding
 
-The **Devices** document has a Home Assistant section that removes the
-per-channel parameter soup from `FB_HaBridge`/`FB_HaEntity`:
+The **Discovery** pane (and the Devices document) offers an opt-in
+**Home Assistant discovery bus** that removes the per-channel parameter
+soup from `FB_HaBridge`/`FB_HaEntity`:
 
+- **Add the bus** — press **+ add HA bus** in the dashed add card. The
+  card then appears in place with a `not scanned` / `N entities` status
+  chip and a **remove** button. The flag and the URL/broker settings
+  persist in `localStorage`.
 - **Discovery** — enter the HA URL and a long-lived access token, press
   **scan**. The pane calls the `ha_discover` meta-op (`tplc serve` →
   `compiler/tplc/src/ha.rs` → `GET /api/states`) and renders a
   filterable entity table (domain + text). No HA API calls happen in
-  the browser; the same Rust model backs `tplc ha discover`.
+  the browser; the same Rust model backs `tplc ha discover`. Discovery
+  is REST; the generated blocks use the MQTT broker configured in the
+  card.
 - **Import (HA → PLC)** — selecting entities and pressing **+ import**
   or **import selected** creates channel kind 7, which subscribes to
   Home Assistant's MQTT statestream topic

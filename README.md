@@ -454,12 +454,14 @@ tplc ha add --entity sensor.outdoor_temperature --var OutdoorTemp --out ha.st
 tplc ha add --signal 'Main.PV:LREAL:0:pv' --name 'PV' --unit degC --out ha.st
 ```
 
-The WebUI **Devices** pane has the same flow: enter the HA URL + a
-long-lived access token, press **scan**, filter/select entities, and
-press **+ import** (or tick several and **import selected**). The
-**PLC signals** table below exposes project variables as new HA
-entities. Both directions use one small broker form (device, host,
-port, credentials, TLS, cycle) instead of per-channel parameter soup.
+The WebUI **Discovery** pane (and **Devices**) has the same flow as an
+opt-in **Home Assistant discovery bus**: press **+ add HA bus**, enter
+the HA URL + a long-lived access token, press **scan**, filter/select
+entities, and press **+ import** (or tick several and **import
+selected**). The **PLC signals** table below exposes project variables
+as new HA entities. Both directions use one small broker form (device,
+host, port, credentials, TLS, cycle) instead of per-channel parameter
+soup.
 
 Import (HA → PLC) uses Home Assistant's `mqtt_statestream` integration
 (statestream topic `homeassistant/<domain>/<object>/state`); export
