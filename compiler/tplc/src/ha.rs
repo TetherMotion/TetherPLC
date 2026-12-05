@@ -350,6 +350,55 @@ pub fn fetch_entities(conn: &HaConn) -> Result<Vec<HaEntity>, String> {
     Ok(vals.iter().filter_map(entity_from_value).collect())
 }
 
+/// Lightweight REST probe — `GET /api/config` validates reachability
+/// *and* the token without pulling the full `/api/states` payload.
+/// Always returns a result object; transport failures are reported as
+/// `connected:false` with the error in `detail`.
+pub fn probe_api(conn: &HaConn) -> serde_json::Value {
+    let t0 = std::time::Instant::now();
+    let fail = |detail: String| {
+        serde_json::json!({
+            "connected": false,
+            "detail": detail,
+            "elapsed_ms": t0.elapsed().as_millis() as u64,
+        })
+    };
+    if conn.token.contains('\n') || conn.token.contains('\r') {
+        return fail("token must not contain newlines".into());
+    }
+    let base = conn.url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return fail("no URL configured".into());
+    }
+    match http_get(&format!("{base}/api/config"), &conn.token) {
+        Ok((code, body)) if (200..300).contains(&code) => {
+            let location = serde_json::from_slice::<Value>(&body)
+                .ok()
+                .and_then(|v| {
+                    v.get("location_name")
+                        .and_then(|x| x.as_str())
+                        .map(str::to_string)
+                })
+                .unwrap_or_default();
+            serde_json::json!({
+                "connected": true,
+                "detail": if location.is_empty() {
+                    "API reachable".to_string()
+                } else {
+                    format!("{location} · HTTP {code}")
+                },
+                "http": code,
+                "elapsed_ms": t0.elapsed().as_millis() as u64,
+            })
+        }
+        Ok((code @ (401 | 403), _)) => fail(format!(
+            "token rejected (HTTP {code}) — check the long-lived access token"
+        )),
+        Ok((code, body)) => fail(format!("HTTP {code}: {}", snippet(&body))),
+        Err(e) => fail(e),
+    }
+}
+
 fn snippet(b: &[u8]) -> String {
     let s = String::from_utf8_lossy(b);
     let s = s.trim();

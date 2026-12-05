@@ -103,6 +103,15 @@ pub(crate) fn meta_dispatch(
                 Err(e) => fail(&e),
             }
         }
+        "ha_probe" => {
+            let url = req.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            let token = req.get("token").and_then(|v| v.as_str()).unwrap_or("");
+            let conn = crate::ha::HaConn {
+                url: url.to_string(),
+                token: token.to_string(),
+            };
+            serde_json::json!({"ok": true, "data": crate::ha::probe_api(&conn)})
+        }
         "mqtt_probe" => match crate::mqttprobe::probe_json(req) {
             Ok(v) => serde_json::json!({"ok": true, "data": v}),
             Err(e) => fail(&e),
