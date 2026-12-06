@@ -272,8 +272,11 @@ network and a **configure** jump to this tab.
   (the control side `BVal`/`Value`/`Txt` is wired too — PLC writes to
   the variable then command the entity). The **add to FBD now** checkbox
   either inserts the binding immediately or stores it in the
-  instance-scoped project catalog. Catalog rows can later be inserted
-  with **+ FBD** or removed without touching already-generated logic.
+  instance-scoped project catalog. Insertion adds just the block — an
+  input presents only its state output pin, an output only its
+  desired-value input pin (bidirectional signals both) — and the pin
+  is wired by hand. Catalog rows can later be inserted with **+ FBD**
+  or removed without touching already-generated logic.
 - **Inputs → existing inputs from Home Assistant** — enter the
   connection settings, press **scan**, filter/select entities, and use
   **+ import** / **import selected**. Import creates channel kind 7,
@@ -289,7 +292,10 @@ network and a **configure** jump to this tab.
   **sensor** and boolean **binary_sensor**. New outputs can be
   cataloged or inserted immediately; existing POU variables can be
   exposed directly (BOOL → binary_sensor, numeric → sensor). Inserted
-  signals get variable blocks already wired to the desired-value pin.
+  catalog signals arrive as bare blocks with their primary pin visible
+  (`+ FBD` never pre-connects anything — wire the pin where the signal
+  belongs); only the expose-existing-variable flows wire, because the
+  variable they connect is the whole point.
 - **Connection** — per-instance HA REST URL + token, scan action, and
   the MQTT broker form (device, MQTT URL, user/pass, TLS, insecure,
   cycle, link). The URL accepts `mqtt://`/`tcp://` (plain),
