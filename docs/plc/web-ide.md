@@ -264,11 +264,16 @@ network and a **configure** jump to this tab.
   generated blocks carry a copy of their connection parameters.
 - **Inputs → new input from Home Assistant** — creates an HA-controlled
   entity definition. **switch** is the default dashboard-switch case;
-  number/text are bidirectional setpoints and button/event are
-  momentary HA→PLC inputs. The **add to FBD now** checkbox either
-  inserts the binding immediately or stores it in the instance-scoped
-  project catalog. Catalog rows can later be inserted with **+ FBD** or
-  removed without touching already-generated logic.
+  button/event are momentary HA→PLC inputs. Inputs wire **read-only**:
+  only the actual-state output (`OutBVal`/`OutValue`/`OutTxt`) is
+  connected to the variable — nothing in the PLC can write back and
+  command the entity accidentally. For switch/number/text, the
+  **bidirectional** checkbox opts into a two-way mirror on one variable
+  (the control side `BVal`/`Value`/`Txt` is wired too — PLC writes to
+  the variable then command the entity). The **add to FBD now** checkbox
+  either inserts the binding immediately or stores it in the
+  instance-scoped project catalog. Catalog rows can later be inserted
+  with **+ FBD** or removed without touching already-generated logic.
 - **Inputs → existing inputs from Home Assistant** — enter the
   connection settings, press **scan**, filter/select entities, and use
   **+ import** / **import selected**. Import creates channel kind 7,
