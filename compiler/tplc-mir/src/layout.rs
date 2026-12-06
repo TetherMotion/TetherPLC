@@ -88,17 +88,83 @@ impl Layout {
     }
 }
 
+/// FB type names a declared type depends on for its layout — direct
+/// FB members plus FBs nested inside arrays/structs. Used to order the
+/// pre-layout pass: a dependent type must not be laid out before its
+/// member types, because member lookup is a plain map query.
+fn fb_type_deps(ty: &Type, out: &mut BTreeSet<String>) {
+    match ty {
+        Type::Fb { name } => {
+            out.insert(name.clone());
+        }
+        Type::Array { elem, .. } => fb_type_deps(elem, out),
+        Type::Ref { to } => fb_type_deps(to, out),
+        Type::Struct { fields, .. } => {
+            for (_, f) in fields {
+                fb_type_deps(f, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Pre-layout every FUNCTION_BLOCK in dependency order. Declaration
+/// order is arbitrary — library autoresolution appends sources in pull
+/// order, so a dependent type (FB_HaEntity) routinely precedes its
+/// dependency (FB_HaBridge). Iterating to a fixpoint lays each type
+/// out only once its member types are in the map; whatever never
+/// settles (cyclic or genuinely unknown member types) falls back to
+/// declaration order so the existing unknown-type diagnostic fires in
+/// the same place as before instead of valid programs panicking.
+fn prelayout_fb_types(module: &Module) -> BTreeMap<String, FbLayout> {
+    let mut fb_types = BTreeMap::new();
+    let mut pending: Vec<&Pou> = module
+        .pous
+        .iter()
+        .filter(|p| p.kind == PouKind::FunctionBlock)
+        .collect();
+    loop {
+        let mut still: Vec<&Pou> = Vec::new();
+        let mut progress = false;
+        for pou in pending {
+            let mut deps = BTreeSet::new();
+            for v in &pou.iface {
+                if v.kind == VarKind::InOut {
+                    // laid out as a pointer slot — no nested layout needed
+                    continue;
+                }
+                fb_type_deps(&v.ty, &mut deps);
+            }
+            let ready = deps.iter().all(|n| {
+                fb_types.contains_key(n) || builtin_fb_layout(n).is_some()
+            });
+            if ready {
+                let l = layout_fb(pou, &mut fb_types);
+                fb_types.insert(pou.name.clone(), l);
+                progress = true;
+            } else {
+                still.push(pou);
+            }
+        }
+        if still.is_empty() {
+            break;
+        }
+        if !progress {
+            for pou in still {
+                let l = layout_fb(pou, &mut fb_types);
+                fb_types.insert(pou.name.clone(), l);
+            }
+            break;
+        }
+        pending = still;
+    }
+    fb_types
+}
+
 /// FB layouts for every FUNCTION_BLOCK in the module — the library
 /// counterpart of the pre-layout pass inside `layout_program`.
 pub fn library_fb_types(module: &Module) -> BTreeMap<String, FbLayout> {
-    let mut fb_types = BTreeMap::new();
-    for pou in &module.pous {
-        if pou.kind == PouKind::FunctionBlock {
-            let l = layout_fb(pou, &mut fb_types);
-            fb_types.insert(pou.name.clone(), l);
-        }
-    }
-    fb_types
+    prelayout_fb_types(module)
 }
 
 /// Builtin FB bookkeeping layouts (doc 07 §3.2 rt fields). The names are
@@ -256,14 +322,9 @@ pub fn layout_module(module: &Module) -> Layout {
 }
 
 fn layout_impl(module: &Module, programs: &[Pou], qualify: bool) -> Layout {
-    let mut fb_types: BTreeMap<String, FbLayout> = BTreeMap::new();
-    // Pre-layout all declared FB types (decl-order within each type).
-    for pou in &module.pous {
-        if pou.kind == PouKind::FunctionBlock {
-            let l = layout_fb(pou, &mut fb_types);
-            fb_types.insert(pou.name.clone(), l);
-        }
-    }
+    // Pre-layout all declared FB types in dependency order — a type
+    // may reference FB types declared later in the module.
+    let mut fb_types: BTreeMap<String, FbLayout> = prelayout_fb_types(module);
 
     // Region → (qualified name, decl) pending list.
     let mut buckets: [Vec<(&VarDecl, String)>; 5] = Default::default();
@@ -407,5 +468,123 @@ fn layout_impl(module: &Module, programs: &[Pou], qualify: bool) -> Layout {
             regions,
             fields: layd_fields,
         },
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn var(name: &str, ty: Type) -> VarDecl {
+        VarDecl {
+            name: name.to_string(),
+            kind: VarKind::Local,
+            ty,
+            init: None,
+            retain: false,
+            at: None,
+            probe: false,
+            prov: Prov::None,
+        }
+    }
+
+    fn fb(name: &str, iface: Vec<VarDecl>) -> Pou {
+        Pou {
+            kind: PouKind::FunctionBlock,
+            name: name.to_string(),
+            iface,
+            body: Body::Stmts(Vec::new()),
+            ret_ty: None,
+            prov: Prov::None,
+        }
+    }
+
+    fn module(pous: Vec<Pou>) -> Module {
+        Module {
+            pous,
+            gvls: Vec::new(),
+            tasks: Vec::new(),
+            checked_arith: false,
+        }
+    }
+
+    fn fb_ty(name: &str) -> Type {
+        Type::Fb { name: name.to_string() }
+    }
+
+    fn dint() -> Type {
+        Type::Int { signed: true, bits: 32 }
+    }
+
+    /// The regression shape behind "unknown FB type FB_HaBridge":
+    /// library autoresolution appends sources in pull order, so the
+    /// dependent type is declared BEFORE its dependency. Layout must
+    /// not depend on declaration order.
+    #[test]
+    fn forward_fb_reference_layouts_in_dependency_order() {
+        let m = module(vec![
+            fb("FB_Outer", vec![var("inner", fb_ty("FB_Inner")), var("x", dint())]),
+            fb("FB_Inner", vec![var("y", dint())]),
+        ]);
+        let types = prelayout_fb_types(&m);
+        let inner = types.get("FB_Inner").expect("inner laid out");
+        let outer = types.get("FB_Outer").expect("outer laid out");
+        // outer must embed inner's size — not zero, not panicking
+        assert!(inner.size >= 4);
+        assert!(outer.size >= inner.size);
+        let (_, (off, ty)) = outer.members.iter().find(|(n, _)| n.as_str() == "inner").unwrap();
+        assert!(matches!(ty, Type::Fb { name } if name == "FB_Inner"));
+        assert_eq!(off % inner.align.max(1), 0, "member aligned");
+    }
+
+    /// A chain deeper than one level, scrambled: C uses B, B uses A,
+    /// declared C,B,A — the worst possible ordering.
+    #[test]
+    fn transitive_chain_layouts_regardless_of_order() {
+        let m = module(vec![
+            fb("FB_C", vec![var("b", fb_ty("FB_B"))]),
+            fb("FB_B", vec![var("a", fb_ty("FB_A")), var("n", dint())]),
+            fb("FB_A", vec![var("x", dint())]),
+        ]);
+        let types = prelayout_fb_types(&m);
+        let a = types["FB_A"].size;
+        assert!(types["FB_B"].size >= a);
+        assert!(types["FB_C"].size >= types["FB_B"].size - 8);
+    }
+
+    /// FBs nested in arrays and structs count as layout dependencies too.
+    #[test]
+    fn array_and_struct_nested_fb_deps_order_layout() {
+        let arr = Type::Array { elem: Box::new(fb_ty("FB_Leaf")), lo: 0, hi: 1 };
+        let m = module(vec![
+            fb("FB_Holder", vec![var("items", arr)]),
+            fb("FB_Leaf", vec![var("x", dint())]),
+        ]);
+        // must not panic — leaf is laid out first via dependency fixpoint
+        let types = prelayout_fb_types(&m);
+        assert!(types.contains_key("FB_Holder") && types.contains_key("FB_Leaf"));
+    }
+
+    /// Builtin FB members never block ordering — they need no module decl.
+    #[test]
+    fn builtin_members_are_always_ready() {
+        let m = module(vec![
+            fb("FB_Mine", vec![var("t", fb_ty("FB_HaApi")), var("x", dint())]),
+        ]);
+        let types = prelayout_fb_types(&m);
+        assert!(types.contains_key("FB_Mine"));
+    }
+
+    /// library_fb_types and the program path share the ordering logic:
+    /// both must tolerate forward references.
+    #[test]
+    fn library_fb_types_tolerates_forward_refs() {
+        let m = module(vec![
+            fb("FB_Outer", vec![var("inner", fb_ty("FB_Inner"))]),
+            fb("FB_Inner", vec![var("y", dint())]),
+        ]);
+        let types = library_fb_types(&m);
+        assert!(types.contains_key("FB_Outer") && types.contains_key("FB_Inner"));
     }
 }

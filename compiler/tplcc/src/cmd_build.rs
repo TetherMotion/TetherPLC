@@ -50,6 +50,60 @@ impl Drop for BuildTmp {
     }
 }
 
+/// FB type names referenced by any POU interface/GVL that neither the
+/// module declares nor the compiler builtins provide. Sema validates
+/// top-level variables but does not deeply resolve member types inside
+/// FB declarations — exactly the gap that used to surface as
+/// `panicked: unknown FB type` in the layout pass.
+fn unresolved_fb_types(module: &tplc_mir::ir::Module) -> Vec<String> {
+    use tplc_mir::ir::{PouKind, Type, VarKind};
+    let mut declared: std::collections::HashSet<String> = module
+        .pous
+        .iter()
+        .filter(|p| p.kind == PouKind::FunctionBlock)
+        .map(|p| p.name.clone())
+        .collect();
+    // case-insensitive decl match, mirroring sema's own resolution
+    declared = declared.iter().map(|n| n.to_uppercase()).collect();
+    let mut missing = std::collections::BTreeSet::new();
+    let mut scan = |ty: &Type| {
+        let mut stack = vec![ty.clone()];
+        while let Some(t) = stack.pop() {
+            match t {
+                Type::Fb { name } => {
+                    if !declared.contains(&name.to_uppercase())
+                        && tplc_mir::layout::builtin_fb_layout(&name).is_none()
+                    {
+                        missing.insert(name);
+                    }
+                }
+                Type::Array { elem, .. } => stack.push(*elem),
+                Type::Ref { to } => stack.push(*to),
+                Type::Struct { fields, .. } => {
+                    for (_, f) in fields {
+                        stack.push(f);
+                    }
+                }
+                _ => {}
+            }
+        }
+    };
+    for pou in &module.pous {
+        for v in &pou.iface {
+            if v.kind == VarKind::InOut {
+                continue; // pointer slot — the FB layout itself is never embedded
+            }
+            scan(&v.ty);
+        }
+    }
+    for gvl in &module.gvls {
+        for v in &gvl.vars {
+            scan(&v.ty);
+        }
+    }
+    missing.into_iter().collect()
+}
+
 pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     let mut out_path = PathBuf::from("out.tplc");
     let mut change_against: Option<PathBuf> = None;
@@ -182,6 +236,36 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         }
         eprintln!("{errs} error(s)");
         return ExitCode::FAILURE;
+    }
+    /* layout has no recovery path for genuinely unknown FB member
+       types — it sizes structs by map lookup. Validate resolvability
+       up front and report through the diagnostic machinery, so a
+       missing library is a compile error instead of a compiler panic. */
+    if errs == 0 {
+        let missing = unresolved_fb_types(&out.module);
+        for name in &missing {
+            diags.push(tplc_st::Diag::error(
+                "TPLC_E_ST_TYPE",
+                format!(
+                    "unknown FB type {name} — is its library missing?                      (--libdir autoresolves FB_*/*F_* library blocks)"
+                ),
+                tplc_mir::ir::Prov::None,
+            ));
+        }
+        if !missing.is_empty() {
+            let errs2 = diags
+                .iter()
+                .filter(|d| d.severity == tplc_st::Severity::Error)
+                .count();
+            if !json_mode {
+                print_diags(&diags, &srcs);
+            }
+            if json_mode {
+                println!("{}", diag_report(&diags, &srcs, errs2, None));
+            }
+            eprintln!("{errs2} error(s)");
+            return ExitCode::FAILURE;
+        }
     }
     if checked_arith {
         out.module.checked_arith = true;

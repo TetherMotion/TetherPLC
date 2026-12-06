@@ -17,9 +17,13 @@ members = [
     "compiler/fbd-lower",
     "compiler/tplc",
 ]
-# LLVM-free default build: tplcc needs the 'rusty' frontend + 'llvm'
-# backend; heavy crates are built explicitly (CI light lane skips them).
+# default-members = everything including tplcc: `tplc serve` shells
+# out to the tplcc binary for every compile, so a plain `cargo build`
+# that leaves it stale is a footgun. tplcc needs LLVM 21 +
+# libpolly-21-dev (see ci.yml) — CI's light lane excludes it
+# explicitly via `--workspace --exclude tplcc`.
 default-members = [
+    "compiler/tplcc",
     "compiler/tplc-pkg",
     "compiler/tplc-mir",
     "compiler/tplc-st",

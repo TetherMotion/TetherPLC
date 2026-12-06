@@ -145,7 +145,7 @@ pub(crate) fn handle_ws(mut cfd: TcpStream, head: String, cfg: &ServeCfg, cache:
                         // no runtime: parse req id and error the call
                         let t = u16::from_le_bytes([msg[0], msg[1]]);
                         let req = u64::from_le_bytes(msg[8..16].try_into().unwrap());
-                        let err = ctl_error_frame(t, req, "ctl backend down");
+                        let err = ctl_error_frame(t, req, "ctl backend down — no runtime is running");
                         let mut g = cfd_w.lock().unwrap();
                         if !ws_send_frame(&mut g, 0x2, &err) {
                             break;

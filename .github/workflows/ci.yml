@@ -32,21 +32,21 @@ jobs:
           cmake --build build -j8
 
       # tplc's build.rs incrementally builds the C++ tool targets; with
-      # build/ already configured+built this is a fast no-op. tplcc is
-      # excluded from default-members (needs LLVM 21) — the llvm job
-      # below covers it.
+      # build/ already configured+built this is a fast no-op. tplcc IS a
+      # default member (serve shells out to it), but this lane has no
+      # LLVM 21 — exclude it explicitly; the llvm job below covers it.
       - name: Cargo build (Rust tools)
         working-directory: TetherPLC
-        run: cargo build -j8
+        run: cargo build --workspace --exclude tplcc -j8
 
       # Runs after cargo build so the build/tplc-ctl shim resolves.
       - name: CTest
         working-directory: TetherPLC
         run: ctest --test-dir build --output-on-failure
 
-      - name: Cargo test (default workspace members)
+      - name: Cargo test (default workspace members minus tplcc)
         working-directory: TetherPLC
-        run: cargo test -j8
+        run: cargo test --workspace --exclude tplcc -j8
 
       # doc 15 §6: license gate — GPL-family in shipped deps fails CI
       - name: License manifest gate

@@ -110,11 +110,10 @@ pub(crate) fn do_compile(cfg: &ServeCfg, files: &[(String, Vec<u8>)], build: boo
     let compile_json = if !resp.is_empty() && resp.starts_with('{') {
         resp.trim_end().to_string()
     } else {
-        let msg = if errlog.is_empty() {
-            "tplcc invocation failed".to_string()
-        } else {
-            errlog
-        };
+        /* tplcc died without JSON (panic, missing binary, OOM): surface
+           the MEANINGFUL stderr lines — panic message and diagnostics —
+           not the whole backtrace, which is useless in the UI */
+        let msg = summarize_stderr(&errlog, exit_code);
         format!(
             "{{\"ok\":false,\"errors\":1,\"diags\":[{{\"code\":\"TPLC_E_DRIVER\",\"severity\":\"error\",\"message\":\"{}\"}}]}}",
             json_escape(&msg)
@@ -135,6 +134,36 @@ pub(crate) fn do_compile(cfg: &ServeCfg, files: &[(String, Vec<u8>)], build: boo
     }
     let _ = std::fs::remove_dir_all(&dir);
     env
+}
+
+/// Condense tplcc stderr into one UI-ready message: keeps the panic
+/// headline / error lines, drops backtrace boilerplate, caps length.
+fn summarize_stderr(errlog: &str, exit_code: i64) -> String {
+    if errlog.trim().is_empty() {
+        return format!("tplcc exited with code {exit_code} and produced no output");
+    }
+    let mut keep: Vec<&str> = Vec::new();
+    for line in errlog.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with("note: run with") || t.starts_with("stack backtrace")
+            || t.starts_with("   ") && t.ends_with("...")
+        {
+            continue;
+        }
+        keep.push(t);
+        if keep.len() >= 12 {
+            break;
+        }
+    }
+    let mut msg = keep.join("\n");
+    if msg.len() > 2000 {
+        msg.truncate(2000);
+        msg.push_str("\n… (truncated)");
+    }
+    if exit_code != 0 && !msg.contains(&format!("{exit_code}")) {
+        msg = format!("exit code {exit_code}:\n{msg}");
+    }
+    msg
 }
 
 pub(crate) fn unique() -> u64 {
