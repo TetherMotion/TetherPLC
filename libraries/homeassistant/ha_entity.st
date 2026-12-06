@@ -28,70 +28,70 @@
 FUNCTION_BLOCK FB_HaEntity
 VAR_INPUT
     // ---- link / bridge ----
-    Execute : BOOL;
-    CycleTime : LREAL;
-    Dev : STRING[31];
-    Host : STRING[63];
-    Port : UDINT;
-    User : STRING[63];
-    Pass : STRING[127];
-    ClientId : STRING[63];
-    ConnectMs : UDINT;
-    MqttVer : UDINT;
+    Execute : BOOL;          // run enable — the entity only communicates while TRUE
+    CycleTime : LREAL;       // scan period hint in seconds (pacing for reconnects/publish)
+    Dev : STRING[31];        // HA device name — entities group under it in the HA UI
+    Host : STRING[63];       // MQTT broker host (host[:port] for websocket transports)
+    Port : UDINT;            // broker port (1883 tcp, 8883 ssl, 80/443 ws/wss)
+    User : STRING[63];       // broker username — empty for anonymous
+    Pass : STRING[127];      // broker password or access token
+    ClientId : STRING[63];   // MQTT client id — empty = auto-generated
+    ConnectMs : UDINT;       // connect timeout in milliseconds
+    MqttVer : UDINT;         // MQTT protocol version: 3 = 3.1, 4 = 3.1.1, 5 = 5.0
     Transport : UDINT;       // 0 auto,1 tcp,2 ssl,3 ws,4 wss
-    KeepAlive : UDINT;
-    Clean : BOOL;
-    UseTls : BOOL;
-    TlsInsecure : BOOL;
-    TlsCaFile : STRING[63];
-    TlsCertFile : STRING[63];
-    TlsKeyFile : STRING[63];
-    WillTopic : STRING[127];
-    WillMsg : STRING[127];
-    WillQoS : UDINT;
-    WillRetain : BOOL;
-    BackoffMin : UDINT;
-    BackoffMax : UDINT;
-    HbS : UDINT;
+    KeepAlive : UDINT;       // keepalive seconds — broker drops silent clients after 1.5x
+    Clean : BOOL;            // clean session — TRUE discards queued broker state on connect
+    UseTls : BOOL;           // TLS-encrypt the connection
+    TlsInsecure : BOOL;      // skip certificate verification (testing only!)
+    TlsCaFile : STRING[63];  // CA certificate path for broker verification
+    TlsCertFile : STRING[63];// client certificate path (mutual TLS)
+    TlsKeyFile : STRING[63]; // client private key path (mutual TLS)
+    WillTopic : STRING[127]; // MQTT last-will topic — empty = none
+    WillMsg : STRING[127];   // last-will payload
+    WillQoS : UDINT;         // last-will QoS 0/1/2
+    WillRetain : BOOL;       // retain the last-will message
+    BackoffMin : UDINT;      // reconnect backoff lower bound in seconds
+    BackoffMax : UDINT;      // reconnect backoff upper bound in seconds
+    HbS : UDINT;             // heartbeat seconds — re-publish state periodically, 0 = on change only
     // ---- entity ----
-    En : BOOL;
+    En : BOOL;               // enable this entity — FALSE = no discovery, no publish/subscribe
     Kind : UDINT;            // 0..7 per header
     ObjId : STRING[31];      // entity object id (HA unique_id part)
     Topic : STRING[127];     // kind 7: state topic to mirror
-    Name : STRING[31];
-    Unit : STRING[15];
+    Name : STRING[31];       // display name in HA — empty = ObjId
+    Unit : STRING[15];       // unit of measurement (degC, W, %) — HA validates it against DevCls
     DevCls : STRING[31];     // HA device_class (temperature, ...)
     StatCls : STRING[31];    // HA state_class (measurement, ...)
     Icon : STRING[31];       // mdi icon
     EntCat : STRING[15];     // entity_category (diagnostic/config)
     Prec : DINT;             // suggested_display_precision; <0 omit
-    MinV : LREAL;
-    MaxV : LREAL;
-    StepV : LREAL;
+    MinV : LREAL;            // number lower bound (kind 3)
+    MaxV : LREAL;            // number upper bound (kind 3)
+    StepV : LREAL;           // number step granularity (kind 3)
     AutoWr : BOOL;           // HA cmd latches into published value
     ForceWr : BOOL;          // TRUE this scan = copy pins unconditionally
-    Value : LREAL;           // desired analog value (kinds 0,3)
-    BVal : BOOL;             // desired bool state (kinds 1,2)
-    Txt : STRING[63];        // desired text (kind 5)
+    Value : LREAL;           // DESIRED analog value PLC->HA (kinds 0,3) — copied on change only, so HA-side commands are not overwritten
+    BVal : BOOL;             // DESIRED bool state PLC->HA (kinds 1,2) — copied on change only; read OutBVal for the actual state
+    Txt : STRING[63];        // DESIRED text PLC->HA (kind 5) — copied on change only
 END_VAR
 VAR_OUTPUT
     // ---- bridge status ----
-    Connected : BOOL;
-    Err : BOOL;
-    ErrId : UDINT;
-    State : DINT;
-    TxCnt : UDINT;
-    RxCnt : UDINT;
+    Connected : BOOL;        // TRUE while the broker connection is up
+    Err : BOOL;              // TRUE when the last operation failed
+    ErrId : UDINT;           // error code of the last failure, 0 = none
+    State : DINT;            // link state machine (0 idle, 1 connecting, 2 connected, ...)
+    TxCnt : UDINT;           // published message counter
+    RxCnt : UDINT;           // received message counter
     // ---- entity state (actual, incl. AutoWr'd commands) ----
-    OutValue : LREAL;
-    OutBVal : BOOL;
-    OutTxt : STRING[63];
+    OutValue : LREAL;        // ACTUAL analog value as HA knows it, incl. commands from the HA UI — wire this for HA->PLC inputs
+    OutBVal : BOOL;          // ACTUAL bool state as HA knows it — can differ from BVal when someone toggles the entity in HA; wire this for HA->PLC inputs
+    OutTxt : STRING[63];     // ACTUAL text as HA knows it, incl. HA-side commands
     // ---- received commands ----
-    HasMsg : BOOL;
-    MsgCnt : UDINT;
+    HasMsg : BOOL;           // TRUE in the scan a command/message arrives
+    MsgCnt : UDINT;          // received command counter
     Cmd : DINT;              // switch: 1 ON 2 OFF 3 TOGGLE
-    RxVal : LREAL;
-    RxTxt : STRING[63];
+    RxVal : LREAL;           // numeric value of the last HA command (kind 3)
+    RxTxt : STRING[63];      // text payload of the last HA command/event (kinds 5,6)
     Event : BOOL;            // button/event pulse
 END_VAR
 VAR

@@ -25,22 +25,22 @@
 
 FUNCTION_BLOCK FB_CoSdo
 VAR_INPUT
-    EXEC : BOOL;
-    OP : UDINT := 1;
-    SLAVE : UDINT := 0;
-    INDEX : UDINT := 0;
-    SUB : UDINT := 0;
-    VERIFY : UDINT := 0;
+    EXEC : BOOL; // rising edge starts one SDO round-trip — do not hold TRUE every scan
+    OP : UDINT := 1; // operation: 1 upload, 2 download, 3 service state
+    SLAVE : UDINT := 0; // node/slave index on the bus — 0 = default
+    INDEX : UDINT := 0; // object-dictionary index (16 bit, e.g. 16#1018)
+    SUB : UDINT := 0; // object-dictionary subindex (8 bit)
+    VERIFY : UDINT := 0; // download: TRUE requests a server-side post-write readback check
     DLEN : UDINT := 0;            // write: payload len; read: cap (0=256)
-    WDATA : ARRAY[0..255] OF BYTE;
+    WDATA : ARRAY[0..255] OF BYTE; // download payload — only the first DLEN octets are sent
 END_VAR
 VAR_OUTPUT
-    DONE : BOOL;
-    STATUS : DINT;
-    ERRID : UDINT;
-    ABORT : UDINT;
-    RLEN : UDINT;
-    RDATA : ARRAY[0..255] OF BYTE;
+    DONE : BOOL; // one-scan pulse when the round-trip completes
+    STATUS : DINT; // service return code — 0 ok, -4 = CoE abort (see ABORT)
+    ERRID : UDINT; // magnitude of the STATUS error code
+    ABORT : UDINT; // CiA 301 abort code when the slave rejected the transfer
+    RLEN : UDINT; // octets actually read into RDATA (upload)
+    RDATA : ARRAY[0..255] OF BYTE; // upload result payload — first RLEN octets valid
 END_VAR
 VAR
     raw : FB_CanOpen;

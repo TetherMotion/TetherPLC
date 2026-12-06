@@ -50,38 +50,38 @@
 
 FUNCTION_BLOCK FB_ProfinetMaster
 VAR_INPUT
-    EXEC : BOOL;
-    OP : UDINT := 1;
-    PORT : UDINT := 0;
-    XID : UDINT := 16#12345;
-    OPTION : UDINT := 0;
-    SUB : UDINT := 0;
+    EXEC : BOOL; // rising edge runs one round-trip — do not hold TRUE every scan
+    OP : UDINT := 1; // operation selector — see block header (4 identify, 5/6 DCP get/set, 7/8 cyclic IO, 9-14 CM)
+    PORT : UDINT := 0; // port index into the TPLC_PROFINET_IO endpoint list
+    XID : UDINT := 16#12345; // DCP transaction id / OP 8 frame id / OP 12 timeout ms
+    OPTION : UDINT := 0; // DCP option constant — 1 ip, 2 properties, 3 dhcp, 5 control
+    SUB : UDINT := 0; // DCP suboption — e.g. OPT_PROP: 1 vendor, 2 name, 3 devid
     DLEN : UDINT := 0;            // write: payload len; read: cap
-    OD : ARRAY[0..63] OF BYTE;
-    IOOUT : ARRAY[0..63] OF BYTE;
+    OD : ARRAY[0..63] OF BYTE; // DCP get/set payload octets
+    IOOUT : ARRAY[0..63] OF BYTE; // cyclic output record sent to the device (OP 7/8)
     DEVOBJ : ARRAY[0..15] OF BYTE;   // OP9: device object UUID
     ACTUUID : ARRAY[0..15] OF BYTE;  // OP9: activity UUID
     ARUUID : ARRAY[0..15] OF BYTE;   // OP9 in / OP13 out
     ARBLK : ARRAY[0..511] OF BYTE;   // OP9-11,14: blocks in/out
 END_VAR
 VAR_OUTPUT
-    DONE : BOOL;
-    STATUS : DINT;
-    ERRID : UDINT;
-    DLEN_OUT : UDINT;
-    NAME : STRING[31];
-    VENDOR : UDINT;
-    DEVID : UDINT;
-    ROLE : UDINT;
-    DEVINST : UDINT;
-    OEM : UDINT;
-    ODDATA : ARRAY[0..63] OF BYTE;
-    IOIN : ARRAY[0..63] OF BYTE;
-    PNCYC : UDINT;
-    PNSTAT : UDINT;
-    ARSTATE : UDINT;
-    ARKEY : UDINT;
-    ARPSTAT : UDINT;
+    DONE : BOOL; // one-scan pulse when the round-trip completes
+    STATUS : DINT; // service return code — 0 ok, -5 malformed reply, -7 device block error
+    ERRID : UDINT; // magnitude of the STATUS error code
+    DLEN_OUT : UDINT; // octets actually returned in the response payload
+    NAME : STRING[31]; // device name reported by DCP identify
+    VENDOR : UDINT; // vendor id reported by DCP identify
+    DEVID : UDINT; // device id reported by DCP identify
+    ROLE : UDINT; // device role reported by DCP identify
+    DEVINST : UDINT; // device instance reported by DCP identify
+    OEM : UDINT; // OEM data reported by DCP identify
+    ODDATA : ARRAY[0..63] OF BYTE; // response payload octets of a DCP get
+    IOIN : ARRAY[0..63] OF BYTE; // cyclic input record received from the device (OP 7/8)
+    PNCYC : UDINT; // device cycle counter of the IOCR exchange
+    PNSTAT : UDINT; // DataStatus byte of the IOCR exchange (e.g. 16#35)
+    ARSTATE : UDINT; // application-relation state: 0 idle 1 connected 2 prmEndSent 3 dataExchange 4 released
+    ARKEY : UDINT; // AR key of the active connect session
+    ARPSTAT : UDINT; // PNIO status of the last CM exchange
 END_VAR
 VAR
     raw : FB_Profinet;

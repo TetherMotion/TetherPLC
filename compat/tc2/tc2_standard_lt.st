@@ -6,12 +6,12 @@
 
 FUNCTION_BLOCK LTON
 VAR_INPUT
-    IN : BOOL;
-    PT : LTIME;
+    IN : BOOL; // timer input — rising edge starts the timer
+    PT : LTIME; // preset time — the delay before Q turns on
 END_VAR
 VAR_OUTPUT
-    Q : BOOL;
-    ET : LTIME;
+    Q : BOOL; // TRUE once IN has been continuously TRUE for PT
+    ET : LTIME; // elapsed time — runs while IN is TRUE, capped at PT
 END_VAR
 VAR
     t : TON;
@@ -23,12 +23,12 @@ END_FUNCTION_BLOCK
 
 FUNCTION_BLOCK LTOF
 VAR_INPUT
-    IN : BOOL;
-    PT : LTIME;
+    IN : BOOL; // timer input — rising edge starts the timer
+    PT : LTIME; // preset time — the delay before Q turns on
 END_VAR
 VAR_OUTPUT
-    Q : BOOL;
-    ET : LTIME;
+    Q : BOOL; // TRUE once IN has been continuously TRUE for PT
+    ET : LTIME; // elapsed time — runs while IN is TRUE, capped at PT
 END_VAR
 VAR
     t : TOF;
@@ -40,12 +40,12 @@ END_FUNCTION_BLOCK
 
 FUNCTION_BLOCK LTP
 VAR_INPUT
-    IN : BOOL;
-    PT : LTIME;
+    IN : BOOL; // timer input — rising edge starts the timer
+    PT : LTIME; // preset time — the delay before Q turns on
 END_VAR
 VAR_OUTPUT
-    Q : BOOL;
-    ET : LTIME;
+    Q : BOOL; // TRUE once IN has been continuously TRUE for PT
+    ET : LTIME; // elapsed time — runs while IN is TRUE, capped at PT
 END_VAR
 VAR
     t : TP;

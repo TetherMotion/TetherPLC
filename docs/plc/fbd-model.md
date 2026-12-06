@@ -48,6 +48,12 @@ Status: as-built for `compiler/fbd-model`.
   algebraic-cycle check since each pin is a distinct located var.
 - `Assoc` models the PLCopen wireless `formalParameter`+variable
   association (named stub edges, not wires).
+- Canvas-only block fields the compiler never sees (same ignore-unknown
+  contract as `hainst`/`w`/`h`): `fullpins` opts a block out of the
+  WebUI's compact pin rendering, `pins_show` lists pin names the user
+  force-enabled. Compact rendering is purely visual — unwired inputs
+  still read `params` at compile time, so hidden pins lose no meaning;
+  wire/negation indexes stay signature positions regardless.
 - Node-id uniqueness per POU is validated on load
   (`ModelError::DupNodeId`) — ids key provenance (symmap, diagnostics,
   breakpoints), a collision is silent data loss otherwise.

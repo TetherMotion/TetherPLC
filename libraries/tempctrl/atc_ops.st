@@ -40,13 +40,13 @@
 // changed (diagnostic / HMI "debounced for" display).
 FUNCTION_BLOCK FB_AtcDebounce
 VAR_INPUT
-    D : BOOL;
+    D : BOOL; // raw input signal — typically a bouncing contact or fast-toggling bit
     OnTime : LREAL;      // s D must stay TRUE  to set Q
     OffTime : LREAL;     // s D must stay FALSE to reset Q
-    CycleTime : LREAL;
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
 END_VAR
 VAR_OUTPUT
-    Q : BOOL;
+    Q : BOOL; // debounced output — follows D only after it is stable for the on/off time
     ET : LREAL;          // s since Q last changed
 END_VAR
 VAR
@@ -81,18 +81,18 @@ END_FUNCTION_BLOCK
 //   3 critical); ordering is the caller's job via FirstOut wiring.
 FUNCTION_BLOCK FB_AtcAlarm
 VAR_INPUT
-    Cond : BOOL;
+    Cond : BOOL; // alarm condition — TRUE raises the alarm
     Ack : BOOL;          // pulse: acknowledge Unacked
     Shelve : BOOL;       // pulse: start shelve timer
     ShelveTime : LREAL;  // s; <=0 = shelf until Cond clears
-    HigherPriActive : BOOL;
-    CycleTime : LREAL;
+    HigherPriActive : BOOL; // TRUE while a higher-priority alarm is active — suppresses this one
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
 END_VAR
 VAR_OUTPUT
     Active : BOOL;       // Cond AND NOT Shelved
     Unacked : BOOL;      // latched until Ack
-    Shelved : BOOL;
-    FirstOut : BOOL;
+    Shelved : BOOL; // TRUE while the alarm is suppressed by a higher-priority alarm
+    FirstOut : BOOL; // TRUE when this is the first/oldest active alarm — the flood root cause
     ShelfET : LREAL;     // s remaining in shelve (0 when not shelved)
 END_VAR
 VAR
@@ -136,14 +136,14 @@ END_FUNCTION_BLOCK
 // "spindle hours", "filter hours" block behind US-017/US-077.
 FUNCTION_BLOCK FB_AtcHourMeter
 VAR_INPUT
-    Run : BOOL;
-    CycleTime : LREAL;
+    Run : BOOL; // TRUE while the machine/part runs — time accumulates
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
     Preset : LREAL;       // service interval, hours
     Reset : BOOL;         // clears Hours and Alarm (service done)
 END_VAR
 VAR_OUTPUT
-    Hours : LREAL;
-    Alarm : BOOL;
+    Hours : LREAL; // accumulated run hours since the last reset
+    Alarm : BOOL; // TRUE once Hours reaches the service-interval preset
     Pct : LREAL;          // Hours/Preset*100, -1 when Preset<=0
 END_VAR
 VAR
@@ -187,13 +187,13 @@ END_FUNCTION_BLOCK
 // Reset zeroes all counters. Times accumulate in HOURS.
 FUNCTION_BLOCK FB_AtcOee
 VAR_INPUT
-    Planned : BOOL;
-    Running : BOOL;
+    Planned : BOOL; // TRUE while production is planned (shift calendar)
+    Running : BOOL; // TRUE while the machine actually produces
     IdealCycle : LREAL;   // s per good part at design rate
-    GoodPart : BOOL;
-    TotalPart : BOOL;
-    Reset : BOOL;
-    CycleTime : LREAL;
+    GoodPart : BOOL; // pulse/count trigger for each good part produced
+    TotalPart : BOOL; // pulse/count trigger for each part produced, good or scrap
+    Reset : BOOL; // TRUE zeroes all counters and accumulated times
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
 END_VAR
 VAR_OUTPUT
     Availability : LREAL; // %
@@ -202,8 +202,8 @@ VAR_OUTPUT
     OEE : LREAL;          // %
     PlannedH : LREAL;     // planned hours
     RunH : LREAL;         // run hours
-    GoodCount : DINT;
-    TotalCount : DINT;
+    GoodCount : DINT; // good parts counted since reset
+    TotalCount : DINT; // total parts counted since reset
 END_VAR
 VAR
     dt : LREAL;
@@ -264,19 +264,19 @@ END_FUNCTION_BLOCK
 // "unchanged" for stuck detection; 0 disables band (exact compare).
 FUNCTION_BLOCK FB_AtcSensorCheck
 VAR_INPUT
-    In : LREAL;
-    Min : LREAL;
-    Max : LREAL;
+    In : LREAL; // measured value to supervise
+    Min : LREAL; // plausibility lower bound — below it the sensor is bad
+    Max : LREAL; // plausibility upper bound — above it the sensor is bad
     MaxRate : LREAL;      // EU/s; <=0 disables rate check
     StuckBand : LREAL;    // EU deadband; <=0 disables stuck check
     StuckTime : LREAL;    // s frozen before stuck trips
-    Reset : BOOL;
-    CycleTime : LREAL;
+    Reset : BOOL; // rising edge acknowledges the latched Bad state
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
 END_VAR
 VAR_OUTPUT
-    Ok : BOOL;
-    Bad : BOOL;
-    Reason : DINT;
+    Ok : BOOL; // TRUE while the signal is plausible
+    Bad : BOOL; // latched TRUE when the sensor failed plausibility/stuck checks — ack with Reset
+    Reason : DINT; // failure code of the active/last failure — 0 none
     RateNow : LREAL;      // last computed EU/s
     StuckET : LREAL;      // s the value has been frozen
 END_VAR
@@ -374,22 +374,22 @@ END_TYPE
 //   StepTime/StepTgt/EV mirror FB_AtcProfile outputs for HMI reuse.
 FUNCTION_BLOCK FB_AtcSeq
 VAR_INPUT
-    STEPS : ARRAY[1..32] OF ST_AtcStep;
-    NUM_STEPS : DINT;
-    RUN : BOOL;
-    HOLD : BOOL;
-    RESET : BOOL;
+    STEPS : ARRAY[1..32] OF ST_AtcStep; // step table — write STEPS[i] members before RUN (condition, target, next-step link)
+    NUM_STEPS : DINT; // number of valid entries in STEPS
+    RUN : BOOL; // TRUE advances the sequence; FALSE pauses in place
+    HOLD : BOOL; // TRUE freezes step timers while staying in the current step
+    RESET : BOOL; // TRUE restarts the sequence at step 1
     StepDone : BOOL;      // advance signal for TIME<=0 steps
-    CycleTime : LREAL;
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
 END_VAR
 VAR_OUTPUT
     StepIdx : DINT;       // 0 idle, 1..NUM active
     StepTime : LREAL;     // s inside active step
     StepTgt : DINT;       // NEXT of active step
-    Done : BOOL;
-    Busy : BOOL;
-    EV : DWORD;
-    Err : BOOL;
+    Done : BOOL; // TRUE when the sequence ran to completion
+    Busy : BOOL; // TRUE while the sequence is stepping
+    EV : DWORD; // event/diagnostic bit-word of the active step — HMI mirror
+    Err : BOOL; // error flag — invalid step table or link
 END_VAR
 VAR
     runLast : BOOL;
@@ -463,19 +463,19 @@ END_FUNCTION_BLOCK
 // this block reports steady state only — predictable for FBD.
 FUNCTION_BLOCK FB_AtcAndon
 VAR_INPUT
-    Run : BOOL;
-    Warning : BOOL;
-    Alarm : BOOL;
-    Fault : BOOL;
-    Maintenance : BOOL;
-    Changeover : BOOL;
+    Run : BOOL; // machine running — drives the green light
+    Warning : BOOL; // warning condition — drives amber (with run)
+    Alarm : BOOL; // alarm condition — drives red and the buzzer
+    Fault : BOOL; // fault condition — drives red and the buzzer
+    Maintenance : BOOL; // maintenance mode — drives the blue light
+    Changeover : BOOL; // changeover in progress — drives amber
 END_VAR
 VAR_OUTPUT
-    Red : BOOL;
-    Amber : BOOL;
-    Green : BOOL;
-    Blue : BOOL;
-    Buzzer : BOOL;
+    Red : BOOL; // red stack-light output
+    Amber : BOOL; // amber stack-light output
+    Green : BOOL; // green stack-light output
+    Blue : BOOL; // blue stack-light output (maintenance)
+    Buzzer : BOOL; // buzzer output — TRUE while fault or alarm
 END_VAR
 VAR
     hi : BOOL;
@@ -504,11 +504,11 @@ FUNCTION_BLOCK FB_AtcRecipe
 VAR_INPUT
     WrSet : DINT;        // 0..15
     WrParam : DINT;      // 0..15
-    WrVal : LREAL;
-    WrStrobe : BOOL;
-    RdSet : DINT;
-    RdParam : DINT;
-    Clear : BOOL;
+    WrVal : LREAL; // value written into the store on a WrStrobe edge
+    WrStrobe : BOOL; // rising edge writes WrVal at RdSet/RdParam
+    RdSet : DINT; // recipe set index used for read and write
+    RdParam : DINT; // parameter index inside the set used for read and write
+    Clear : BOOL; // TRUE zeroes the whole recipe store
 END_VAR
 VAR_OUTPUT
     Val : LREAL;         // mem[RdSet,RdParam] (0 when invalid)
@@ -557,13 +557,13 @@ END_FUNCTION_BLOCK
 // own staging) if the load can't cycle fast.
 FUNCTION_BLOCK FB_AtcOnOff
 VAR_INPUT
-    PV : LREAL;
-    SP : LREAL;
+    PV : LREAL; // process value — the measured input
+    SP : LREAL; // setpoint — the target value
     Hyst : LREAL;        // total deadband width, EU
-    Enable : BOOL;
+    Enable : BOOL; // run enable — FALSE forces the output off
 END_VAR
 VAR_OUTPUT
-    Out : BOOL;
+    Out : BOOL; // TRUE = demand on (e.g. heater/valve open), with hysteresis around SP
 END_VAR
 VAR
     lo : LREAL;
@@ -592,11 +592,17 @@ END_FUNCTION_BLOCK
 // whose DenyMask always shows the true first cause.
 FUNCTION_BLOCK FB_AtcPermissive
 VAR_INPUT
-    P1 : BOOL; P2 : BOOL; P3 : BOOL; P4 : BOOL;
-    P5 : BOOL; P6 : BOOL; P7 : BOOL; P8 : BOOL;
+    P1 : BOOL;             // permissive input 1 — every P input must be TRUE
+    P2 : BOOL;             // permissive input 2
+    P3 : BOOL;             // permissive input 3
+    P4 : BOOL;             // permissive input 4
+    P5 : BOOL;             // permissive input 5
+    P6 : BOOL;             // permissive input 6
+    P7 : BOOL;             // permissive input 7
+    P8 : BOOL;             // permissive input 8
 END_VAR
 VAR_OUTPUT
-    Permit : BOOL;
+    Permit : BOOL; // TRUE only while every permissive input is TRUE
     DenyMask : DWORD;    // bit i-1 = permissive i denying
     FirstDeny : DINT;    // 1..8 lowest denying index, 0 = clear
 END_VAR
@@ -639,18 +645,18 @@ END_FUNCTION_BLOCK
 // gates; this block only arbitrates.
 FUNCTION_BLOCK FB_AtcMode
 VAR_INPUT
-    ReqAuto : BOOL;
-    ReqMan : BOOL;
-    ReqJog : BOOL;
-    ReqMaint : BOOL;
+    ReqAuto : BOOL; // request automatic mode — priority-arbitrated against the others
+    ReqMan : BOOL; // request manual mode
+    ReqJog : BOOL; // request jog mode
+    ReqMaint : BOOL; // request maintenance mode
 END_VAR
 VAR_OUTPUT
     Mode : DINT;         // 0 off, 1 auto, 2 man, 3 jog, 4 maint
-    Auto : BOOL;
-    Man : BOOL;
-    Jog : BOOL;
-    Maint : BOOL;
-    Changed : BOOL;
+    Auto : BOOL; // TRUE while automatic mode is active
+    Man : BOOL; // TRUE while manual mode is active
+    Jog : BOOL; // TRUE while jog mode is active
+    Maint : BOOL; // TRUE while maintenance mode is active
+    Changed : BOOL; // one-scan pulse when the active mode changes
 END_VAR
 VAR
     m : DINT;
@@ -686,7 +692,7 @@ VAR_INPUT
     DirIn : DINT;        // -1 / 0 / +1
     En : BOOL;           // deadman / jog enable
     MaxOn : LREAL;       // s; <=0 disables timeout
-    CycleTime : LREAL;
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
 END_VAR
 VAR_OUTPUT
     Out : BOOL;          // drive request this scan
@@ -733,14 +739,14 @@ END_FUNCTION_BLOCK
 // protocol layer; Err -> machine stop or degraded-mode request.
 FUNCTION_BLOCK FB_AtcWatchdog
 VAR_INPUT
-    Kick : BOOL;
+    Kick : BOOL; // life-sign input — must toggle/arrive within the timeout
     Timeout : LREAL;     // s allowed between edges
-    CycleTime : LREAL;
-    Reset : BOOL;
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
+    Reset : BOOL; // TRUE clears the latched timeout error
 END_VAR
 VAR_OUTPUT
-    OK : BOOL;
-    Err : BOOL;
+    OK : BOOL; // TRUE while kicks arrive in time
+    Err : BOOL; // TRUE when the kick timed out — comms/flow dead
     ET : LREAL;          // s since last Kick edge
 END_VAR
 VAR
@@ -771,13 +777,13 @@ END_FUNCTION_BLOCK
 // holds Q off; Duty>=1 holds Q on while En.
 FUNCTION_BLOCK FB_AtcBlinker
 VAR_INPUT
-    En : BOOL;
+    En : BOOL; // enable — FALSE forces Q off and rewinds the phase
     Rate : LREAL;        // Hz
     Duty : LREAL;        // 0..1 fraction of cycle Q is TRUE
-    CycleTime : LREAL;
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
 END_VAR
 VAR_OUTPUT
-    Q : BOOL;
+    Q : BOOL; // blinking output at Rate/Duty
     Phase : LREAL;       // 0..1 position inside current cycle
 END_VAR
 VAR
@@ -815,8 +821,8 @@ FUNCTION_BLOCK FB_AtcTotalizer
 VAR_INPUT
     Rate : LREAL;        // units per second (signed)
     K : LREAL;           // unit scale, default 1.0
-    CycleTime : LREAL;
-    Reset : BOOL;
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
+    Reset : BOOL; // TRUE zeroes the accumulated total
 END_VAR
 VAR_OUTPUT
     Total : LREAL;       // accumulated units
@@ -838,11 +844,11 @@ END_FUNCTION_BLOCK
 // slow or you want a true windowed mean. N<=1 passes In through.
 FUNCTION_BLOCK FB_AtcAvg
 VAR_INPUT
-    In : LREAL;
+    In : LREAL; // sample input — each scan adds one sample to the window
     N : DINT;            // window length, clamped 1..32
 END_VAR
 VAR_OUTPUT
-    Avg : LREAL;
+    Avg : LREAL; // mean of the samples inside the window
     Count : DINT;        // samples accumulated (<= N)
 END_VAR
 VAR
@@ -883,8 +889,8 @@ FUNCTION_BLOCK FB_AtcDemand
 VAR_INPUT
     Power : LREAL;       // kW (or any rate unit)
     Window : LREAL;      // s
-    CycleTime : LREAL;
-    Reset : BOOL;
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
+    Reset : BOOL; // TRUE clears the ring buffer / restarts the window
 END_VAR
 VAR_OUTPUT
     Demand : LREAL;      // windowed mean
@@ -938,15 +944,15 @@ END_FUNCTION_BLOCK
 // enable — independent of which controller produced AutoIn.
 FUNCTION_BLOCK FB_AtcOverride
 VAR_INPUT
-    AutoIn : LREAL;
-    ManIn : LREAL;
-    ManEn : BOOL;
+    AutoIn : LREAL; // controller/automatic value passed through when ManEn is FALSE
+    ManIn : LREAL; // manual value forced onto the output while ManEn
+    ManEn : BOOL; // TRUE selects ManIn, FALSE passes AutoIn
     TrackIn : LREAL;     // value to hold during release sync
 END_VAR
 VAR_OUTPUT
-    Out : LREAL;
+    Out : LREAL; // selected output value (manual or automatic)
     Tracking : BOOL;     // TRUE on the release-sync scan
-    Err : BOOL;
+    Err : BOOL; // error flag — invalid combination (see header)
 END_VAR
 VAR
     last : BOOL;
@@ -982,11 +988,11 @@ END_FUNCTION_BLOCK
 // straight to a hazard without the safety relay layer.
 FUNCTION_BLOCK FB_AtcTwoHand
 VAR_INPUT
-    Btn1 : BOOL;
-    Btn2 : BOOL;
+    Btn1 : BOOL; // first push-button input
+    Btn2 : BOOL; // second push-button input
     MaxGap : LREAL;      // s allowed between the two presses
-    CycleTime : LREAL;
-    Reset : BOOL;
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
+    Reset : BOOL; // TRUE re-arms the permit after release/fault
 END_VAR
 VAR_OUTPUT
     Out : BOOL;          // permit while both held after valid press
@@ -1041,14 +1047,17 @@ END_FUNCTION_BLOCK
 FUNCTION_BLOCK FB_AtcShift
 VAR_INPUT
     TOD : LREAL;          // s since local midnight [0,86400)
-    Enable : BOOL;
-    S1Start : LREAL; S1End : LREAL;
-    S2Start : LREAL; S2End : LREAL;
-    S3Start : LREAL; S3End : LREAL;
+    Enable : BOOL; // run enable — FALSE reports shift 0/off
+    S1Start : LREAL;       // shift-1 start in seconds-of-day
+    S1End : LREAL;         // shift-1 end in seconds-of-day
+    S2Start : LREAL;       // shift-2 start in seconds-of-day
+    S2End : LREAL;         // shift-2 end in seconds-of-day
+    S3Start : LREAL;       // shift-3 start in seconds-of-day
+    S3End : LREAL;         // shift-3 end in seconds-of-day
 END_VAR
 VAR_OUTPUT
     Shift : INT;          // 0 = between shifts, 1..3
-    InShift : BOOL;
+    InShift : BOOL; // TRUE while the current time is inside a shift
     ShiftStart : BOOL;    // pulse: entered a shift this scan
     ShiftEnd : BOOL;      // pulse: left a shift this scan
     Elapsed : LREAL;      // s since shift start (TOD domain)
@@ -1130,8 +1139,8 @@ END_FUNCTION_BLOCK
 // TempAlarm latches after WarmTime s warm; Ack clears both.
 FUNCTION_BLOCK FB_AtcDefrost
 VAR_INPUT
-    Enable : BOOL;
-    DoorOpen : BOOL;
+    Enable : BOOL; // run enable — FALSE stops the fridge/defrost logic
+    DoorOpen : BOOL; // door contact — TRUE while the door is open
     Warm : BOOL;          // cooler temp above alarm threshold
     Ack : BOOL;           // alarm acknowledge
     DefrostEvery : LREAL; // s between defrost starts (compressor time)
@@ -1139,15 +1148,15 @@ VAR_INPUT
     MinOff : LREAL;       // s compressor off after defrost
     DoorAlarmTime : LREAL;// s door ajar while fridge runs
     WarmTime : LREAL;     // s warm before TempAlarm
-    CycleTime : LREAL;
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
 END_VAR
 VAR_OUTPUT
     Fridge : BOOL;        // compressor enable
-    DefrostHeat : BOOL;
-    InDefrost : BOOL;
-    DoorAlarm : BOOL;
-    TempAlarm : BOOL;
-    DefrostCount : DINT;
+    DefrostHeat : BOOL; // defrost heater output — TRUE during the defrost phase
+    InDefrost : BOOL; // TRUE while a defrost cycle is running
+    DoorAlarm : BOOL; // latched TRUE when the door stays open too long — ack with Ack
+    TempAlarm : BOOL; // latched TRUE when warm too long — ack with Ack
+    DefrostCount : DINT; // defrost cycles completed since reset
 END_VAR
 VAR
     coolT : LREAL;
@@ -1218,11 +1227,11 @@ END_FUNCTION_BLOCK
 FUNCTION_BLOCK FB_AtcZoneBalance
 VAR_INPUT
     MasterErr : LREAL;   // master PV - SP, degC
-    Enable : BOOL;
+    Enable : BOOL; // run enable — rising edge starts bumpless at trim 0
     Gain : LREAL;       // trim per degC of master error
     TrimMax : LREAL;    // |trim| limit, degC
     RateMax : LREAL;    // max |dTrim/dt|, degC/s (0 = unlimited)
-    CycleTime : LREAL;
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
 END_VAR
 VAR_OUTPUT
     TrimOut : LREAL;    // add to slave SPs
@@ -1277,12 +1286,12 @@ VAR_INPUT
     SettleTime : LREAL; // s valve-closed settle before sampling
     SampleTime : LREAL; // s pressure-rise sampling window
     MaxRise : LREAL;    // max dP/dt for 'dry' (pressure/s)
-    CycleTime : LREAL;
-    Reset : BOOL;
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
+    Reset : BOOL; // TRUE aborts/restarts the endpoint test
 END_VAR
 VAR_OUTPUT
     ValveCmd : BOOL;    // TRUE = open; FALSE = isolate
-    Testing : BOOL;
+    Testing : BOOL; // TRUE while an endpoint test is running
     Result : INT;       // 0 none, 1 dry, 2 wet
     RiseRate : LREAL;   // measured dP/dt over the window
 END_VAR
@@ -1342,9 +1351,9 @@ VAR_INPUT
     Demand : LREAL;      // required capacity, units of one stage
     NumUnits : INT;      // identical staged units, 1..8
     StageDelay : LREAL;  // s between stage changes
-    Enable : BOOL;
-    CycleTime : LREAL;
-    Reset : BOOL;
+    Enable : BOOL; // run enable — FALSE stops all stages
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
+    Reset : BOOL; // TRUE clears hours/fault state and restarts rotation
 END_VAR
 VAR_OUTPUT
     Stage : ARRAY[1..8] OF BOOL; // stage i commanded on
@@ -1428,15 +1437,15 @@ VAR_INPUT
     Enable : BOOL;      // machine running (hours accumulate)
     LifeLimit : DINT;   // rated cycles before change due (<=0 = off)
     WarnPct : LREAL;    // % used where Warn asserts (e.g. 80)
-    CycleTime : LREAL;
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
     Reset : BOOL;       // tool changed -> clear counters
 END_VAR
 VAR_OUTPUT
-    Cycles : DINT;
-    Hours : LREAL;
+    Cycles : DINT; // cycles used since the last tool change/reset
+    Hours : LREAL; // run hours since the last tool change/reset
     PctUsed : LREAL;    // 0..100+, -1 when LifeLimit<=0
-    Warn : BOOL;
-    Due : BOOL;
+    Warn : BOOL; // TRUE once usage passes WarnPct percent of the life limit
+    Due : BOOL; // latched TRUE at the life limit — tool change due, clear with Reset
 END_VAR
 VAR
     cycLast : BOOL;
@@ -1466,18 +1475,18 @@ END_FUNCTION_BLOCK
 // operator/HMI to home after power-up or fault.
 FUNCTION_BLOCK FB_AtcSoftLimit
 VAR_INPUT
-    Pos : LREAL;
-    MinPos : LREAL;
-    MaxPos : LREAL;
+    Pos : LREAL; // position to supervise
+    MinPos : LREAL; // software limit lower bound
+    MaxPos : LREAL; // software limit upper bound
     Homed : BOOL;       // homing complete (from drive/PLC logic)
     Enable : BOOL;      // axis enabled / motion permitted
     Reset : BOOL;       // clear latched Fault
 END_VAR
 VAR_OUTPUT
     PosValid : BOOL;    // position trusted (Homed)
-    InWindow : BOOL;
-    OverPos : BOOL;
-    UnderPos : BOOL;
+    InWindow : BOOL; // TRUE while Pos is inside [MinPos, MaxPos]
+    OverPos : BOOL; // TRUE while Pos is above MaxPos
+    UnderPos : BOOL; // TRUE while Pos is below MinPos
     Fault : BOOL;       // latched window violation
     NeedHome : BOOL;    // enabled but not homed
 END_VAR
@@ -1506,14 +1515,14 @@ END_FUNCTION_BLOCK
 // immediately) — the standard temp-deviation alarm for batch records.
 FUNCTION_BLOCK FB_AtcDeviation
 VAR_INPUT
-    PV : LREAL;
-    SP : LREAL;
+    PV : LREAL; // process value — the measured input
+    SP : LREAL; // setpoint — the target the deviation band centers on
     Band : LREAL;       // allowed |PV-SP|, EU
     OnDelay : LREAL;    // s in deviation before Alarm
     OffDelay : LREAL;   // s in band before clear (<=0 immediate)
-    Enable : BOOL;
-    CycleTime : LREAL;
-    Reset : BOOL;
+    Enable : BOOL; // run enable — FALSE holds the alarm off
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
+    Reset : BOOL; // TRUE clears the latched deviation alarm
 END_VAR
 VAR_OUTPUT
     Dev : BOOL;         // instantaneous out-of-band
@@ -1555,12 +1564,12 @@ END_FUNCTION_BLOCK
 // No bypass by design — wire safety contacts, not logic tricks.
 FUNCTION_BLOCK FB_AtcDualChannel
 VAR_INPUT
-    In1 : BOOL;
-    In2 : BOOL;
+    In1 : BOOL; // safety channel 1 input
+    In2 : BOOL; // safety channel 2 input
     MismatchTime : LREAL; // s of disagreement before Fault
-    Enable : BOOL;
-    CycleTime : LREAL;
-    Reset : BOOL;
+    Enable : BOOL; // run enable — FALSE forces the safe state
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
+    Reset : BOOL; // TRUE clears the latched discrepancy fault
 END_VAR
 VAR_OUTPUT
     Agree : BOOL;      // channels currently equal
@@ -1600,7 +1609,7 @@ FUNCTION_BLOCK FB_AtcMuting
 VAR_INPUT
     SafeIn : BOOL;       // protective device clear (TRUE = clear)
     MutingActive : BOOL; // material/vacuum authorising the mute
-    Enable : BOOL;
+    Enable : BOOL; // run enable — FALSE disables muting supervision
     CycleTime : LREAL;   // unused, kept for interface symmetry
 END_VAR
 VAR_OUTPUT
@@ -1626,9 +1635,9 @@ VAR_INPUT
     Cmd : BOOL;          // valve command (TRUE = open/energise)
     Fb : BOOL;           // valve feedback (TRUE = open/energised)
     FbDelay : LREAL;     // s allowed for feedback to follow
-    Enable : BOOL;
-    CycleTime : LREAL;
-    Reset : BOOL;
+    Enable : BOOL; // run enable — FALSE forces the valve command off
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
+    Reset : BOOL; // TRUE clears the latched feedback fault
 END_VAR
 VAR_OUTPUT
     Fault : BOOL;        // latched Cmd/Fb mismatch
@@ -1662,9 +1671,9 @@ END_FUNCTION_BLOCK
 // substitutes a caller default when Bad.
 FUNCTION_BLOCK FB_AtcVote
 VAR_INPUT
-    V1 : LREAL;
-    V2 : LREAL;
-    V3 : LREAL;
+    V1 : LREAL; // measurement of probe 1
+    V2 : LREAL; // measurement of probe 2
+    V3 : LREAL; // measurement of probe 3
     Band : LREAL;        // max allowed spread, EU
     UseDefault : BOOL;   // substitute DefV when Bad
     DefV : LREAL;        // fallback value
@@ -1704,9 +1713,15 @@ END_FUNCTION_BLOCK
 // LockedCount / FirstLock feed the HMI "which lock is still on".
 FUNCTION_BLOCK FB_AtcLoto
 VAR_INPUT
-    L1 : BOOL; L2 : BOOL; L3 : BOOL; L4 : BOOL;
-    L5 : BOOL; L6 : BOOL; L7 : BOOL; L8 : BOOL;
-    Enable : BOOL;
+    L1 : BOOL;             // lock 1 state — TRUE while locked
+    L2 : BOOL;             // lock 2 state
+    L3 : BOOL;             // lock 3 state
+    L4 : BOOL;             // lock 4 state
+    L5 : BOOL;             // lock 5 state
+    L6 : BOOL;             // lock 6 state
+    L7 : BOOL;             // lock 7 state
+    L8 : BOOL;             // lock 8 state
+    Enable : BOOL; // run enable — FALSE disables the supervision
 END_VAR
 VAR_OUTPUT
     Permit : BOOL;        // all locks released
@@ -1731,16 +1746,16 @@ END_FUNCTION_BLOCK
 // disables the clamp and the flag). Zero-detect for empty-bin logic.
 FUNCTION_BLOCK FB_AtcCounter
 VAR_INPUT
-    Up : BOOL;
-    Down : BOOL;
+    Up : BOOL; // count-up input — rising edges increment (level input, edge-detected inside)
+    Down : BOOL; // count-down input — rising edges decrement
     Preset : DINT;      // count target (<=0 = no preset)
-    Enable : BOOL;
-    Reset : BOOL;
+    Enable : BOOL; // run enable — FALSE inhibits counting
+    Reset : BOOL; // TRUE zeroes the count
 END_VAR
 VAR_OUTPUT
-    Count : DINT;
-    AtPreset : BOOL;
-    Zero : BOOL;
+    Count : DINT; // current count, clamped to [0, Preset]
+    AtPreset : BOOL; // TRUE while Count >= Preset
+    Zero : BOOL; // TRUE while Count = 0 — empty-bin logic
 END_VAR
 VAR
     upL : BOOL;
@@ -1770,17 +1785,17 @@ END_FUNCTION_BLOCK
 // for OffDelay s. RateNow is EU/s (signed). First scan RateNow = 0.
 FUNCTION_BLOCK FB_AtcRateAlarm
 VAR_INPUT
-    PV : LREAL;
+    PV : LREAL; // process value whose rate-of-change is supervised
     MaxRate : LREAL;    // |EU/s| limit (<=0 disables alarming)
     OnDelay : LREAL;    // s over-rate before Alarm
     OffDelay : LREAL;   // s in-rate before clear (<=0 immediate)
-    Enable : BOOL;
-    CycleTime : LREAL;
-    Reset : BOOL;
+    Enable : BOOL; // run enable — FALSE holds the alarm off
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
+    Reset : BOOL; // TRUE clears the latched rate alarm
 END_VAR
 VAR_OUTPUT
     RateNow : LREAL;    // signed dPV/dt, EU/s
-    Alarm : BOOL;
+    Alarm : BOOL; // latched TRUE when |dPV/dt| stayed above MaxRate for OnDelay seconds
     ET : LREAL;         // s continuously over-rate
 END_VAR
 VAR
@@ -1821,14 +1836,14 @@ END_FUNCTION_BLOCK
 // delay over the first Delay seconds). Delay > 512*CycleTime clamps.
 FUNCTION_BLOCK FB_AtcDelay
 VAR_INPUT
-    In : LREAL;
+    In : LREAL; // input value to delay
     Delay : LREAL;      // s
-    CycleTime : LREAL;
-    Enable : BOOL;
-    Reset : BOOL;
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
+    Enable : BOOL; // run enable — FALSE passes In straight through
+    Reset : BOOL; // TRUE clears the ring buffer (output restarts at In)
 END_VAR
 VAR_OUTPUT
-    Out : LREAL;
+    Out : LREAL; // input delayed by Delay seconds
     Filled : BOOL;      // ring holds >= requested delay
 END_VAR
 VAR
@@ -1875,18 +1890,18 @@ END_FUNCTION_BLOCK
 // Enable=FALSE or Reset holds position and zeroes velocity.
 FUNCTION_BLOCK FB_AtcRamp
 VAR_INPUT
-    Target : LREAL;
+    Target : LREAL; // target position the ramp moves to
     MaxVel : LREAL;     // units/s (<=0 -> treated as 1)
     MaxAcc : LREAL;     // units/s^2 (<=0 -> treated as 1)
-    Enable : BOOL;
-    CycleTime : LREAL;
-    Reset : BOOL;
+    Enable : BOOL; // run enable — FALSE holds position and zeroes velocity
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
+    Reset : BOOL; // TRUE holds position and zeroes velocity
 END_VAR
 VAR_OUTPUT
-    Pos : LREAL;
-    Vel : LREAL;
-    Moving : BOOL;
-    Done : BOOL;
+    Pos : LREAL; // current ramp position
+    Vel : LREAL; // current ramp velocity
+    Moving : BOOL; // TRUE while the ramp is moving
+    Done : BOOL; // TRUE while at rest on target
 END_VAR
 VAR
     dist : LREAL;
@@ -1971,11 +1986,11 @@ VAR_INPUT
     FlowB : LREAL;      // master flow (units/s)
     Ratio : LREAL;      // A per unit B
     Bias : LREAL;       // constant trim, same units as FlowA
-    Enable : BOOL;
+    Enable : BOOL; // run enable — FALSE outputs 0
 END_VAR
 VAR_OUTPUT
-    FlowA : LREAL;
-    Total : LREAL;
+    FlowA : LREAL; // slaved flow setpoint = FlowB * Ratio + Bias
+    Total : LREAL; // totalized throughput
 END_VAR
     IF Enable THEN
         FlowA := FlowB * Ratio + Bias;
@@ -1991,8 +2006,8 @@ END_FUNCTION_BLOCK
 // re-enable does not re-fire on a held input.
 FUNCTION_BLOCK FB_AtcEdge
 VAR_INPUT
-    I : BOOL;
-    Enable : BOOL;
+    I : BOOL; // input signal whose edges are detected
+    Enable : BOOL; // run enable — the level is still tracked while disabled
 END_VAR
 VAR_OUTPUT
     Q : BOOL;    // rising edge pulse (one scan)
@@ -2016,13 +2031,13 @@ END_FUNCTION_BLOCK
 // wall-clock, or a counter scaled to the day).
 FUNCTION_BLOCK FB_AtcWindow
 VAR_INPUT
-    In : BOOL;
+    In : BOOL; // enable input — ANDed with the time window
     TOD : LREAL;       // current time-of-day, same units as bounds
-    StartT : LREAL;
-    EndT : LREAL;
+    StartT : LREAL; // window start in seconds-of-day (wraps midnight when StartT > EndT)
+    EndT : LREAL; // window end in seconds-of-day
 END_VAR
 VAR_OUTPUT
-    Q : BOOL;
+    Q : BOOL; // TRUE while In is TRUE and the time is inside the window
     Active : BOOL;     // inside the window regardless of In
 END_VAR
 VAR
@@ -2054,16 +2069,16 @@ END_TYPE
 // before calling (aggregate inputs are member-bound, like SEG tables).
 FUNCTION_BLOCK FB_AtcCam
 VAR_INPUT
-    X : LREAL;
+    X : LREAL; // input position along the cam table
     NPTS : INT;                 // active points, 2..8
-    Enable : BOOL;
+    Enable : BOOL; // run enable — FALSE outputs the start value
 END_VAR
 VAR_OUTPUT
-    Y : LREAL;
+    Y : LREAL; // interpolated cam output at X
     Sat : BOOL;                 // X outside table range
 END_VAR
 VAR_INPUT
-    PTS : ARRAY[1..8] OF ST_AtcCamPt;
+    PTS : ARRAY[1..8] OF ST_AtcCamPt; // cam table — write PTS[i].X/.Y members before calling
 END_VAR
 VAR
     i : INT;

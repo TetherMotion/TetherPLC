@@ -18,57 +18,57 @@
 // <name>_STATE is the actual entity state, on either transport.
 FUNCTION_BLOCK FB_HaSync
 VAR_INPUT
-    Execute : BOOL;
+    Execute : BOOL; // run enable — the entity syncs only while TRUE
     CycleTime : LREAL;       // MQTT scan time (s)
     // ---- MQTT link ----
-    Dev : STRING[31];
-    Host : STRING[63];
-    Port : UDINT;
-    User : STRING[63];
-    Pass : STRING[127];
-    MqttVer : UDINT;
+    Dev : STRING[31]; // HA device name for MQTT discovery grouping
+    Host : STRING[63]; // broker host — ws/wss may append a '/path' suffix (default /mqtt)
+    Port : UDINT; // broker port — 0 = scheme default (1883 tcp, 8883 ssl)
+    User : STRING[63]; // broker username — empty = anonymous
+    Pass : STRING[127]; // broker password or access token
+    MqttVer : UDINT; // MQTT protocol version: 3 = 3.1.1, 5 = MQTT 5
     Transport : UDINT;       // 0 auto,1 tcp,2 ssl,3 ws,4 wss
-    UseTls : BOOL;
-    TlsInsecure : BOOL;
-    HbS : UDINT;
+    UseTls : BOOL; // TLS-encrypt the connection
+    TlsInsecure : BOOL; // skip certificate verification (testing only!)
+    HbS : UDINT; // heartbeat seconds — re-publish state periodically, 0 = on change only
     // ---- REST link ----
-    HaHost : STRING[63];
+    HaHost : STRING[63]; // Home Assistant server host for the REST fallback link
     HaPort : UDINT;          // 0 -> 8123
-    HaToken : STRING[255];
+    HaToken : STRING[255]; // long-lived access token for the REST fallback link
     HaCycle : TIME;          // poll period (0 -> 1 s)
     // ---- entity ----
-    En : BOOL;
+    En : BOOL; // enable the entity — FALSE = no discovery, no sync
     Kind : UDINT;            // 0..7
-    ObjId : STRING[31];
+    ObjId : STRING[31]; // entity object id for MQTT discovery/state topics
     EntityId : STRING[63];   // domain.object_id (REST path)
     Topic : STRING[127];     // kind 7 statestream topic (MQTT)
-    Name : STRING[31];
-    Unit : STRING[15];
-    DevCls : STRING[31];
-    StatCls : STRING[31];
-    Icon : STRING[31];
+    Name : STRING[31]; // display name in HA — empty = ObjId
+    Unit : STRING[15]; // unit of measurement — HA validates it against DevCls
+    DevCls : STRING[31];     // HA device_class attribute (temperature, ...)
+    StatCls : STRING[31];    // HA state_class attribute (measurement, ...)
+    Icon : STRING[31];       // mdi icon attribute
     Prec : DINT;             // suggested_display_precision; <0 omit
-    MinV : LREAL;
-    MaxV : LREAL;
-    StepV : LREAL;
+    MinV : LREAL; // number lower bound (kind 3)
+    MaxV : LREAL; // number upper bound (kind 3)
+    StepV : LREAL; // number step granularity (kind 3)
     // ---- values / requests ----
-    Value : LREAL;
-    BVal : BOOL;
-    Txt : STRING[63];
+    Value : LREAL; // desired analog value PLC->HA — copied on change only
+    BVal : BOOL; // desired bool state PLC->HA — copied on change only; read OutBVal for the actual state
+    Txt : STRING[63]; // desired text PLC->HA — copied on change only
     Read : BOOL;             // force an immediate read
     Write : BOOL;            // force a state write (readout)
     Command : BOOL;          // send a service command
     Link : UDINT;            // 0 auto, 1 mqtt, 2 api
 END_VAR
 VAR_OUTPUT
-    Connected : BOOL;
+    Connected : BOOL; // TRUE while the broker connection is up
     Active : UDINT;          // 1 = mqtt, 2 = api
-    Err : BOOL;
-    ErrId : UDINT;
-    OutValue : LREAL;
-    OutBVal : BOOL;
-    OutTxt : STRING[63];
-    StateTxt : STRING[127];
+    Err : BOOL; // TRUE when the last operation failed
+    ErrId : UDINT; // error code of the last failure — 0 = none
+    OutValue : LREAL; // actual analog value as HA knows it — wire this for HA->PLC inputs
+    OutBVal : BOOL; // actual bool state as HA knows it — can differ from BVal after HA-side changes; wire this for HA->PLC inputs
+    OutTxt : STRING[63]; // actual text state as HA knows it
+    StateTxt : STRING[127]; // raw HA state string
 END_VAR
 VAR
     mq : FB_HaEntity;

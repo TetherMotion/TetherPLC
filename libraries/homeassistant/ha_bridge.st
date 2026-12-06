@@ -66,7 +66,7 @@
 // LREAL -> "123.456" (3 decimals, no exponent)
 FUNCTION F_HaRealStr : STRING[24]
 VAR_INPUT
-    f : LREAL;
+    f : LREAL; // analog value to format as decimal text
 END_VAR
 VAR
     neg : BOOL;
@@ -112,7 +112,7 @@ END_FUNCTION
 // DINT -> decimal string (discovery numeric fields)
 FUNCTION F_HaIntStr : STRING[16]
 VAR_INPUT
-    v : DINT;
+    v : DINT; // integer value to format as decimal text
 END_VAR
 VAR
     neg : BOOL;
@@ -139,7 +139,7 @@ END_FUNCTION
 // stops at first non-numeric; invalid -> 0.0
 FUNCTION F_HaStrReal : LREAL
 VAR_INPUT
-    s : STRING[63];
+    s : STRING[63]; // numeric text to parse — '12.5' -> 12.5
 END_VAR
 VAR
     i : DINT;
@@ -190,8 +190,8 @@ END_FUNCTION
 // ('a/#' does NOT match bare 'a' — edge case, documented.)
 FUNCTION F_HaTopicMatch : BOOL
 VAR_INPUT
-    flt : STRING[127];
-    topic : STRING[127];
+    flt : STRING[127]; // subscription filter — a trailing '#' matches one topic level
+    topic : STRING[127]; // received topic to test against the filter
 END_VAR
 VAR
     fi : DINT;
@@ -276,40 +276,40 @@ END_TYPE
 // ======================= FB_HaBridge ==============================
 FUNCTION_BLOCK FB_HaBridge
 VAR_INPUT
-    Execute : BOOL;
-    CycleTime : LREAL;
-    Dev : STRING[31];
-    Host : STRING[63];
-    Port : UDINT;
+    Execute : BOOL; // run enable — the bridge only communicates while TRUE
+    CycleTime : LREAL; // scan period hint in seconds (reconnect/publish pacing)
+    Dev : STRING[31]; // HA device name — every channel groups under it in the HA UI
+    Host : STRING[63]; // broker host — ws/wss may append a '/path' suffix (default /mqtt)
+    Port : UDINT; // broker port — 0 = scheme default (1883 tcp, 8883 ssl)
     User : STRING[63];        // broker username ('' = anonymous)
     Pass : STRING[127];       // broker password
     ClientId : STRING[63];    // '' = service auto id
     ConnectMs : UDINT;        // connect timeout ms; 0 -> 5000
     MqttVer : UDINT;          // 3 = MQTT 3.1.1, 5 = MQTT 5
     Transport : UDINT;       // 0=auto 1=tcp 2=ssl 3=ws 4=wss
-    KeepAlive : UDINT;
-    Clean : BOOL;
-    UseTls : BOOL;
-    TlsInsecure : BOOL;
-    TlsCaFile : STRING[63];
-    TlsCertFile : STRING[63];
-    TlsKeyFile : STRING[63];
-    WillTopic : STRING[127];
-    WillMsg : STRING[127];
-    WillQoS : UDINT;
-    WillRetain : BOOL;
+    KeepAlive : UDINT; // keepalive seconds — 0 = 60; broker drops silent clients after 1.5x
+    Clean : BOOL; // clean session — TRUE discards queued broker state on connect
+    UseTls : BOOL; // TLS-encrypt the connection
+    TlsInsecure : BOOL; // skip certificate verification (testing only!)
+    TlsCaFile : STRING[63]; // CA certificate path for broker verification
+    TlsCertFile : STRING[63]; // client certificate path (mutual TLS)
+    TlsKeyFile : STRING[63]; // client private key path (mutual TLS)
+    WillTopic : STRING[127]; // last-will topic — empty = none
+    WillMsg : STRING[127]; // last-will payload
+    WillQoS : UDINT; // last-will QoS 0/1/2
+    WillRetain : BOOL; // retain the last-will message
     BackoffMin : UDINT;   // ms; 0 -> service default
     BackoffMax : UDINT;   // ms; 0 -> service default
     HbS : UDINT;          // heartbeat seconds; 0 = change-only
 END_VAR
 VAR_OUTPUT
-    Connected : BOOL;
-    Err : BOOL;
-    ErrId : UDINT;
-    Hdl : UDINT;
+    Connected : BOOL; // TRUE while the broker connection is up
+    Err : BOOL; // TRUE when the last operation failed
+    ErrId : UDINT; // error code of the last failure — 0 = none
+    Hdl : UDINT; // MQTT service handle — diagnostics only
     State : DINT;         // 0 down, 1 up
-    TxCnt : UDINT;
-    RxCnt : UDINT;
+    TxCnt : UDINT; // published message counter
+    RxCnt : UDINT; // received message counter
 END_VAR
 VAR
     CHAN : ARRAY[1..16] OF ST_HaChan;

@@ -22,7 +22,7 @@
 // LREAL -> "123.456" (3 decimals, no exponent)
 FUNCTION F_HaApiRealStr : STRING[24]
 VAR_INPUT
-    f : LREAL;
+    f : LREAL; // analog value to format as decimal text
 END_VAR
 VAR
     neg : BOOL;
@@ -66,7 +66,7 @@ END_FUNCTION
 // DINT -> decimal string
 FUNCTION F_HaApiIntStr : STRING[16]
 VAR_INPUT
-    v : DINT;
+    v : DINT; // integer value to format as decimal text
 END_VAR
 VAR
     neg : BOOL;
@@ -92,7 +92,7 @@ END_FUNCTION
 // string -> JSON string literal (double quotes escaped)
 FUNCTION F_HaApiJsonStr : STRING[127]
 VAR_INPUT
-    s : STRING[63];
+    s : STRING[63]; // string to escape for embedding in JSON
 END_VAR
 VAR
     i : DINT;
@@ -115,9 +115,9 @@ END_FUNCTION
 // append `"key":"val"` to a JSON attribute fragment
 FUNCTION F_HaApiAttrStr : STRING[255]
 VAR_INPUT
-    acc : STRING[255];
-    key : STRING[31];
-    val : STRING[31];
+    acc : STRING[255]; // accumulated attributes JSON fragment the pair is appended to
+    key : STRING[31]; // attribute name
+    val : STRING[31]; // attribute value
 END_VAR
 VAR
     o : STRING[255];
@@ -139,9 +139,9 @@ END_FUNCTION
 // append `"key":<n>` (n < 0 = omit)
 FUNCTION F_HaApiAttrNum : STRING[255]
 VAR_INPUT
-    acc : STRING[255];
-    key : STRING[31];
-    val : DINT;
+    acc : STRING[255]; // accumulated attributes JSON fragment the pair is appended to
+    key : STRING[31]; // attribute name
+    val : DINT; // attribute value
 END_VAR
 VAR
     o : STRING[255];
@@ -162,10 +162,10 @@ END_FUNCTION
 // ======================= FB_HaApiEntity ============================
 FUNCTION_BLOCK FB_HaApiEntity
 VAR_INPUT
-    Execute : BOOL;
+    Execute : BOOL; // run enable — polls and commands only run while TRUE
     Cycle : TIME;            // read poll period (0 -> 1 s)
     Timeout : TIME;          // per-exchange deadline (0 -> 5 s)
-    Host : STRING[63];
+    Host : STRING[63]; // Home Assistant server host (http:// only)
     Port : UDINT;            // 0 -> 8123
     Token : STRING[255];     // long-lived access token
     Entity : STRING[63];     // domain.object_id
@@ -173,31 +173,31 @@ VAR_INPUT
     Domain : STRING[31];     // command domain override ('' = entity prefix)
     Service : STRING[31];    // command service override ('' = from Kind)
     // ---- desired values (PLC -> HA) ----
-    Value : LREAL;
-    BVal : BOOL;
-    Txt : STRING[63];
+    Value : LREAL; // desired analog value — written by Write/Command
+    BVal : BOOL; // desired bool state — written by Write/Command (TRUE = on)
+    Txt : STRING[63]; // desired text/state string — written by Write/Command
     // ---- request pulses ----
     Read : BOOL;             // rising edge: force an immediate GET
     Write : BOOL;            // rising edge: POST /api/states (readout)
     Command : BOOL;          // rising edge: POST /api/services
     Events : BOOL;           // level: /api/websocket state_changed subscription
     // ---- readout metadata (attributes on Write) ----
-    Unit : STRING[15];
-    DevCls : STRING[31];
-    StatCls : STRING[31];
-    Icon : STRING[31];
+    Unit : STRING[15]; // unit_of_measurement attribute attached to written states
+    DevCls : STRING[31]; // device_class attribute attached to written states
+    StatCls : STRING[31]; // state_class attribute attached to written states
+    Icon : STRING[31]; // mdi icon attribute attached to written states
     Prec : DINT;             // suggested_display_precision; <0 = omit
 END_VAR
 VAR_OUTPUT
     Connected : BOOL;        // last exchange 2xx
-    Busy : BOOL;
-    Done : BOOL;
-    Err : BOOL;
-    ErrId : UDINT;
-    HttpCode : DINT;
-    OutValue : LREAL;
-    OutBVal : BOOL;
-    OutTxt : STRING[63];
+    Busy : BOOL; // TRUE while an HTTP exchange is in flight
+    Done : BOOL; // one-scan pulse when an exchange completes
+    Err : BOOL; // TRUE when the last exchange failed
+    ErrId : UDINT; // error code of the last failure — 0 = none
+    HttpCode : DINT; // HTTP status of the last response (200/201 = ok)
+    OutValue : LREAL; // numeric parse of the current HA state — wire this for HA->PLC inputs
+    OutBVal : BOOL; // bool parse of the current HA state (on/true -> TRUE) — wire this for HA->PLC inputs
+    OutTxt : STRING[63]; // current HA state string (truncated to 63 chars)
     StateTxt : STRING[127];  // raw HA state string
     ReqCnt : UDINT;          // completed exchanges (read + command + write)
     EvtPulse : BOOL;         // one-scan pulse: event-driven state update

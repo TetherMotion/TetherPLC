@@ -22,8 +22,8 @@ VAR_INPUT
     Execute : BOOL;       // call every scan
     CycleTime : LREAL;    // s; <=0 -> 0.01
     Push : BOOL;          // rising edge = store TopicIn/PayloadIn
-    TopicIn : STRING[127];
-    PayloadIn : STRING[255];
+    TopicIn : STRING[127]; // topic stored with the pushed entry
+    PayloadIn : STRING[255]; // payload stored with the pushed entry
 END_VAR
 VAR_OUTPUT
     Count : UDINT;        // entries stored (<= 32)

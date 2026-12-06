@@ -20,31 +20,31 @@ VAR_INPUT
     Execute : BOOL;         // run level: rise=connect, fall=disconnect
     Host : STRING[63];      // ws/wss may append '/path' (def /mqtt)
     Port : UDINT;           // 0 -> scheme default
-    User : STRING[63];
-    Pass : STRING[127];
+    User : STRING[63]; // broker username — empty = anonymous
+    Pass : STRING[127]; // broker password or access token
     ClientId : STRING[63];  // '' = service auto id
     ConnectMs : UDINT;      // 0 -> 5000
     MqttVer : UDINT;        // 3 = 3.1.1, 5 = MQTT5
     Transport : UDINT;      // 0 auto,1 tcp,2 ssl,3 ws,4 wss
     KeepAlive : UDINT;      // 0 -> 60 s
-    Clean : BOOL;
-    UseTls : BOOL;
-    TlsInsecure : BOOL;
-    TlsCaFile : STRING[63];
-    TlsCertFile : STRING[63];
-    TlsKeyFile : STRING[63];
-    WillTopic : STRING[127];
-    WillMsg : STRING[255];
-    WillQoS : UDINT;
-    WillRetain : BOOL;
+    Clean : BOOL; // clean session — TRUE discards queued broker state on connect
+    UseTls : BOOL; // TLS-encrypt the connection
+    TlsInsecure : BOOL; // skip certificate verification (testing only!)
+    TlsCaFile : STRING[63]; // CA certificate path for broker verification
+    TlsCertFile : STRING[63]; // client certificate path (mutual TLS)
+    TlsKeyFile : STRING[63]; // client private key path (mutual TLS)
+    WillTopic : STRING[127]; // last-will topic — empty = none
+    WillMsg : STRING[255]; // last-will payload
+    WillQoS : UDINT; // last-will QoS 0/1/2
+    WillRetain : BOOL; // retain the last-will message
     BackoffMin : UDINT;     // ms; 0 -> service default 1000
     BackoffMax : UDINT;     // ms; 0 -> service default 30000
 END_VAR
 VAR_OUTPUT
-    Connected : BOOL;
-    Err : BOOL;
-    ErrId : UDINT;
-    Hdl : UDINT;
+    Connected : BOOL; // TRUE while the broker connection is up
+    Err : BOOL; // TRUE when the last operation failed
+    ErrId : UDINT; // error code of the last failure — 0 = none
+    Hdl : UDINT; // connection handle — feed it to the Tx/Rx/Sub blocks
     State : DINT;           // 0 down, 1 up
 END_VAR
 VAR
@@ -129,17 +129,17 @@ END_FUNCTION_BLOCK
 // 1-scan pulses; STATUS carries the service return code.
 FUNCTION_BLOCK FB_MqttTx
 VAR_INPUT
-    Execute : BOOL;
+    Execute : BOOL; // rising edge publishes the message once — level TRUE re-fires every scan
     Hdl : UDINT;            // from FB_MqttLink.Hdl
-    Topic : STRING[127];
-    Payload : STRING[255];
+    Topic : STRING[127]; // topic to publish to
+    Payload : STRING[255]; // message payload
     Qos : UDINT;            // 0..2
-    Retained : BOOL;
+    Retained : BOOL; // TRUE = broker keeps the last message for new subscribers
 END_VAR
 VAR_OUTPUT
-    Done : BOOL;
-    Err : BOOL;
-    ErrId : UDINT;
+    Done : BOOL; // one-scan pulse when the operation completes
+    Err : BOOL; // TRUE when the last operation failed
+    ErrId : UDINT; // error code of the last failure — 0 = none
 END_VAR
 VAR
     ch : FB_Mqtt;
@@ -175,15 +175,15 @@ VAR_INPUT
     Hdl : UDINT;            // from FB_MqttLink.Hdl; 0 = disabled
 END_VAR
 VAR_OUTPUT
-    HasMsg : BOOL;
-    Topic : STRING[127];
-    Payload : STRING[255];
-    Qos : UDINT;
-    Retained : UDINT;
-    MsgId : UDINT;
-    MsgCnt : UDINT;
-    Err : BOOL;
-    ErrId : UDINT;
+    HasMsg : BOOL; // TRUE in the scan a message arrives
+    Topic : STRING[127]; // topic the last message arrived on
+    Payload : STRING[255]; // message payload
+    Qos : UDINT; // QoS the last message was published with
+    Retained : UDINT; // TRUE when the last message was a retained one
+    MsgId : UDINT; // MQTT packet id of the last message
+    MsgCnt : UDINT; // received message counter
+    Err : BOOL; // TRUE when the last operation failed
+    ErrId : UDINT; // error code of the last failure — 0 = none
 END_VAR
 VAR
     ch : FB_Mqtt;
@@ -214,15 +214,15 @@ END_FUNCTION_BLOCK
 // Subscribe to a topic filter once per Execute rising edge.
 FUNCTION_BLOCK FB_MqttSub
 VAR_INPUT
-    Execute : BOOL;
-    Hdl : UDINT;
+    Execute : BOOL; // rising edge subscribes once — level TRUE re-fires every scan
+    Hdl : UDINT; // connection handle from FB_MqttLink.Hdl
     Filter : STRING[127];   // supports '+' and '#' wildcards
-    Qos : UDINT;
+    Qos : UDINT; // QoS level 0/1/2
 END_VAR
 VAR_OUTPUT
-    Done : BOOL;
-    Err : BOOL;
-    ErrId : UDINT;
+    Done : BOOL; // one-scan pulse when the operation completes
+    Err : BOOL; // TRUE when the last operation failed
+    ErrId : UDINT; // error code of the last failure — 0 = none
 END_VAR
 VAR
     ch : FB_Mqtt;
@@ -251,14 +251,14 @@ END_FUNCTION_BLOCK
 // Unsubscribe from a topic filter once per Execute rising edge.
 FUNCTION_BLOCK FB_MqttUnsub
 VAR_INPUT
-    Execute : BOOL;
-    Hdl : UDINT;
-    Filter : STRING[127];
+    Execute : BOOL; // rising edge unsubscribes once — level TRUE re-fires every scan
+    Hdl : UDINT; // connection handle from FB_MqttLink.Hdl
+    Filter : STRING[127]; // subscription filter — supports + and # wildcards
 END_VAR
 VAR_OUTPUT
-    Done : BOOL;
-    Err : BOOL;
-    ErrId : UDINT;
+    Done : BOOL; // one-scan pulse when the operation completes
+    Err : BOOL; // TRUE when the last operation failed
+    ErrId : UDINT; // error code of the last failure — 0 = none
 END_VAR
 VAR
     ch : FB_Mqtt;

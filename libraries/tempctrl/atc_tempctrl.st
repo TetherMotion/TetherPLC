@@ -35,7 +35,7 @@
 // [-ln2/2, ln2/2] then exact 2^k scaling. |x| clamped to +/-700.
 FUNCTION F_AtcExp : LREAL
 VAR_INPUT
-    X : LREAL;
+    X : LREAL; // exponent — e^x is computed, clamped to +/-700
 END_VAR
 VAR
     k : DINT;
@@ -71,7 +71,7 @@ END_FUNCTION
 // 12 terms. x<=0 returns -1.0e300 (callers must guard).
 FUNCTION F_AtcLn : LREAL
 VAR_INPUT
-    X : LREAL;
+    X : LREAL; // argument — must be > 0; x <= 0 returns -1e300
 END_VAR
 VAR
     m : LREAL;
@@ -111,7 +111,7 @@ END_FUNCTION
 // exact 4^k scaling. x<=0 returns 0.
 FUNCTION F_AtcSqrt : LREAL
 VAR_INPUT
-    X : LREAL;
+    X : LREAL; // argument — x <= 0 returns 0
 END_VAR
 VAR
     m : LREAL;
@@ -154,8 +154,8 @@ END_FUNCTION
 // integral |E| <= 64 (returns sign-adjusted product, else 0).
 FUNCTION F_AtcPow : LREAL
 VAR_INPUT
-    B : LREAL;
-    E : LREAL;
+    B : LREAL; // base — negative bases only work for integral exponents up to 64
+    E : LREAL; // exponent
 END_VAR
 VAR
     i : DINT;
@@ -198,15 +198,15 @@ END_FUNCTION
 //   Out <- Out + (In - Out) * Ts/(Tf + Ts); Tf=0 passes through.
 FUNCTION_BLOCK FB_AtcPt1
 VAR_INPUT
-    Execute : BOOL;
-    In : LREAL;
+    Execute : BOOL; // run enable — the block processes only while TRUE
+    In : LREAL; // input signal to smooth
     Tf : LREAL;            // filter time constant (s); 0 = bypass
-    CycleTime : LREAL;
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
     Reset : BOOL;          // Reset -> Out := In
 END_VAR
 VAR_OUTPUT
-    Done : BOOL;
-    Out : LREAL;
+    Done : BOOL; // TRUE while the block ran this scan
+    Out : LREAL; // first-order-lagged output
 END_VAR
     Done := FALSE;
     IF Reset THEN
@@ -226,15 +226,15 @@ END_FUNCTION_BLOCK
 // units/s (Rate<=0 = bypass).
 FUNCTION_BLOCK FB_AtcRateLim
 VAR_INPUT
-    Execute : BOOL;
-    In : LREAL;
+    Execute : BOOL; // run enable — the block processes only while TRUE
+    In : LREAL; // input signal to slew-limit
     Rate : LREAL;          // max |dOut/dt| (units/s); 0 = bypass
-    CycleTime : LREAL;
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
     Reset : BOOL;          // Reset -> Out := In
 END_VAR
 VAR_OUTPUT
-    Done : BOOL;
-    Out : LREAL;
+    Done : BOOL; // TRUE while the block ran this scan
+    Out : LREAL; // output approaching In at |Rate| units per second
 END_VAR
 VAR
     d : LREAL;
@@ -262,16 +262,16 @@ END_FUNCTION_BLOCK
 // period Period (s). MinOn clamps very short pulses to 0.
 FUNCTION_BLOCK FB_AtcPwm
 VAR_INPUT
-    Execute : BOOL;
+    Execute : BOOL; // run enable — the block processes only while TRUE
     Duty : LREAL;          // 0..100 %
     Period : LREAL;        // PWM period (s) > 0
     MinOn : LREAL;         // min on-time (s); pulses shorter -> off
-    CycleTime : LREAL;
-    Reset : BOOL;
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
+    Reset : BOOL; // TRUE clears the internal state and restarts bumplessly
 END_VAR
 VAR_OUTPUT
-    Done : BOOL;
-    Q : BOOL;
+    Done : BOOL; // TRUE while the block ran this scan
+    Q : BOOL; // time-proportioned pulse output with period Period
     Ton : LREAL;           // on-time this period (s)
 END_VAR
 VAR
@@ -303,13 +303,13 @@ END_FUNCTION_BLOCK
 // Cool% = max(-U,0)*CoolGain, with symmetric dead zone |U| < DeadZone.
 FUNCTION_BLOCK FB_AtcHeatCool
 VAR_INPUT
-    Execute : BOOL;
+    Execute : BOOL; // run enable — the block processes only while TRUE
     U : LREAL;             // -100..100
     DeadZone : LREAL;      // |U| below this -> both outputs 0
     CoolGain : LREAL;      // cool channel scaling (default 1.0)
 END_VAR
 VAR_OUTPUT
-    Done : BOOL;
+    Done : BOOL; // TRUE while the block ran this scan
     Heat : LREAL;          // 0..100
     Cool : LREAL;          // 0..100
 END_VAR
@@ -357,38 +357,38 @@ END_FUNCTION_BLOCK
 // both with bumpless return (integrator is preloaded every scan).
 FUNCTION_BLOCK FB_AtcPid
 VAR_INPUT
-    Execute : BOOL;
-    Setpoint : LREAL;
-    Actual : LREAL;
-    Kp : LREAL;
+    Execute : BOOL; // run enable — the block processes only while TRUE
+    Setpoint : LREAL; // setpoint — the target value
+    Actual : LREAL; // process value — the measured input
+    Kp : LREAL; // proportional gain
     Tn : LREAL;            // integral time (s); 0 = no I
     Tv : LREAL;            // derivative time (s); 0 = no D
     TfD : LREAL;           // D filter time (s); 0 -> Tv/10
     B : LREAL;             // SP weight on P (0..1; init 1.0)
     C : LREAL;             // SP weight on D (usually 0)
     FFwd : LREAL;          // feedforward added to u
-    OutMin : LREAL;
-    OutMax : LREAL;
+    OutMin : LREAL; // output lower clamp
+    OutMax : LREAL; // output upper clamp
     RateLim : LREAL;       // max |du/dt| (out/s); 0 = off
     Deadband : LREAL;      // |er| below this counts as 0
     HoldI : BOOL;          // freeze integration (cascade inner limit)
     TrackEn : BOOL;        // force u = TrackVal (bumpless)
-    TrackVal : LREAL;
+    TrackVal : LREAL; // output value forced while TrackEn (external override)
     ManEn : BOOL;          // manual mode: u = ManOut
-    ManOut : LREAL;
-    CycleTime : LREAL;
-    Reset : BOOL;
+    ManOut : LREAL; // manual output value used while ManEn
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
+    Reset : BOOL; // TRUE clears the internal state and restarts bumplessly
     InitB : BOOL;          // set TRUE once to re-apply B/C defaults
 END_VAR
 VAR_OUTPUT
-    Done : BOOL;
-    Out : LREAL;
-    E : LREAL;
-    PTerm : LREAL;
-    ITerm : LREAL;
-    DTerm : LREAL;
+    Done : BOOL; // TRUE while the block ran this scan
+    Out : LREAL; // controller output, clamped to OutMin..OutMax
+    E : LREAL; // control error setpoint - actual
+    PTerm : LREAL; // proportional contribution to the output — diagnostics
+    ITerm : LREAL; // integral contribution — diagnostics/anti-windup insight
+    DTerm : LREAL; // derivative contribution — diagnostics
     AtLimit : BOOL;        // output sat at a bound or slew-limited
-    Err : BOOL;
+    Err : BOOL; // error flag — invalid parameters or state
     ErrId : INT;           // 1: CycleTime<=0  2: OutMin>=OutMax
 END_VAR
 VAR
@@ -501,30 +501,30 @@ END_FUNCTION_BLOCK
 // sits at a limit the outer integrator is held via HoldI.
 FUNCTION_BLOCK FB_AtcCascadePid
 VAR_INPUT
-    Execute : BOOL;
+    Execute : BOOL; // run enable — the block processes only while TRUE
     Setpoint : LREAL;      // process (outer) target
     PvOuter : LREAL;       // process temperature
     PvInner : LREAL;       // heater/actuator temperature
-    KpO : LREAL;
-    TnO : LREAL;
-    TvO : LREAL;
-    KpI : LREAL;
-    TnI : LREAL;
-    TvI : LREAL;
+    KpO : LREAL; // outer-loop proportional gain
+    TnO : LREAL; // outer-loop integral time in seconds
+    TvO : LREAL; // outer-loop derivative time in seconds
+    KpI : LREAL; // inner-loop proportional gain
+    TnI : LREAL; // inner-loop integral time in seconds
+    TvI : LREAL; // inner-loop derivative time in seconds
     InnerSpMin : LREAL;    // clamp for outer-produced inner SP
-    InnerSpMax : LREAL;
+    InnerSpMax : LREAL; // upper clamp of the inner setpoint the outer loop may request
     OutMin : LREAL;        // inner (actuator) output limits
-    OutMax : LREAL;
-    ManEn : BOOL;
-    ManOut : LREAL;
-    CycleTime : LREAL;
-    Reset : BOOL;
+    OutMax : LREAL; // output upper clamp
+    ManEn : BOOL; // TRUE forces the output to ManOut (bumpless return to auto)
+    ManOut : LREAL; // manual output value used while ManEn
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
+    Reset : BOOL; // TRUE clears the internal state and restarts bumplessly
 END_VAR
 VAR_OUTPUT
-    Done : BOOL;
-    Out : LREAL;
-    InnerSp : LREAL;
-    E : LREAL;
+    Done : BOOL; // TRUE while the block ran this scan
+    Out : LREAL; // controller output — drives the inner-loop actuator
+    InnerSp : LREAL; // inner-loop setpoint currently requested by the outer loop
+    E : LREAL; // control error setpoint - actual
 END_VAR
 VAR
     outer : FB_AtcPid;
@@ -577,27 +577,27 @@ END_FUNCTION_BLOCK
 // is rounded to whole scans, max 127*CycleTime.
 FUNCTION_BLOCK FB_AtcSmith
 VAR_INPUT
-    Execute : BOOL;
-    Setpoint : LREAL;
-    Actual : LREAL;
-    Kp : LREAL;
-    Tn : LREAL;
-    Tv : LREAL;
+    Execute : BOOL; // run enable — the block processes only while TRUE
+    Setpoint : LREAL; // setpoint — the target value
+    Actual : LREAL; // process value — the measured input
+    Kp : LREAL; // proportional gain
+    Tn : LREAL; // integral time in seconds — 0 disables the I term
+    Tv : LREAL; // derivative time in seconds — 0 disables the D term
     ModelK : LREAL;        // process gain (pv per out-unit)
     ModelT : LREAL;        // process lag (s)
     ModelDt : LREAL;       // dead time (s)
-    OutMin : LREAL;
-    OutMax : LREAL;
-    ManEn : BOOL;
-    ManOut : LREAL;
-    CycleTime : LREAL;
-    Reset : BOOL;
+    OutMin : LREAL; // output lower clamp
+    OutMax : LREAL; // output upper clamp
+    ManEn : BOOL; // TRUE forces the output to ManOut (bumpless return to auto)
+    ManOut : LREAL; // manual output value used while ManEn
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
+    Reset : BOOL; // TRUE clears the internal state and restarts bumplessly
 END_VAR
 VAR_OUTPUT
-    Done : BOOL;
-    Out : LREAL;
+    Done : BOOL; // TRUE while the block ran this scan
+    Out : LREAL; // controller output, clamped to OutMin..OutMax
     E : LREAL;             // compensated error fed to the PID
-    Err : BOOL;
+    Err : BOOL; // error flag — invalid parameters or state
 END_VAR
 VAR
     pid : FB_AtcPid;
@@ -663,30 +663,30 @@ END_FUNCTION_BLOCK
 // is positive for a self-regulating heating process.
 FUNCTION_BLOCK FB_AtcLqr
 VAR_INPUT
-    Execute : BOOL;
-    Setpoint : LREAL;
+    Execute : BOOL; // run enable — the block processes only while TRUE
+    Setpoint : LREAL; // setpoint — the target value
     Actual : LREAL;        // x1: measured process temperature
     X2 : LREAL;            // second plant state (measured/estimated)
-    K1 : LREAL;
-    K2 : LREAL;
-    Ki : LREAL;
+    K1 : LREAL; // state-feedback gain for x1 (from FB_AtcLqrTune)
+    K2 : LREAL; // state-feedback gain for x2 (from FB_AtcLqrTune)
+    Ki : LREAL; // integral gain — positive for a self-regulating heating process
     Nref : LREAL;          // setpoint precomp (usually small/0)
-    FFwd : LREAL;
-    OutMin : LREAL;
-    OutMax : LREAL;
-    RateLim : LREAL;
-    ManEn : BOOL;
-    ManOut : LREAL;
-    CycleTime : LREAL;
-    Reset : BOOL;
+    FFwd : LREAL; // feedforward gain — scales the setpoint feedforward path
+    OutMin : LREAL; // output lower clamp
+    OutMax : LREAL; // output upper clamp
+    RateLim : LREAL; // output slew limit in units/s — 0 disables
+    ManEn : BOOL; // TRUE forces the output to ManOut (bumpless return to auto)
+    ManOut : LREAL; // manual output value used while ManEn
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
+    Reset : BOOL; // TRUE clears the internal state and restarts bumplessly
 END_VAR
 VAR_OUTPUT
-    Done : BOOL;
-    Out : LREAL;
-    E : LREAL;
-    Xi : LREAL;
-    AtLimit : BOOL;
-    Err : BOOL;
+    Done : BOOL; // TRUE while the block ran this scan
+    Out : LREAL; // controller output, clamped to OutMin..OutMax
+    E : LREAL; // control error setpoint - actual
+    Xi : LREAL; // integral state — diagnostics
+    AtLimit : BOOL; // TRUE while the output sits at a clamp or slew limit
+    Err : BOOL; // error flag — invalid parameters or state
 END_VAR
 VAR
     prevOut : LREAL;
@@ -748,38 +748,38 @@ END_FUNCTION_BLOCK
 // K1/K2/Ki the LQR gains (FB_AtcLqrTune).
 FUNCTION_BLOCK FB_AtcLqg
 VAR_INPUT
-    Execute : BOOL;
-    Setpoint : LREAL;
-    Actual : LREAL;
-    A11 : LREAL;
-    A12 : LREAL;
-    A21 : LREAL;
-    A22 : LREAL;
-    B1 : LREAL;
-    B2 : LREAL;
+    Execute : BOOL; // run enable — the block processes only while TRUE
+    Setpoint : LREAL; // setpoint — the target value
+    Actual : LREAL; // process value — the measured input
+    A11 : LREAL; // plant model matrix entry A(1,1) — from FB_AtcModel2s
+    A12 : LREAL; // plant model matrix entry A(1,2)
+    A21 : LREAL; // plant model matrix entry A(2,1)
+    A22 : LREAL; // plant model matrix entry A(2,2)
+    B1 : LREAL; // plant model input gain B(1)
+    B2 : LREAL; // plant model input gain B(2)
     L1 : LREAL;            // Kalman gains
-    L2 : LREAL;
+    L2 : LREAL; // Kalman filter gain L2 — from FB_AtcKalmanTune
     K1 : LREAL;            // LQR gains
-    K2 : LREAL;
-    Ki : LREAL;
-    Nref : LREAL;
-    FFwd : LREAL;
-    OutMin : LREAL;
-    OutMax : LREAL;
-    ManEn : BOOL;
-    ManOut : LREAL;
-    CycleTime : LREAL;
-    Reset : BOOL;
+    K2 : LREAL; // LQR state-feedback gain for x2 — from FB_AtcLqrTune
+    Ki : LREAL; // integral gain — positive for heating
+    Nref : LREAL; // setpoint prefilter gain — steady-state tracking scaling
+    FFwd : LREAL; // feedforward gain
+    OutMin : LREAL; // output lower clamp
+    OutMax : LREAL; // output upper clamp
+    ManEn : BOOL; // TRUE forces the output to ManOut (bumpless return to auto)
+    ManOut : LREAL; // manual output value used while ManEn
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
+    Reset : BOOL; // TRUE clears the internal state and restarts bumplessly
 END_VAR
 VAR_OUTPUT
-    Done : BOOL;
-    Out : LREAL;
-    E : LREAL;
+    Done : BOOL; // TRUE while the block ran this scan
+    Out : LREAL; // controller output, clamped to OutMin..OutMax
+    E : LREAL; // control error setpoint - actual
     X1 : LREAL;            // estimated states (x1 ~= filtered PV)
-    X2 : LREAL;
-    Xi : LREAL;
-    AtLimit : BOOL;
-    Err : BOOL;
+    X2 : LREAL; // estimated second plant state — feeds FB_AtcLqr
+    Xi : LREAL; // integral state — diagnostics
+    AtLimit : BOOL; // TRUE while the output sits at a clamp
+    Err : BOOL; // error flag — invalid parameters or state
 END_VAR
 VAR
     xh1 : LREAL;
@@ -850,7 +850,7 @@ END_FUNCTION_BLOCK
 // FB_AtcSmith instead. Ts = control cycle (s).
 FUNCTION_BLOCK FB_AtcModel2s
 VAR_INPUT
-    Execute : BOOL;
+    Execute : BOOL; // run enable — the block processes only while TRUE
     K : LREAL;             // process gain (deg per out-unit)
     Tau : LREAL;           // main lag (s)
     Theta : LREAL;         // dead time (s)
@@ -858,14 +858,14 @@ VAR_INPUT
     Ts : LREAL;            // discretization step (s) = CycleTime
 END_VAR
 VAR_OUTPUT
-    Done : BOOL;
-    Err : BOOL;
-    A11 : LREAL;
-    A12 : LREAL;
-    A21 : LREAL;
-    A22 : LREAL;
-    B1 : LREAL;
-    B2 : LREAL;
+    Done : BOOL; // TRUE while the block ran this scan
+    Err : BOOL; // error flag — invalid parameters or state
+    A11 : LREAL; // discrete model matrix entry A(1,1) — feed to the LQG/LQR blocks
+    A12 : LREAL; // discrete model matrix entry A(1,2)
+    A21 : LREAL; // discrete model matrix entry A(2,1)
+    A22 : LREAL; // discrete model matrix entry A(2,2)
+    B1 : LREAL; // discrete model input gain B(1)
+    B2 : LREAL; // discrete model input gain B(2)
 END_VAR
 VAR
     th : LREAL;
@@ -913,29 +913,47 @@ END_FUNCTION_BLOCK
 // steps x <= 40 squarings of 3x3 multiplies (~200 kflop worst case).
 FUNCTION_BLOCK FB_AtcDare3
 VAR_INPUT
-    Execute : BOOL;
-    A1 : LREAL; A2 : LREAL; A3 : LREAL;    // A row-major
-    A4 : LREAL; A5 : LREAL; A6 : LREAL;
-    A7 : LREAL; A8 : LREAL; A9 : LREAL;
-    B1 : LREAL; B2 : LREAL; B3 : LREAL;
-    Q11 : LREAL; Q12 : LREAL; Q13 : LREAL; // Q symmetric
-    Q22 : LREAL; Q23 : LREAL; Q33 : LREAL;
+    Execute : BOOL; // run enable — the block processes only while TRUE
+    A1 : LREAL;            // row-major A(1,1) of the padded 3x3 system
+    A2 : LREAL;            // row-major A(1,2)
+    A3 : LREAL;            // row-major A(1,3)
+    A4 : LREAL;            // row-major A(2,1) of the padded 3x3 system
+    A5 : LREAL;            // row-major A(2,2)
+    A6 : LREAL;            // row-major A(2,3)
+    A7 : LREAL;            // row-major A(3,1) of the padded 3x3 system
+    A8 : LREAL;            // row-major A(3,2)
+    A9 : LREAL;            // row-major A(3,3)
+    B1 : LREAL;            // input vector entry B1
+    B2 : LREAL;            // input vector entry B2
+    B3 : LREAL;            // input vector entry B3
+    Q11 : LREAL;           // state weighting entry Q(1,1), symmetric — larger penalizes deviation
+    Q12 : LREAL;           // state weighting cross entry Q(1,2)
+    Q13 : LREAL;           // state weighting cross entry Q(1,3)
+    Q22 : LREAL;           // state weighting entry Q(2,2), symmetric — larger penalizes deviation
+    Q23 : LREAL;           // state weighting cross entry Q(2,3)
+    Q33 : LREAL;           // state weighting entry Q(3,3)
     R : LREAL;             // > 0
     MaxIter : DINT;        // Kleinman steps; 0 -> 30
     LyapIter : DINT;       // squaring depth; 0 -> 32
     Tol : LREAL;           // 0 -> 1e-10 (gain change)
 END_VAR
 VAR_OUTPUT
-    Done : BOOL;
-    Err : BOOL;
-    Conv : BOOL;
-    K1 : LREAL;
-    K2 : LREAL;
-    K3 : LREAL;
-    P1 : LREAL; P2 : LREAL; P3 : LREAL;    // P under final K
-    P4 : LREAL; P5 : LREAL; P6 : LREAL;
-    P7 : LREAL; P8 : LREAL; P9 : LREAL;
-    Iter : DINT;
+    Done : BOOL; // TRUE when the Riccati iteration completed — K/P outputs valid
+    Err : BOOL; // error flag — invalid parameters or state
+    Conv : BOOL; // TRUE when the iteration converged within tolerance
+    K1 : LREAL; // Riccati gain result K1
+    K2 : LREAL; // Riccati gain result K2
+    K3 : LREAL; // Riccati gain result K3
+    P1 : LREAL;            // row-major Riccati solution entry P(1,1) — diagnostics
+    P2 : LREAL;            // Riccati solution entry P(1,2)
+    P3 : LREAL;            // Riccati solution entry P(1,3)
+    P4 : LREAL;            // row-major Riccati solution entry P(2,1) — diagnostics
+    P5 : LREAL;            // Riccati solution entry P(2,2)
+    P6 : LREAL;            // Riccati solution entry P(2,3)
+    P7 : LREAL;            // row-major Riccati solution entry P(3,1) — diagnostics
+    P8 : LREAL;            // Riccati solution entry P(3,2)
+    P9 : LREAL;            // Riccati solution entry P(3,3)
+    Iter : DINT; // iterations used — diagnostics
 END_VAR
 VAR
     last : BOOL;
@@ -1123,13 +1141,13 @@ END_FUNCTION_BLOCK
 // set until the next edge. Conv = gain converged within Tol.
 FUNCTION_BLOCK FB_AtcLqrTune
 VAR_INPUT
-    Execute : BOOL;
-    A11 : LREAL;
-    A12 : LREAL;
-    A21 : LREAL;
-    A22 : LREAL;
-    B1 : LREAL;
-    B2 : LREAL;
+    Execute : BOOL; // run enable — the block processes only while TRUE
+    A11 : LREAL; // discrete model matrix entry A(1,1) — from FB_AtcModel2s
+    A12 : LREAL; // discrete model matrix entry A(1,2)
+    A21 : LREAL; // discrete model matrix entry A(2,1)
+    A22 : LREAL; // discrete model matrix entry A(2,2)
+    B1 : LREAL; // discrete model input gain B(1)
+    B2 : LREAL; // discrete model input gain B(2)
     Q1 : LREAL;            // weight on tracking state x1
     Q2 : LREAL;            // weight on x2
     Qi : LREAL;            // weight on integral state (raises Ki)
@@ -1139,13 +1157,13 @@ VAR_INPUT
     Tol : LREAL;           // 0 -> 1e-10
 END_VAR
 VAR_OUTPUT
-    Done : BOOL;
-    Err : BOOL;
-    Conv : BOOL;
-    K1 : LREAL;
-    K2 : LREAL;
-    Ki : LREAL;
-    Iter : DINT;
+    Done : BOOL; // TRUE when the gain solve completed — K1/K2/Ki valid
+    Err : BOOL; // error flag — invalid parameters or state
+    Conv : BOOL; // TRUE when the gain iteration converged within Tol
+    K1 : LREAL; // LQR state gain for x1 — feed to FB_AtcLqr/Lqg
+    K2 : LREAL; // LQR state gain for x2
+    Ki : LREAL; // LQR integral gain — positive for heating
+    Iter : DINT; // iterations used — diagnostics
 END_VAR
 VAR
     last : BOOL;
@@ -1188,11 +1206,11 @@ END_FUNCTION_BLOCK
 // FB_AtcLqg:  xh = xp + L*(y - xp1).
 FUNCTION_BLOCK FB_AtcKalmanTune
 VAR_INPUT
-    Execute : BOOL;
-    A11 : LREAL;
-    A12 : LREAL;
-    A21 : LREAL;
-    A22 : LREAL;
+    Execute : BOOL; // run enable — the block processes only while TRUE
+    A11 : LREAL; // discrete model matrix entry A(1,1) — from FB_AtcModel2s
+    A12 : LREAL; // discrete model matrix entry A(1,2)
+    A21 : LREAL; // discrete model matrix entry A(2,1)
+    A22 : LREAL; // discrete model matrix entry A(2,2)
     Q1 : LREAL;            // process noise on x1
     Q2 : LREAL;            // process noise on x2
     R : LREAL;             // measurement noise (>0)
@@ -1200,12 +1218,12 @@ VAR_INPUT
     Tol : LREAL;           // 0 -> 1e-10
 END_VAR
 VAR_OUTPUT
-    Done : BOOL;
-    Err : BOOL;
-    Conv : BOOL;
-    L1 : LREAL;
-    L2 : LREAL;
-    Iter : DINT;
+    Done : BOOL; // TRUE when the filter solve completed — L1/L2 valid
+    Err : BOOL; // error flag — invalid parameters or state
+    Conv : BOOL; // TRUE when the solve converged
+    L1 : LREAL; // Kalman filter gain L1 — feed to FB_AtcLqg
+    L2 : LREAL; // Kalman filter gain L2 — feed to FB_AtcLqg
+    Iter : DINT; // iterations used — diagnostics
 END_VAR
 VAR
     last : BOOL;
@@ -1262,32 +1280,32 @@ END_FUNCTION_BLOCK
 // bumpless handover if the relay mean differs from steady-state).
 FUNCTION_BLOCK FB_AtcRelayTune
 VAR_INPUT
-    Execute : BOOL;
-    Setpoint : LREAL;
-    Actual : LREAL;
+    Execute : BOOL; // run enable — the block processes only while TRUE
+    Setpoint : LREAL; // setpoint — the target value
+    Actual : LREAL; // process value — the measured input
     RelayAmp : LREAL;      // relay half-amplitude (out units) > 0
     MeanOut : LREAL;       // relay centre (e.g. 30 for gentle heat)
     Hyst : LREAL;          // hysteresis (deg) > sensor noise
-    OutMin : LREAL;
-    OutMax : LREAL;
+    OutMin : LREAL; // output lower clamp
+    OutMax : LREAL; // output upper clamp
     TuneRule : DINT;       // 0..3 (see header)
     MinCyc : DINT;         // periods to collect (0 -> 3, max 6)
-    CycleTime : LREAL;
-    Abort : BOOL;
-    Reset : BOOL;
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
+    Abort : BOOL; // TRUE aborts the relay test and restores MeanOut
+    Reset : BOOL; // TRUE clears the internal state and restarts bumplessly
 END_VAR
 VAR_OUTPUT
-    Done : BOOL;
-    Busy : BOOL;
-    Out : LREAL;
-    Ku : LREAL;
+    Done : BOOL; // TRUE when the tuning finished — Kp/Tn/Tv outputs are valid
+    Busy : BOOL; // TRUE while the relay test is oscillating
+    Out : LREAL; // relay test output — switches between MeanOut +/- amplitude
+    Ku : LREAL; // ultimate gain estimated from the oscillation
     Tu : LREAL;            // s
     Amp : LREAL;           // measured oscillation amplitude
-    Kp : LREAL;
-    Tn : LREAL;
-    Tv : LREAL;
-    Cycles : DINT;
-    Err : BOOL;
+    Kp : LREAL; // suggested proportional gain (Ziegler-Nichols)
+    Tn : LREAL; // suggested integral time in seconds
+    Tv : LREAL; // suggested derivative time in seconds
+    Cycles : DINT; // complete oscillation cycles measured so far
+    Err : BOOL; // error flag — invalid parameters or state
 END_VAR
 VAR
     hi : BOOL;
@@ -1424,8 +1442,8 @@ END_FUNCTION_BLOCK
 // step settles inside it (e.g. Ts=0.5s, StoreEvery=20 -> 5120 s).
 FUNCTION_BLOCK FB_AtcStepIdent
 VAR_INPUT
-    Execute : BOOL;
-    Actual : LREAL;
+    Execute : BOOL; // run enable — the block processes only while TRUE
+    Actual : LREAL; // process value — the measured input
     U0 : LREAL;            // baseline output
     U1 : LREAL;            // step output
     SettleT : LREAL;       // baseline hold time (s) before stepping
@@ -1433,21 +1451,21 @@ VAR_INPUT
     SettleN : DINT;        // samples inside TolBand declaring settle (0->10)
     MaxTime : LREAL;       // give-up time (s); 0 -> window length
     StoreEvery : DINT;     // decimation (0 -> 1)
-    CycleTime : LREAL;
-    Reset : BOOL;
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
+    Reset : BOOL; // TRUE clears the internal state and restarts bumplessly
 END_VAR
 VAR_OUTPUT
-    Done : BOOL;
-    Busy : BOOL;
-    Out : LREAL;
-    K : LREAL;
-    Tau : LREAL;
-    Theta : LREAL;
-    Pv0 : LREAL;
-    PvFinal : LREAL;
-    T35 : LREAL;
-    T85 : LREAL;
-    Err : BOOL;
+    Done : BOOL; // TRUE when the step identification finished — K/Tau/Theta are valid
+    Busy : BOOL; // TRUE while the step response is being recorded
+    Out : LREAL; // step output applied to the plant during identification
+    K : LREAL; // identified process gain (delta PV / delta output)
+    Tau : LREAL; // identified dominant time constant in seconds
+    Theta : LREAL; // identified dead time in seconds
+    Pv0 : LREAL; // process value before the step
+    PvFinal : LREAL; // settled process value after the step
+    T35 : LREAL; // time to 35% of the step response — identification internals
+    T85 : LREAL; // time to 85% of the step response — identification internals
+    Err : BOOL; // error flag — invalid parameters or state
     ErrId : INT;           // 1 params  2 trace overflow  3 tiny step
 END_VAR
 VAR
@@ -1604,19 +1622,19 @@ END_FUNCTION_BLOCK
 // Lambda input overrides the default for rules 0/1 when > 0.
 FUNCTION_BLOCK FB_AtcTuneRules
 VAR_INPUT
-    Execute : BOOL;
-    K : LREAL;
-    Tau : LREAL;
-    Theta : LREAL;
-    Rule : DINT;
+    Execute : BOOL; // run enable — the block processes only while TRUE
+    K : LREAL; // process gain from step identification
+    Tau : LREAL; // process time constant in seconds from step identification
+    Theta : LREAL; // process dead time in seconds from step identification
+    Rule : DINT; // tuning rule: 0/1 lambda, 2 Ziegler-Nichols, 3 Cohen-Coon, 4 AMIGO
     Lambda : LREAL;        // >0 overrides the rule's default lambda
 END_VAR
 VAR_OUTPUT
-    Done : BOOL;
-    Err : BOOL;
-    Kp : LREAL;
-    Tn : LREAL;
-    Tv : LREAL;
+    Done : BOOL; // TRUE when the tuning-rule computation completed — Kp/Tn/Tv valid
+    Err : BOOL; // error flag — invalid parameters or state
+    Kp : LREAL; // computed proportional gain
+    Tn : LREAL; // computed integral time in seconds
+    Tv : LREAL; // computed derivative time in seconds
 END_VAR
 VAR
     last : BOOL;
@@ -1708,26 +1726,26 @@ END_TYPE
 // segment's EV word, and Done/Busy.
 FUNCTION_BLOCK FB_AtcProfile
 VAR_INPUT
-    SEG : ARRAY[1..32] OF ST_AtcSeg;
+    SEG : ARRAY[1..32] OF ST_AtcSeg; // segment table — write SEG[i] members before RUN (ramp/soak/event bits)
     NUM_SEG : DINT;        // segments considered (1..32)
-    RUN : BOOL;
-    HOLD : BOOL;
-    RESET : BOOL;
+    RUN : BOOL; // TRUE advances the profile; FALSE pauses in place
+    HOLD : BOOL; // TRUE freezes the segment timer while staying in the segment
+    RESET : BOOL; // TRUE restarts the profile at segment 1
     PvStart : BOOL;        // start ramps from measured PV
     PV : LREAL;            // process value (PV-start, guaranteed soak)
-    CycleTime : LREAL;
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
 END_VAR
 VAR_OUTPUT
-    SP : LREAL;
-    Done : BOOL;
-    Busy : BOOL;
-    SegIdx : DINT;
+    SP : LREAL; // current interpolated setpoint output
+    Done : BOOL; // TRUE when the profile ran to completion
+    Busy : BOOL; // TRUE while the profile is running
+    SegIdx : DINT; // index of the active segment
     SegTime : LREAL;       // s inside the active segment
     SegTgt : LREAL;        // target of the active segment
     RateNow : LREAL;       // active ramp rate (deg/s)
     RemTime : LREAL;       // est. s remaining in segment (-1 n/a)
-    EV : DWORD;
-    Err : BOOL;
+    EV : DWORD; // event bit-word of the active segment — drive auxiliary logic
+    Err : BOOL; // error flag — invalid parameters or state
 END_VAR
 VAR
     lc : ARRAY[1..32] OF DINT;   // remaining LOOP counts
@@ -1929,16 +1947,16 @@ END_FUNCTION_BLOCK
 // scaling (transmitter noise); 0 = passthrough.
 FUNCTION_BLOCK FB_AtcAiScale
 VAR_INPUT
-    Execute : BOOL;
+    Execute : BOOL; // run enable — the block processes only while TRUE
     Raw : DINT;           // channel counts, e.g. EL3104 AI pin (INT)
     Scale : LREAL;        // EU per count
     Offset : LREAL;       // EU at Raw = 0
     FiltT : LREAL;        // PT1 filter time constant (s); <=0 = off
-    CycleTime : LREAL;
-    Reset : BOOL;
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
+    Reset : BOOL; // TRUE clears the internal state and restarts bumplessly
 END_VAR
 VAR_OUTPUT
-    Done : BOOL;
+    Done : BOOL; // TRUE while the block ran this scan
     Out : LREAL;          // engineering units
     RawF : LREAL;         // filtered counts (diagnostic)
 END_VAR
@@ -1977,15 +1995,15 @@ END_FUNCTION_BLOCK
 // signed 16-bit range; OutBad flags saturation.
 FUNCTION_BLOCK FB_AtcAoScale
 VAR_INPUT
-    Execute : BOOL;
+    Execute : BOOL; // run enable — the block processes only while TRUE
     In : LREAL;           // engineering units
     Scale : LREAL;        // EU per count
     Offset : LREAL;       // EU at counts = 0
-    CycleTime : LREAL;
-    Reset : BOOL;
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
+    Reset : BOOL; // TRUE clears the internal state and restarts bumplessly
 END_VAR
 VAR_OUTPUT
-    Done : BOOL;
+    Done : BOOL; // TRUE while the block ran this scan
     Counts : INT;         // channel counts for the AO pin (int16)
     OutBad : BOOL;        // saturated at int16 rail
 END_VAR
@@ -2017,15 +2035,15 @@ END_FUNCTION_BLOCK
 // accumulated F0 is still below F0Target at the exit sensor.
 FUNCTION_BLOCK FB_AtcLethality
 VAR_INPUT
-    Temp : LREAL;
+    Temp : LREAL; // product temperature input driving the F0 accumulation
     InProduct : BOOL;    // product inside hold zone
-    SensorOK : BOOL;
+    SensorOK : BOOL; // temperature-sensor validity — FALSE freezes accumulation and diverts
     ExitProduct : BOOL;  // product at exit sensor (level)
     Tref : LREAL;        // reference temp, degC (e.g. 70 HTST, 121 retort)
     Z : LREAL;           // z-value, degC (typically 7..10)
     F0Target : LREAL;    // required minutes
     CycleTime : LREAL;   // s per scan
-    Reset : BOOL;
+    Reset : BOOL; // TRUE zeroes the accumulated lethality
 END_VAR
 VAR_OUTPUT
     F0 : LREAL;          // accumulated lethality, minutes
@@ -2072,18 +2090,18 @@ END_FUNCTION_BLOCK
 // restart the period).
 FUNCTION_BLOCK FB_AtcHeaterChannel
 VAR_INPUT
-    Execute : BOOL;
-    Enable : BOOL;
+    Execute : BOOL; // run enable — the block processes only while TRUE
+    Enable : BOOL; // channel enable — FALSE forces the output off
     Auto : BOOL;             // FALSE -> ManualMV path
     MV : LREAL;              // auto controller output 0..100 %
     ManualMV : LREAL;        // manual output 0..100 %
-    InterlockOK : BOOL;
+    InterlockOK : BOOL; // permissive chain input — FALSE forces the output off
     Period : LREAL;          // PWM period (s) > 0; 1.0 = 1 Hz
     MinOn : LREAL;           // min on-time (s)
-    CycleTime : LREAL;
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
 END_VAR
 VAR_OUTPUT
-    Done : BOOL;
+    Done : BOOL; // TRUE while the block ran this scan
     Q : BOOL;                // PWM output to the field DO
     DutyApplied : LREAL;     // clamped duty actually commanded
     InterlockBad : BOOL;     // Execute AND NOT (Enable AND InterlockOK)
@@ -2136,7 +2154,7 @@ END_FUNCTION_BLOCK
 // NoiseAmp > 0 adds deterministic dither (LCG, reproducible runs).
 FUNCTION_BLOCK FB_AtcPlant
 VAR_INPUT
-    Execute : BOOL;
+    Execute : BOOL; // run enable — the block processes only while TRUE
     U : LREAL;             // manipulated input (e.g. 0..100 %)
     K : LREAL;             // process gain (PV units per U unit)
     Tau1 : LREAL;          // primary time constant (s) > 0
@@ -2147,13 +2165,13 @@ VAR_INPUT
     Taamb : LREAL;         // ambient temperature
     TauAmb : LREAL;        // ambient coupling time constant (s); 0 = off
     NoiseAmp : LREAL;      // deterministic dither amplitude; 0 = off
-    CycleTime : LREAL;
-    Reset : BOOL;
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
+    Reset : BOOL; // TRUE clears the internal state and restarts bumplessly
 END_VAR
 VAR_OUTPUT
-    PV : LREAL;
-    Done : BOOL;
-    Err : BOOL;
+    PV : LREAL; // simulated process value — wire it to the controller Actual
+    Done : BOOL; // TRUE while the block ran this scan
+    Err : BOOL; // error flag — invalid parameters or state
 END_VAR
 VAR
     buf : ARRAY[0..1023] OF LREAL;
@@ -2242,25 +2260,25 @@ END_FUNCTION_BLOCK
 // TBuf carries the same layout in seconds since Reset.
 FUNCTION_BLOCK FB_AtcTrend
 VAR_INPUT
-    Execute : BOOL;
-    CycleTime : LREAL;
-    Value : LREAL;
+    Execute : BOOL; // run enable — the block processes only while TRUE
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
+    Value : LREAL; // sampled value — one sample per StoreEvery scans
     Depth : DINT;          // ring capacity request (1..512)
     PostN : DINT;          // post-trigger samples before Done (>=0)
     Arm : BOOL;            // re-arm trigger (level)
     Trig : BOOL;           // trigger input
-    Reset : BOOL;
+    Reset : BOOL; // TRUE clears the internal state and restarts bumplessly
 END_VAR
 VAR_OUTPUT
-    Busy : BOOL;
-    Done : BOOL;
+    Busy : BOOL; // TRUE while the trace is recording
+    Done : BOOL; // TRUE while the block ran this scan
     Full : BOOL;           // ring wrapped at least once
     Count : UDINT;         // total samples recorded
     Wr : DINT;             // next write index (0..DEPTH-1)
     TrigIdx : DINT;        // ring index of last trigger (-1 none)
     Left : DINT;           // post-trigger samples remaining
-    Buf : ARRAY[0..511] OF LREAL;
-    TBuf : ARRAY[0..511] OF LREAL;
+    Buf : ARRAY[0..511] OF LREAL; // ring of recorded samples — oldest at Wr index
+    TBuf : ARRAY[0..511] OF LREAL; // timestamps of the samples in seconds since Reset
 END_VAR
 VAR
     dep : DINT;
@@ -2336,20 +2354,20 @@ END_FUNCTION_BLOCK
 //   (N = 2..8, strictly increasing X).
 FUNCTION_BLOCK FB_AtcGainSchedule
 VAR_INPUT
-    Execute : BOOL;
+    Execute : BOOL; // run enable — the block processes only while TRUE
     X : LREAL;             // scheduling variable
     NPts : DINT;           // active breakpoints (2..8)
-    TableX : ARRAY[1..8] OF LREAL;
-    TableKp : ARRAY[1..8] OF LREAL;
-    TableTn : ARRAY[1..8] OF LREAL;
-    TableTv : ARRAY[1..8] OF LREAL;
+    TableX : ARRAY[1..8] OF LREAL; // schedule abscissa — strictly increasing operating points
+    TableKp : ARRAY[1..8] OF LREAL; // Kp value at each TableX point
+    TableTn : ARRAY[1..8] OF LREAL; // Tn value at each TableX point
+    TableTv : ARRAY[1..8] OF LREAL; // Tv value at each TableX point
 END_VAR
 VAR_OUTPUT
-    Done : BOOL;
-    Err : BOOL;
-    Kp : LREAL;
-    Tn : LREAL;
-    Tv : LREAL;
+    Done : BOOL; // TRUE while the block ran this scan
+    Err : BOOL; // error flag — invalid parameters or state
+    Kp : LREAL; // interpolated proportional gain for the current operating point
+    Tn : LREAL; // interpolated integral time
+    Tv : LREAL; // interpolated derivative time
     Seg : DINT;            // segment index the X fell into (1..N-1)
     Frac : LREAL;          // 0..1 position inside the segment
 END_VAR
@@ -2423,33 +2441,33 @@ END_FUNCTION_BLOCK
 //   Abort stops the relay test (phase->0, Done stays FALSE).
 FUNCTION_BLOCK FB_AtcAutoTune
 VAR_INPUT
-    Execute : BOOL;
-    Setpoint : LREAL;
-    Actual : LREAL;
-    CycleTime : LREAL;
+    Execute : BOOL; // run enable — the block processes only while TRUE
+    Setpoint : LREAL; // setpoint — the target value
+    Actual : LREAL; // process value — the measured input
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
     RelayAmp : LREAL;      // relay half-amplitude (out units) > 0
     MeanOut : LREAL;       // relay centre
     Hyst : LREAL;          // hysteresis (deg)
-    OutMin : LREAL;
-    OutMax : LREAL;
+    OutMin : LREAL; // output lower clamp
+    OutMax : LREAL; // output upper clamp
     TuneRule : DINT;       // 0..3 (ZN classic/overshoot/none, TL)
     MinCyc : DINT;         // periods to collect (0 -> 3, max 6)
-    Abort : BOOL;
-    Reset : BOOL;
+    Abort : BOOL; // TRUE aborts the relay test — phase back to idle
+    Reset : BOOL; // TRUE clears the internal state and restarts bumplessly
     PidOut : LREAL;        // PID output, passed through after Done
 END_VAR
 VAR_OUTPUT
     Done : BOOL;           // tuning finished; gains valid
     Busy : BOOL;           // relay test running
-    Err : BOOL;
+    Err : BOOL; // error flag — invalid parameters or state
     Out : LREAL;           // plant drive (see header)
-    Kp : LREAL;
-    Tn : LREAL;
-    Tv : LREAL;
-    Ku : LREAL;
-    Tu : LREAL;
-    Amp : LREAL;
-    Cycles : DINT;
+    Kp : LREAL; // tuned proportional gain — valid when done
+    Tn : LREAL; // tuned integral time in seconds
+    Tv : LREAL; // tuned derivative time in seconds
+    Ku : LREAL; // ultimate gain measured during the relay test
+    Tu : LREAL; // ultimate oscillation period in seconds
+    Amp : LREAL; // oscillation amplitude measured around the setpoint
+    Cycles : DINT; // complete relay cycles measured
     PidTrack : BOOL;       // -> FB_AtcPid.TrackEn
     PidTrackVal : LREAL;   // -> FB_AtcPid.TrackVal
 END_VAR
@@ -2586,49 +2604,49 @@ END_FUNCTION_BLOCK
 //   Trend internals reachable as rcp.tr.Buf / rcp.tr.TrigIdx.
 FUNCTION_BLOCK FB_AtcBatch
 VAR_INPUT
-    Execute : BOOL;
+    Execute : BOOL; // run enable — the block processes only while TRUE
     START : BOOL;          // level; begins on rising edge in idle
     HOLD : BOOL;           // passed to profile (pauses ramps/dwells)
-    RESET : BOOL;
+    RESET : BOOL; // TRUE restarts the batch at segment 1
     PV : LREAL;            // process value
-    CycleTime : LREAL;
+    CycleTime : LREAL; // scan period in seconds — all block timing derives from it
     AutoTune : BOOL;       // run autotune ph before profile
     SP_Tune : LREAL;       // autotune setpoint
-    RelayAmp : LREAL;
-    MeanOut : LREAL;
-    Hyst : LREAL;
-    OutMin : LREAL;
-    OutMax : LREAL;
-    TuneRule : DINT;
-    MinCyc : DINT;
-    AbortTune : BOOL;
+    RelayAmp : LREAL; // relay output amplitude for the auto-tune phase
+    MeanOut : LREAL; // relay center output during tuning
+    Hyst : LREAL; // relay hysteresis around the setpoint
+    OutMin : LREAL; // output lower clamp
+    OutMax : LREAL; // output upper clamp
+    TuneRule : DINT; // tuning rule applied to the identification results
+    MinCyc : DINT; // minimum relay cycles before a tune is accepted
+    AbortTune : BOOL; // TRUE aborts the tuning phase
     PresetKp : LREAL;      // gains used when AutoTune = FALSE
-    PresetTn : LREAL;
-    PresetTv : LREAL;
-    TrendEn : BOOL;
+    PresetTn : LREAL; // Tn override — > 0 skips tuning and uses this integral time
+    PresetTv : LREAL; // Tv override — used with PresetTn
+    TrendEn : BOOL; // TRUE records the batch trend trace
     TrendDepth : DINT;     // 1..512
-    PostN : DINT;
+    PostN : DINT; // post-trigger samples recorded after the trend trigger
     TrigSeg : DINT;        // segment index that triggers trend (0=off)
     PidOut : LREAL;        // PID output passthrough
 END_VAR
 VAR_OUTPUT
-    SP : LREAL;
-    Kp : LREAL;
-    Tn : LREAL;
-    Tv : LREAL;
+    SP : LREAL; // current profile setpoint output
+    Kp : LREAL; // active proportional gain (tuned or preset)
+    Tn : LREAL; // active integral time
+    Tv : LREAL; // active derivative time
     Out : LREAL;           // plant drive (see header)
-    Busy : BOOL;
-    Done : BOOL;
-    Err : BOOL;
+    Busy : BOOL; // TRUE while the batch is running
+    Done : BOOL; // TRUE when the batch profile completed
+    Err : BOOL; // error flag — invalid parameters or state
     Phase : DINT;          // 0 idle 1 tune 2 profile 3 done
-    SegIdx : DINT;
-    SegTime : LREAL;
-    EV : DWORD;
-    RateNow : LREAL;
-    PidTrack : BOOL;
-    PidTrackVal : LREAL;
-    TrendTrigIdx : DINT;
-    TrendDone : BOOL;
+    SegIdx : DINT; // index of the active profile segment
+    SegTime : LREAL; // seconds inside the active segment
+    EV : DWORD; // event bit-word of the active segment
+    RateNow : LREAL; // current process rate-of-change — exotherm diagnostics
+    PidTrack : BOOL; // TRUE while the PID is held in track mode — mirror for diagnostics
+    PidTrackVal : LREAL; // track value fed to the PID — mirror for diagnostics
+    TrendTrigIdx : DINT; // ring index of the trend trigger point
+    TrendDone : BOOL; // TRUE when the post-trigger trend recording completed
 END_VAR
 VAR
     prof : FB_AtcProfile;

@@ -65,28 +65,28 @@
 
 FUNCTION_BLOCK FB_IoLinkMaster
 VAR_INPUT
-    EXEC : BOOL;
-    OP : UDINT := 1;
-    PORT : UDINT := 0;
-    MSEQ : UDINT := 6;
-    ADDR : UDINT := 0;
+    EXEC : BOOL; // rising edge runs one wire round-trip — do not hold TRUE every scan
+    OP : UDINT := 1; // operation selector — see block header (1 open, 4 identify, 5 cyclic PD, 9/10 ISDU, ...)
+    PORT : UDINT := 0; // port index into the TPLC_IOLINK_IO endpoint list
+    MSEQ : UDINT := 6; // M-sequence type (6 = type 2_V); ISDU ops: object index low 16 bit
+    ADDR : UDINT := 0; // on-request address / ISDU subindex / MasterCommand code for OP 8
     DLEN : UDINT := 0;            // write: payload len; read: cap
-    PDOUT : ARRAY[0..31] OF BYTE;
-    OD : ARRAY[0..7] OF BYTE;
+    PDOUT : ARRAY[0..31] OF BYTE; // process-data output octets sent cyclically (OP 5)
+    OD : ARRAY[0..7] OF BYTE; // on-request data octets for the legacy OP 6/7 profile
 END_VAR
 VAR_IN_OUT
     ISDU : ARRAY[0..239] OF BYTE;   // OP10 payload in / OP9 response out
 END_VAR
 VAR_OUTPUT
-    DONE : BOOL;
-    STATUS : DINT;
-    ERRID : UDINT;
-    CKSFLAGS : UDINT;
-    DLEN_OUT : UDINT;
+    DONE : BOOL; // one-scan pulse when the round-trip completes
+    STATUS : DINT; // service return code — 0 ok, negative = error (see header)
+    ERRID : UDINT; // magnitude of the STATUS error code
+    CKSFLAGS : UDINT; // device checksum-status flags (16#80 event pending, 16#40 PD-in invalid)
+    DLEN_OUT : UDINT; // octets actually returned by an ISDU read (OP 9)
     ISDUERR : UDINT;                // device ErrorType on STATUS=-7
-    IDENT : ARRAY[0..15] OF BYTE;
-    PDIN : ARRAY[0..39] OF BYTE;
-    ODDATA : ARRAY[0..7] OF BYTE;
+    IDENT : ARRAY[0..15] OF BYTE; // identification record — PD descriptors, vendor/device id, revision
+    PDIN : ARRAY[0..39] OF BYTE; // process-data input octets received cyclically (OP 5)
+    ODDATA : ARRAY[0..7] OF BYTE; // on-request data result of the legacy OP 6 read
     DIAG : ARRAY[0..18] OF BYTE;    // OP11 event memory snapshot
     ALPDO : UDINT;                  // OP12 negotiated PD-out octets
     ALPDI : UDINT;                  // OP12 negotiated PD-in octets
