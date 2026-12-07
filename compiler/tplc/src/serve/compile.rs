@@ -130,6 +130,12 @@ pub(crate) fn do_compile(cfg: &ServeCfg, files: &[(String, Vec<u8>)], build: boo
         let pkg = dir.join("out.tplc");
         if let Ok(data) = std::fs::read(&pkg) {
             env["package"] = serde_json::json!(b64e(&data));
+            /* keep the bytes for the auto-rt supervisor — it boots
+               tether-plc from a file, and this is the only .tplc the
+               serve side ever sees (the UI ships them over ctl). */
+            if data.len() <= 64 * 1024 * 1024 {
+                *cfg.last_pkg.lock().unwrap() = Some(data);
+            }
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -202,6 +208,13 @@ pub(crate) fn do_pkgmap(cfg: &ServeCfg, pkg_b64: &str, map_text: &str) -> Result
         errlog = String::from_utf8_lossy(&o.stderr).into_owned();
         if let Ok(res) = std::fs::read(dir.join("out.tplc")) {
             if !res.is_empty() {
+                /* the injected package is what actually gets deployed —
+                   keep it as the auto-rt boot package too, or a crash
+                   restart would silently drop the deploy map (I/O
+                   bindings) until the next manual deploy. */
+                if res.len() <= 64 * 1024 * 1024 {
+                    *cfg.last_pkg.lock().unwrap() = Some(res.clone());
+                }
                 let _ = std::fs::remove_dir_all(&dir);
                 return Ok(res);
             }

@@ -284,9 +284,14 @@ fn cmd_serve(tools: &Tools, args: &[String]) -> i32 {
         buses: std::sync::Arc::new(std::sync::Mutex::new(
             serve::BusManager::default(),
         )),
+        auto_rt: false,
+        last_pkg: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        rt: std::sync::Arc::new(std::sync::Mutex::new(serve::RtSup::default())),
     };
     let mut no_webui = false;
     let mut ctl_set = false;
+    let mut auto_rt_flag = false;
+    let mut no_auto_rt = false;
     let mut bus_specs: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -304,6 +309,8 @@ fn cmd_serve(tools: &Tools, args: &[String]) -> i32 {
             "--bind" => cfg.bind = val(&mut i),
             "--webui" => cfg.webui = Some(val(&mut i)),
             "--no-webui" => no_webui = true,
+            "--auto-rt" => auto_rt_flag = true,
+            "--no-auto-rt" => no_auto_rt = true,
             "--tplcc" => cfg.tplcc = Some(std::path::PathBuf::from(val(&mut i))),
             "--tplccd" => cfg.tplccd = Some(val(&mut i)),
             "--tplc-io" => cfg.tplc_io = Some(val(&mut i)),
@@ -316,7 +323,8 @@ fn cmd_serve(tools: &Tools, args: &[String]) -> i32 {
             "--bus" => bus_specs.push(val(&mut i)),
             "--help" | "-h" => {
                 eprintln!("tplc serve [--ctl SOCK] [--port N] [--bind A] [--webui DIR] [--tplc-io HP] [--libdir D]… [--io]\n\
-                           [--bus name=ethN]… [--bus name=udp:host[:port]]…   EtherCAT buses — persisted in buses.json, auto-started");
+                           [--bus name=ethN]… [--bus name=udp:host[:port]]…   EtherCAT buses — persisted in buses.json, auto-started\n\
+                           [--auto-rt|--no-auto-rt]   manage a local tether-plc (default: on unless --ctl/TPLC_CTL_SOCK names a target)");
                 return 0;
             }
             s => {
@@ -335,6 +343,25 @@ fn cmd_serve(tools: &Tools, args: &[String]) -> i32 {
                 .unwrap_or_else(|| "/tmp/tplc-image.ctl".into()),
         };
     }
+    /* Auto runtime: serve spawns/restarts tether-plc itself — but only
+       when the user didn't name a target.  --ctl/--socket or
+       TPLC_CTL_SOCK means "talk to THAT runtime", so hands off; a
+       session-resolved or default sock is "its own instance" territory.
+       TPLC_NO_AUTO_RT=1 / --no-auto-rt opts out; --auto-rt forces on
+       (e.g. tests that want a private sock AND supervision). */
+    let env_ctl = std::env::var("TPLC_CTL_SOCK")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .is_some();
+    cfg.auto_rt = if no_auto_rt {
+        false
+    } else if auto_rt_flag {
+        true
+    } else {
+        !ctl_set
+            && !env_ctl
+            && std::env::var("TPLC_NO_AUTO_RT").ok().as_deref() != Some("1")
+    };
     if cfg.webui.is_none() && !no_webui {
         cfg.webui = ensure_webui_dir();
     }

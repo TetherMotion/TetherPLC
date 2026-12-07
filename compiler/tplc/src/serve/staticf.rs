@@ -62,7 +62,18 @@ pub(crate) fn serve_static(fd: &mut TcpStream, webui: &str, path: &str) {
         }
     }
     match body {
-        Some(b) => reply(fd, 200, "OK", &b, mime_for(&fp)),
+        Some(b) => {
+            /* Vite emits content-hashed names under assets/ — those are
+               immutable. Everything else (index.html, version.json,
+               favicon, SPA fallback) must revalidate so a rebuilt dist
+               is never masked by a stale browser cache. */
+            let cache = if rel.starts_with("assets/") {
+                "Cache-Control: public, max-age=31536000, immutable\r\n"
+            } else {
+                "Cache-Control: no-cache\r\n"
+            };
+            reply_ex(fd, 200, "OK", &b, mime_for(&fp), cache)
+        }
         None => reply_str(fd, 404, "Not Found", "not found", "text/plain"),
     }
 }

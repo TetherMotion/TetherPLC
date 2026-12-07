@@ -87,9 +87,22 @@ pub(crate) fn read_full(s: &mut impl Read, buf: &mut [u8]) -> bool {
 }
 
 pub(crate) fn reply(fd: &mut TcpStream, code: u16, text: &str, body: &[u8], ctype: &str) {
+    reply_ex(fd, code, text, body, ctype, "");
+}
+
+/// `reply` with one extra header line (e.g. Cache-Control) — empty
+/// `extra` keeps the historical header set.
+pub(crate) fn reply_ex(
+    fd: &mut TcpStream,
+    code: u16,
+    text: &str,
+    body: &[u8],
+    ctype: &str,
+    extra: &str,
+) {
     let hdr = format!(
-        "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nContent-Type: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: content-type\r\nAccess-Control-Allow-Methods: GET,POST,OPTIONS\r\nConnection: close\r\n\r\n",
-        code, text, body.len(), ctype
+        "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nContent-Type: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: content-type\r\nAccess-Control-Allow-Methods: GET,POST,OPTIONS\r\nConnection: close\r\n{}\r\n",
+        code, text, body.len(), ctype, extra
     );
     let _ = fd.write_all(hdr.as_bytes());
     let _ = fd.write_all(body);

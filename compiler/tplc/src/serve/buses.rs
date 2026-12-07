@@ -748,6 +748,9 @@ mod tests {
             tools: Tools::default(),
             simdir: dir.clone(),
             buses: Arc::new(Mutex::new(BusManager::default())),
+            auto_rt: false,
+            last_pkg: Arc::new(Mutex::new(None)),
+            rt: Arc::new(Mutex::new(RtSup::default())),
         };
         (cfg, dir)
     }

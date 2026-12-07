@@ -58,6 +58,17 @@ pub struct ServeCfg {
     /// Managed EtherCAT bus pumps: buses.json configs + child processes,
     /// shared across connections so bus_list/bus_start/bus_stop agree.
     pub buses: Arc<Mutex<BusManager>>,
+    /// Auto-manage a local tether-plc on ctl_sock: spawn it from the
+    /// last compiled package while the backend is down and restart it
+    /// on crash.  Set only when the user did NOT name an explicit
+    /// target — see cmd_serve / cmd_dev.
+    pub auto_rt: bool,
+    /// Bytes of the most recent successful `compile build` — the boot
+    /// package for an auto-spawned runtime.  Written by the compile
+    /// meta-op, read by the rt supervisor.
+    pub last_pkg: Arc<Mutex<Option<Vec<u8>>>>,
+    /// Auto-rt supervisor state (child handle, crash backoff).
+    pub rt: Arc<Mutex<RtSup>>,
 }
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -81,6 +92,7 @@ mod ctl;
 mod helpers;
 mod meta;
 mod project;
+mod rt;
 mod staticf;
 mod tetherio;
 mod ws_conn;
@@ -94,6 +106,7 @@ pub(crate) use ctl::*;
 pub(crate) use helpers::*;
 pub(crate) use meta::*;
 pub(crate) use project::*;
+pub(crate) use rt::*;
 pub(crate) use staticf::*;
 pub(crate) use tetherio::*;
 pub(crate) use ws_conn::*;
@@ -292,6 +305,9 @@ pub fn serve(tools: &Tools, cfg: &ServeCfg) -> i32 {
     /* buses.json configs carry explicit user intent — their pumps
        belong to the running PLC, so bring them up with serve */
     autostart_buses(cfg);
+    if cfg.auto_rt {
+        rt::spawn_supervisor(cfg);
+    }
     l.set_nonblocking(true).ok();
     loop {
         if STOP.load(Ordering::Relaxed) {
@@ -319,6 +335,9 @@ pub fn serve(tools: &Tools, cfg: &ServeCfg) -> i32 {
                     tools: cfg.tools.clone(),
                     simdir: cfg.simdir.clone(),
                     buses: cfg.buses.clone(),
+                    auto_rt: cfg.auto_rt,
+                    last_pkg: cfg.last_pkg.clone(),
+                    rt: cfg.rt.clone(),
                 };
                 let cache = cache.clone();
                 std::thread::spawn(move || handle_conn(s, &cfg2, &cache));

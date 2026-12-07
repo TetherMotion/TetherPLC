@@ -62,6 +62,13 @@ pub(crate) fn do_deploy(sock: &str, path: &str) -> i32 {
             return 1;
         }
     };
+    /* the runtime meters mutating ctl ops (20/s sustained, burst 40)
+       and DEPLOY_CHUNK spends a token — unpaced chunks 413 mid-upload
+       on any package over ~1.9 MB. Pace under the sustained rate and
+       back off+retry if a throttle still lands. */
+    let rate_limited = |pl: &[u8]| {
+        pl.len() >= 4 && u32::from_le_bytes(pl[0..4].try_into().unwrap()) == (-413i32) as u32
+    };
     let mut off = 0usize;
     while off < data.len() {
         let n = (data.len() - off).min(maxc);
@@ -69,19 +76,31 @@ pub(crate) fn do_deploy(sock: &str, path: &str) -> i32 {
         frame.extend_from_slice(&upid.to_le_bytes());
         frame.extend_from_slice(&(off as u64).to_le_bytes());
         frame.extend_from_slice(&data[off..off + n]);
-        match ctl.call(op::DEPLOY_CHUNK, &frame) {
-            Ok((fl, pl)) => {
-                if fl & F_ERROR != 0 {
-                    eprintln!("{}", crate::ctl::parse_ctl_error(&pl));
+        let mut attempt = 0u32;
+        loop {
+            match ctl.call(op::DEPLOY_CHUNK, &frame) {
+                Ok((fl, pl)) => {
+                    if fl & F_ERROR != 0 {
+                        if rate_limited(&pl) && attempt < 4 {
+                            attempt += 1;
+                            std::thread::sleep(std::time::Duration::from_millis(
+                                250 * attempt as u64,
+                            ));
+                            continue;
+                        }
+                        eprintln!("{}", crate::ctl::parse_ctl_error(&pl));
+                        return 1;
+                    }
+                    break;
+                }
+                Err(e) => {
+                    eprintln!("deploy chunk: {e}");
                     return 1;
                 }
             }
-            Err(e) => {
-                eprintln!("deploy chunk: {e}");
-                return 1;
-            }
         }
         off += n;
+        std::thread::sleep(std::time::Duration::from_millis(55));
     }
     match ctl.call(op::DEPLOY_COMMIT, &upid.to_le_bytes()) {
         Ok((fl, pl)) => {

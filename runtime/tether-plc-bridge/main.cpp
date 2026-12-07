@@ -619,8 +619,15 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    /* the image ABI requires nonzero regions, but a map may honestly
+       declare `image in 0` (output-only program) — clamp the CREATE
+       size to 1; the header then reports a superset of what the
+       package requires (checkRequires is >=), and no channel can
+       address the phantom byte anyway since map.in_size stays 0.   */
     tplc::ImageServer img;
-    tplc::Status ist = img.open(image_path, map.in_size, map.out_size);
+    tplc::Status ist = img.open(image_path,
+        std::max<uint64_t>(1, map.in_size),
+        std::max<uint64_t>(1, map.out_size));
     if (!ist.ok()) {
         TETHER_LOGE(TAG,
             "cannot open process image {}: {} — create it first with "

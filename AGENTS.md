@@ -31,7 +31,23 @@ Two halves:
   meta (`project_*`, `git_*`, `projects`) for the WebUI Project
   pane. The IDE document round-trips through `manifest.ui`; the
   browser `localStorage` copy is only a fallback when no project is
-  open.
+  open. `tplc serve` **auto-manages a local runtime** unless a target
+  was named explicitly (`--ctl`/`TPLC_CTL_SOCK`): a supervisor spawns
+  `tether-plc` from the last `compile build` package when the ctl
+  backend is down (first spawn `--stopped`, crash-restarts running,
+  exponential backoff, 30 s hung-kill). The `pkgmap` meta-op also
+  replaces the stashed boot package, so crash-restarts keep the
+  DEPLOY_MAP (I/O bindings). `--auto-rt`/`--no-auto-rt` and
+  `TPLC_NO_AUTO_RT=1` override; `tplc dev` keeps its own lifecycle.
+  When the boot package carries a DEPLOY_MAP section (0x31), the
+  supervisor spawns **`tether-plc-bridge --plc tether-plc`** instead:
+  the bridge owns the image (created at the map's declared sizes,
+  clamped ≥1 B), pumps image↔`<simdir>` transports, and supervises
+  the plc child — without it `pdo=`/`key=` bindings go nowhere.
+  Deploy-map drift after a successful `PROG_START` restarts the
+  child (hash-compared, so logic-only redeploys don't bounce);
+  bridge children that die <10 s after spawn ×3 fall back to plain
+  `tether-plc`.
 - **`runtime/` + `include/tplc/` + `tests/`** — C/C++20. `tether-plc`
   is the realtime runtime executable; `tether-plc-sim` is the
   deterministic step replay used by tests; `tether-plc-bridge` joins
@@ -238,7 +254,12 @@ schema/ packaging/ scripts/   package schema, deb packaging, misc
   (FB_HaApiEntity over the FB_HaApi builtin: REST read/command/write +
   /api/websocket event subscription, http:// only), `auto` (FB_HaSync,
   MQTT first + REST fallback). Never re-publish an existing entity's id
-  over MQTT — import is read-only there.
+  over MQTT — import is read-only there. FB_HaBridge registers a default
+  last-will (`tether/<Dev>/avail` = OFF, retained) when WillTopic is
+  empty — without it a dead PLC leaves avail=ON retained and HA shows a
+  live-looking entity whose commands vanish. FB_HaSync (auto/api link)
+  forwards AutoWr to its MQTT entity; omit it and HA commands are
+  received but never latch — the entity exists yet can't be toggled.
 - HA validates unit/device_class pairs on MQTT discovery (temperature
   needs `°C`/`°F`/`K`, NOT `degC`); the python fakes don't. Discovery
   JSON must fit STRING[255] — every optional segment is length-guarded;

@@ -363,16 +363,16 @@ fn ensure_package(tools: &Tools, o: &RunOpts, pos: &[String]) -> Result<PathBuf,
     Ok(pkg)
 }
 
-fn default_ctl(name: &str) -> String {
+pub(crate) fn default_ctl(name: &str) -> String {
     std::env::var("TPLC_CTL_SOCK").unwrap_or_else(|_| format!("/tmp/tplc-{name}.ctl"))
 }
 
-fn default_image(name: &str) -> String {
+pub(crate) fn default_image(name: &str) -> String {
     format!("/tplc-{name}")
 }
 
 /// `tplc-image create` tolerating "already exists": probe with dump.
-fn ensure_image(tools: &Tools, image: &str, in_sz: u32, out_sz: u32) -> Result<bool, String> {
+pub(crate) fn ensure_image(tools: &Tools, image: &str, in_sz: u32, out_sz: u32) -> Result<bool, String> {
     let cli = tools.require("tplc-image")?;
     let st = Command::new(&cli)
         .args(["create", image, &in_sz.to_string(), &out_sz.to_string()])
@@ -396,7 +396,7 @@ fn ensure_image(tools: &Tools, image: &str, in_sz: u32, out_sz: u32) -> Result<b
     Err(format!("cannot create or attach image {image}"))
 }
 
-fn wait_ctl(sock: &str, ms: u64) -> bool {
+pub(crate) fn wait_ctl(sock: &str, ms: u64) -> bool {
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
     while std::time::Instant::now() < deadline {
         if crate::ctl::Ctl::probe(sock) {
@@ -407,13 +407,23 @@ fn wait_ctl(sock: &str, ms: u64) -> bool {
     false
 }
 
-fn spawn_rt(tools: &Tools, image: &str, pkg: &Path, ctl: &str, extra: &[String]) -> Result<Child, String> {
+pub(crate) fn spawn_rt(
+    tools: &Tools,
+    image: &str,
+    pkg: &Path,
+    ctl: &str,
+    extra: &[String],
+    cwd: Option<&Path>,
+) -> Result<Child, String> {
     let plc = tools.require("tether-plc")?;
     let mut cmd = Command::new(&plc);
     cmd.arg("--image").arg(image)
         .arg("--package").arg(pkg)
         .arg("--ctl").arg(ctl);
     cmd.args(extra);
+    if let Some(d) = cwd {
+        cmd.current_dir(d);
+    }
     cmd.spawn().map_err(|e| format!("tether-plc spawn: {e}"))
 }
 
@@ -449,7 +459,7 @@ pub fn cmd_run(tools: &Tools, args: &[String]) -> i32 {
             return 1;
         }
     }
-    let mut child = match spawn_rt(tools, &image, &pkg, &ctl, &o.plc_args) {
+    let mut child = match spawn_rt(tools, &image, &pkg, &ctl, &o.plc_args, None) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("tplc run: {e}");
@@ -764,7 +774,7 @@ pub fn cmd_dev(tools: &Tools, args: &[String]) -> i32 {
                     return 1;
                 }
             }
-            match spawn_rt(tools, &image, pkg, &ctl, &o.plc_args) {
+            match spawn_rt(tools, &image, pkg, &ctl, &o.plc_args, None) {
                 Ok(mut c) => {
                     rt_pid = c.id();
                     spawned_pids.push(c.id());
@@ -880,6 +890,11 @@ pub fn cmd_dev(tools: &Tools, args: &[String]) -> i32 {
         buses: std::sync::Arc::new(std::sync::Mutex::new(
             crate::serve::BusManager::default(),
         )),
+        /* dev owns the runtime lifecycle itself (spawn/reuse/teardown
+           above) — serve-side auto-rt stays off to avoid two managers. */
+        auto_rt: false,
+        last_pkg: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        rt: std::sync::Arc::new(std::sync::Mutex::new(crate::serve::RtSup::default())),
     });
 
     // teardown children we spawned
