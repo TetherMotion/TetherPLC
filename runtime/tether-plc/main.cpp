@@ -45,6 +45,10 @@
 #include <unistd.h>
 #include "tether_plc_support.hpp"
 
+#ifdef TPLC_ENABLE_ECMASTER
+#include "ecpump_thread.hpp"
+#endif
+
 enum ProgState : uint8_t { PS_STOPPED = 0, PS_RUNNING = 1, PS_FAULT = 2,
                            PS_EMPTY = 3 };
 
@@ -55,6 +59,7 @@ int main(int argc, char** argv) {
        ~1 ms; release timing needs precise wakes */
     prctl(PR_SET_TIMERSLACK, 1UL);
     std::string image_path, module_path, package_path, ctl_path;
+    std::string ec_iface, ec_map, ec_bus;
     std::string retain_dir, runbook_dir, instance_name, packages_dir;
     std::string sig_policy = "open";               /* doc 15 §4.1 */
     std::string update_auth = "open";              /* plan 20: strict = updates need trusted sigs */
@@ -85,6 +90,9 @@ int main(int argc, char** argv) {
             return i + 1 < argc ? argv[++i] : "";
         };
         if (a == "--image") image_path = next();
+        else if (a == "--ec") ec_iface = next();
+        else if (a == "--ec-map") ec_map = next();
+        else if (a == "--ec-bus") ec_bus = next();
         else if (a == "--module") module_path = next();
         else if (a == "--package") package_path = next();
         else if (a == "--ctl") ctl_path = next();
@@ -859,6 +867,28 @@ int main(int argc, char** argv) {
        never re-reads the image. The commit is a no-op: img_out_ is
        a private per-program buffer, i.e. the shadow output region —
        nothing in this path can steer the real image.             */
+#ifdef TPLC_ENABLE_ECMASTER
+    /* In-process EtherCAT master: one scan-aligned pump thread per bus.
+       The pump owns the NIC for its lifetime — no orphan pumps, no
+       split-brain.  Wire exchange is scan-paced: scanIterationDone()
+       wakes it once per PLC iteration, and both the host copies and
+       the wire frame are whole-block tear-free.  Falls back to a slow
+       free-wheel when the scan stalls so slaves hold OP.            */
+    std::unique_ptr<tplc::ec::EcPumpThread> ec_pump;
+    if (!ec_iface.empty()) {
+        ec_pump = std::make_unique<tplc::ec::EcPumpThread>();
+        if (!ec_pump->start(ec_iface, ec_map, ec_bus, &img)) {
+            fprintf(stderr, "tether-plc: EtherCAT bring-up on '%s' failed: %s\n",
+                    ec_iface.c_str(), ec_pump->error().c_str());
+            ec_pump.reset();
+        } else {
+            fprintf(stderr, "tether-plc: EtherCAT bus '%s' in OP on %s: %s\n",
+                    ec_bus.empty() ? "<root>" : ec_bus.c_str(),
+                    ec_iface.c_str(), ec_pump->describe().c_str());
+        }
+    }
+#endif
+
     tplc::TickHooks shooks;
     shooks.latch = [&](tplc::Program& p, uint32_t) -> int32_t {
         if (!prog) return tplc::TPLC_E_HOST_STATE;
@@ -4860,6 +4890,13 @@ int main(int argc, char** argv) {
              mst == TPLC_IMG_MASTER_DEGRADED ||
              mst == TPLC_IMG_MASTER_INIT)) {
             size_t ran = sched.tick(now, hooks);
+#ifdef TPLC_ENABLE_ECMASTER
+            /* scan-aligned pump pacing: wake the EC thread once per
+               iteration that actually ran work, so outputs committed
+               this scan leave on the wire before the next release —
+               exactly one exchange per PLC iteration              */
+            if (ran > 0 && ec_pump) ec_pump->scanIterationDone();
+#endif
             /* re-assert overrides at the boundary: internals and
                shadows hold the forced value for observers too      */
             if (!forces.empty()) stamp_forces(0);

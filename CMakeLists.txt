@@ -267,8 +267,56 @@ endif()
 # ------------------------------------------------------------------ #
 # Runtime binary
 # ------------------------------------------------------------------ #
+set(TETHER_DIR "${CMAKE_SOURCE_DIR}/Tether" CACHE PATH
+    "Tether source checkout (for tether_io; the Tether/ submodule)")
+set(TETHER_BUILD_DIR "${TETHER_DIR}/build" CACHE PATH
+    "Tether build tree (for tplc-ec-pump)")
+set(_ec_pump_ok FALSE)
+if(TETHER_DIR AND IS_DIRECTORY "${TETHER_DIR}/examples/common" AND
+   EXISTS "${TETHER_BUILD_DIR}/include/tether/TetherConfig.hpp" AND
+   EXISTS "${TETHER_BUILD_DIR}/lib/libtether_ethercat_master_shared.so")
+  set(_ec_pump_ok TRUE)
+endif()
+
 add_executable(tether-plc runtime/tether-plc/main.cpp runtime/tether-plc/support.cpp)
 target_link_libraries(tether-plc PRIVATE tplc_host tplc_image tplc_pkg)
+# In-process EtherCAT master (scan-aligned pump thread).  The whole
+# Tether-facing surface is confined to runtime/ecmaster — main.cpp only
+# sees byte spans, so iterating on scan/compiler code never pays the
+# template-heavy Tether compile cost.  Requires the same prerequisites
+# as tplc-ec-pump; configure with -DTETHER_DIR=<path> if auto-detect
+# misses the submodule.
+if(_ec_pump_ok)
+  target_sources(tether-plc PRIVATE
+    runtime/ecmaster/ecmaster.cpp runtime/ecmaster/ecpump_thread.cpp)
+  target_include_directories(tether-plc PRIVATE
+    ${TETHER_DIR}/include
+    ${TETHER_DIR}/include/tether
+    ${TETHER_DIR}/build/include
+    ${TETHER_DIR}/examples
+    ${TETHER_DIR}/dependencies/magic_enum/include
+    ${TETHER_DIR}/dependencies/blake3/c
+    ${TETHER_DIR}/dependencies/libSLIPspeed/include
+    ${TETHER_DIR}/dependencies/atomic_queue/include
+    runtime/ecmaster)
+  foreach(lib device_drivers ethercat_master ethercat_common hal common)
+    target_link_libraries(tether-plc PRIVATE
+      ${TETHER_BUILD_DIR}/lib/libtether_${lib}_shared.so)
+  endforeach()
+  target_compile_definitions(tether-plc PRIVATE TPLC_ENABLE_ECMASTER=1)
+  # ld.bfd must chase transitive deps of the Tether shared libs
+  # (ethercat_master NEEDs common etc.) — without an explicit rpath-link
+  # the final link fails on their internal cross-references
+  target_link_options(tether-plc PRIVATE
+    "-Wl,-rpath-link,${TETHER_BUILD_DIR}/lib"
+    "-Wl,--copy-dt-needed-entries")
+  # Tether headers demand C++23 (bit_cast etc.) — same standard the
+  # standalone pump target already uses
+  set_target_properties(tether-plc PROPERTIES
+    BUILD_RPATH "${TETHER_BUILD_DIR}/lib"
+    CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
+  message(STATUS "tether-plc: in-process EtherCAT master enabled")
+endif()
 set_target_properties(tether-plc PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
@@ -278,10 +326,8 @@ set_target_properties(tether-plc PROPERTIES
 # The bridge logs through Tether's logging framework (uniform with
 # the pump/runtime output) — Logger.cpp compiles nearly dependency-
 # free straight into the library, same pattern as tplc_tether_io.
-# TETHER_DIR is set below; probe it here so a missing submodule fails
+# TETHER_DIR is set above; probe it here so a missing submodule fails
 # with instructions instead of a cryptic missing-header error.
-set(TETHER_DIR "${CMAKE_SOURCE_DIR}/Tether" CACHE PATH
-    "Tether source checkout (for tether_io; the Tether/ submodule)")
 if(NOT EXISTS "${TETHER_DIR}/include/logging/Logger.hpp")
   message(FATAL_ERROR
     "tether-plc-bridge needs the Tether submodule for its logging "
@@ -453,14 +499,6 @@ endif()
 # its shared component libraries, so it needs a configured Tether
 # build tree inside the submodule (Tether/build: include + lib).
 # ------------------------------------------------------------------ #
-set(TETHER_BUILD_DIR "${TETHER_DIR}/build" CACHE PATH
-    "Tether build tree (for tplc-ec-pump)")
-set(_ec_pump_ok FALSE)
-if(TETHER_DIR AND IS_DIRECTORY "${TETHER_DIR}/examples/common" AND
-   EXISTS "${TETHER_BUILD_DIR}/include/tether/TetherConfig.hpp" AND
-   EXISTS "${TETHER_BUILD_DIR}/lib/libtether_ethercat_master_shared.so")
-  set(_ec_pump_ok TRUE)
-endif()
 if(_ec_pump_ok AND TARGET tplc_tether_io)
   add_executable(tplc-ec-pump runtime/ecpump/main.cpp)
   target_include_directories(tplc-ec-pump PRIVATE

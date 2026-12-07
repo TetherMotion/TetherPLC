@@ -1,0 +1,203 @@
+/**
+ * @file ecpump_thread.cpp
+ * @brief Scan-aligned EtherCAT pump thread implementation.
+ */
+
+#include "ecpump_thread.hpp"
+#include "ecmaster.hpp"
+
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <fstream>
+#include <mutex>
+#include <sstream>
+#include <vector>
+
+namespace tplc::ec {
+
+namespace {
+
+/**One deploy-map piece bound to this bus. */
+struct Piece {
+    bool     is_input;   /**< true = in line (%I), false = out line (%Q) */
+    uint64_t img_off;    /**< byte offset in the %I/%Q region            */
+    uint32_t size;       /**< byte length                                */
+    uint32_t ec_off;     /**< byte offset in the flat logical image      */
+    uint16_t slave;
+    std::string key;
+};
+
+/**Parse deploy-map lines of the form:
+     out off=<n> size=<n> pdo=<bus>/<endpoint> ...
+     in  off=<n> size=<n> pdo=<bus>/<endpoint> ...
+   Extra key=value tokens are ignored.  Returns the pieces whose bus
+   prefix matches (root bus: endpoints without any '/' inside the pdo
+   target after stripping).  `pdo=<endpoint>` without a bus prefix
+   belongs to the root bus. */
+std::vector<Piece> parseMap(const std::string& path,
+                            const std::string& bus,
+                            const std::vector<EcMaster::Binding>& endpoints) {
+    std::vector<Piece> out;
+    std::ifstream f(path);
+    if (!f) return out;
+    std::string line;
+    while (std::getline(f, line)) {
+        std::istringstream ls(line);
+        std::string dir, tok;
+        if (!(ls >> dir)) continue;
+        if (dir != "in" && dir != "out") continue;
+        const bool is_input = (dir == "in");
+        uint64_t off = UINT64_MAX;
+        uint32_t size = 0;
+        std::string pdo;
+        while (ls >> tok) {
+            const auto eq = tok.find('=');
+            if (eq == std::string::npos) continue;
+            const std::string k = tok.substr(0, eq);
+            const std::string v = tok.substr(eq + 1);
+            if (k == "off")       off  = std::stoull(v);
+            else if (k == "size") size = static_cast<uint32_t>(std::stoul(v));
+            else if (k == "pdo")  pdo  = v;
+        }
+        if (off == UINT64_MAX || size == 0 || pdo.empty()) continue;
+
+        /* split pdo target into bus prefix + endpoint key */
+        std::string epbus, key = pdo;
+        if (const auto sl = pdo.find('/'); sl != std::string::npos) {
+            epbus = pdo.substr(0, sl);
+            key   = pdo.substr(sl + 1);
+        }
+        if (epbus != bus) continue;
+        /* a nested '/' in the key means a deeper path — not an endpoint */
+        if (key.find('/') != std::string::npos) continue;
+
+        for (const auto& b : endpoints) {
+            if (b.key == key && b.is_input == is_input) {
+                Piece p;
+                p.is_input = is_input;
+                p.img_off  = off;
+                p.size     = size < b.length ? size : b.length;
+                p.ec_off   = b.offset;
+                p.slave    = b.slave;
+                p.key      = key;
+                out.push_back(p);
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+} // namespace
+
+struct EcPumpThread::Impl {
+    std::unique_ptr<EcMaster> ec;
+    std::vector<Piece> pieces;
+    std::thread thread;
+    std::atomic<bool> quit{false};
+    std::atomic<bool> running{false};
+    std::atomic<uint64_t> scanSeq{0};
+    std::mutex mtx;
+    std::condition_variable cv;
+    std::string error;
+};
+
+EcPumpThread::EcPumpThread() : impl_(std::make_unique<Impl>()) {}
+
+EcPumpThread::~EcPumpThread() { stop(); }
+
+bool EcPumpThread::start(const std::string& iface,
+                         const std::string& map_path,
+                         const std::string& bus,
+                         TplcImage* img) {
+    impl_->ec = std::make_unique<EcMaster>();
+    if (!impl_->ec->open(iface)) {
+        impl_->error = impl_->ec->error();
+        impl_->ec.reset();
+        return false;
+    }
+    impl_->pieces = parseMap(map_path, bus, impl_->ec->endpoints());
+
+    impl_->quit.store(false);
+    impl_->thread = std::thread([this, img]() {
+        impl_->running.store(true);
+        const uint64_t in_size  = tplc_image_in_size(img);
+        const uint64_t out_size = tplc_image_out_size(img);
+        std::vector<uint8_t> ibuf(in_size), obuf(out_size);
+        uint64_t lastSeq = 0;
+
+        while (!impl_->quit.load(std::memory_order_relaxed)) {
+            /* scan-aligned pacing: wake on iteration completion, but
+               free-wheel at 20 ms when the scan stalls so slaves keep
+               their OP state and inputs stay live */
+            {
+                std::unique_lock lk(impl_->mtx);
+                impl_->cv.wait_for(lk, std::chrono::milliseconds(20), [&] {
+                    return impl_->scanSeq.load(std::memory_order_relaxed) != lastSeq
+                        || impl_->quit.load(std::memory_order_relaxed);
+                });
+            }
+            if (impl_->quit.load(std::memory_order_relaxed)) break;
+            lastSeq = impl_->scanSeq.load(std::memory_order_relaxed);
+
+            /* 1. whole %Q region — one seqlock-bracketed block copy */
+            if (out_size &&
+                tplc_image_read_outputs(img, obuf.data(), 0, out_size) == 0) {
+                uint8_t* out = impl_->ec->outImage();
+                if (out) {
+                    for (const auto& p : impl_->pieces) {
+                        if (p.is_input) continue;
+                        if (p.img_off + p.size <= out_size)
+                            memcpy(out + p.ec_off, obuf.data() + p.img_off, p.size);
+                    }
+                }
+            }
+
+            /* 2. one whole-bus exchange — a single logical frame */
+            impl_->ec->exchange();
+
+            /* 3. gather inputs into a full %I image copy, then write
+                  the whole region in one seqlock-bracketed block write —
+                  only the bytes this bus owns are overwritten */
+            if (in_size &&
+                tplc_image_latch_inputs(img, ibuf.data(), 0, in_size) == 0) {
+                const uint8_t* in = impl_->ec->inImage();
+                bool any = false;
+                for (const auto& p : impl_->pieces) {
+                    if (!p.is_input) continue;
+                    if (p.img_off + p.size <= in_size) {
+                        memcpy(ibuf.data() + p.img_off, in + p.ec_off, p.size);
+                        any = true;
+                    }
+                }
+                if (any)
+                    tplc_image_write_inputs(img, ibuf.data(), 0, in_size);
+            }
+        }
+        impl_->running.store(false);
+    });
+    return true;
+}
+
+void EcPumpThread::stop() {
+    if (!impl_) return;
+    impl_->quit.store(true);
+    impl_->cv.notify_all();
+    if (impl_->thread.joinable()) impl_->thread.join();
+}
+
+void EcPumpThread::scanIterationDone() {
+    impl_->scanSeq.fetch_add(1, std::memory_order_relaxed);
+    impl_->cv.notify_one();
+}
+
+bool EcPumpThread::running() const { return impl_->running.load(); }
+uint64_t EcPumpThread::cycles() const { return impl_->ec ? impl_->ec->cycles() : 0; }
+uint64_t EcPumpThread::errors() const { return impl_->ec ? impl_->ec->errors() : 0; }
+std::string EcPumpThread::describe() const {
+    return impl_->ec ? impl_->ec->describeSlaves() : std::string();
+}
+std::string EcPumpThread::error() const { return impl_->error; }
+
+} // namespace tplc::ec
