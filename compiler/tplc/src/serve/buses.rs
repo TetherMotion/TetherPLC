@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /* ---------------- managed EtherCAT buses ----------------
  *
@@ -35,8 +35,17 @@ fn default_bus_hz() -> u32 {
     500
 }
 
+/// Per-bus respawn bookkeeping for the supervisor thread: consecutive
+/// short lives grow the backoff, a >10 s life resets it.
+#[derive(Default)]
+struct BusRestart {
+    fails: u32,
+    next_at: Option<std::time::Instant>,
+    spawned_at: Option<std::time::Instant>,
+}
+
 /// Shared state for the bus_* meta-ops and GET /bus. Child processes
-/// are reaped lazily by bus_list/bus_status.
+/// are reaped lazily by bus_list/bus_status and by the supervisor.
 #[derive(Default)]
 pub(crate) struct BusManager {
     procs: HashMap<String, Child>,
@@ -44,6 +53,11 @@ pub(crate) struct BusManager {
     exits: HashMap<String, i32>,
     /// buses.json cache — invalidated on save/delete.
     configs: Option<Vec<BusCfg>>,
+    /// supervisor respawn state per bus name.
+    restart: HashMap<String, BusRestart>,
+    /// buses the user explicitly bus_stop'ed — supervisor leaves them
+    /// down until bus_start (or serve restart, which autostarts all).
+    stopped: HashSet<String>,
 }
 
 /* ---- config persistence ---- */
@@ -111,6 +125,9 @@ pub(crate) fn bus_dir(cfg: &ServeCfg, name: &str) -> PathBuf {
 /// SIGTERM a managed pump (it handles SIGTERM for a clean exit) and
 /// drop it from the proc table; the exit code lands in `exits`.
 fn stop_bus(mgr: &mut BusManager, name: &str) -> bool {
+    if let Some(r) = mgr.restart.get_mut(name) {
+        r.spawned_at = None;
+    }
     if let Some(mut c) = mgr.procs.remove(name) {
         unsafe {
             libc::kill(c.id() as i32, libc::SIGTERM);
@@ -143,7 +160,25 @@ fn reap(mgr: &mut BusManager) {
         };
         if let Some(code) = done {
             mgr.procs.remove(&n);
-            mgr.exits.insert(n, code);
+            mgr.exits.insert(n.clone(), code);
+            /* supervisor bookkeeping: a >10 s life resets the crash
+               counter, a quick death grows the respawn backoff */
+            let life = mgr
+                .restart
+                .get(&n)
+                .and_then(|r| r.spawned_at)
+                .map(|t| t.elapsed());
+            let r = mgr.restart.entry(n).or_default();
+            r.spawned_at = None;
+            r.fails = if life.is_some_and(|l| l >= std::time::Duration::from_secs(10)) {
+                0
+            } else {
+                r.fails.saturating_add(1)
+            };
+            r.next_at = Some(
+                std::time::Instant::now()
+                    + std::time::Duration::from_secs((1u64 << r.fails.min(5)).min(30)),
+            );
         }
     }
 }
@@ -278,6 +313,9 @@ fn spawn_bus_pump(cfg: &ServeCfg, mgr: &mut BusManager, b: &BusCfg) -> Result<()
         }
     }
     mgr.procs.insert(b.name.clone(), child);
+    let r = mgr.restart.entry(b.name.clone()).or_default();
+    r.spawned_at = Some(std::time::Instant::now());
+    r.next_at = None;
     Ok(())
 }
 
@@ -490,6 +528,7 @@ pub(crate) fn do_bus_start(cfg: &ServeCfg, req: &serde_json::Value) -> Result<se
     if mgr.procs.contains_key(name) {
         return Ok(serde_json::json!({ "started": name, "already": true }));
     }
+    mgr.stopped.remove(name);
     let configs = load_bus_configs(cfg, &mut mgr);
     let b = configs
         .iter()
@@ -505,6 +544,9 @@ pub(crate) fn do_bus_stop(cfg: &ServeCfg, req: &serde_json::Value) -> Result<ser
     let name = req.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let mut mgr = cfg.buses.lock().unwrap();
     let stopped = stop_bus(&mut mgr, name);
+    if stopped {
+        mgr.stopped.insert(name.to_string());
+    }
     Ok(serde_json::json!({ "stopped": name, "was_running": stopped }))
 }
 
@@ -602,6 +644,50 @@ pub(crate) fn autostart_buses(cfg: &ServeCfg) {
                 b.name,
                 cfg.simdir.display()
             ),
+        }
+    }
+}
+
+/// Watchdog: every second, reap finished pumps and respawn configured
+/// buses that are down — unless the user bus_stop'ed them. EtherCAT
+/// links flap (cable, coupler reset) and exchange-error storms kill
+/// the pump; without this the deploy-map channels just freeze with no
+/// error surfaced anywhere. Backoff lives in BusManager.restart.
+pub(crate) fn spawn_bus_supervisor(cfg: &ServeCfg) {
+    let cfg = cfg.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        supervise_buses_once(&cfg);
+    });
+}
+
+fn supervise_buses_once(cfg: &ServeCfg) {
+    let mut mgr = cfg.buses.lock().unwrap();
+    reap(&mut mgr);
+    let configs = load_bus_configs(cfg, &mut mgr);
+    let now = std::time::Instant::now();
+    for b in configs {
+        if mgr.procs.contains_key(&b.name) || mgr.stopped.contains(&b.name) {
+            continue;
+        }
+        if let Some(t) = mgr.restart.get(&b.name).and_then(|r| r.next_at) {
+            if now < t {
+                continue;
+            }
+        }
+        let link = bus_link_desc(&b);
+        match spawn_bus_pump(cfg, &mut mgr, &b) {
+            Ok(()) => eprintln!("tplc serve: bus '{}' ({link}) pump respawned", b.name),
+            Err(e) => {
+                /* spawn-level failure (missing binary, NIC gone) —
+                   back off like a crash so a broken bus can't spin */
+                let r = mgr.restart.entry(b.name.clone()).or_default();
+                r.fails = r.fails.saturating_add(1).min(6);
+                r.next_at = Some(
+                    now + std::time::Duration::from_secs((1u64 << r.fails.min(5)).min(30)),
+                );
+                eprintln!("tplc serve: bus '{}' ({link}) respawn failed: {e}", b.name);
+            }
         }
     }
 }

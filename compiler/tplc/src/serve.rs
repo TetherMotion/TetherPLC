@@ -305,6 +305,7 @@ pub fn serve(tools: &Tools, cfg: &ServeCfg) -> i32 {
     /* buses.json configs carry explicit user intent — their pumps
        belong to the running PLC, so bring them up with serve */
     autostart_buses(cfg);
+    spawn_bus_supervisor(cfg);
     if cfg.auto_rt {
         rt::spawn_supervisor(cfg);
     }
