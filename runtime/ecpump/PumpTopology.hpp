@@ -179,11 +179,25 @@ inline std::vector<ProcessRegionMeta> processRegions(
                             : EtherCAT::SII::SM_TYPE_PROCESS_OUT;
     if (!s.sync_managers) return out;
     uint16_t imageOff = 0;
+    const auto& pdos = tx ? s.tx_pdos : s.rx_pdos;
     for (size_t i = 0; i < s.sync_managers->size() && i < 8; ++i) {
         const auto& sm = (*s.sync_managers)[i];
-        if (sm.sm_type != type || !sm.isEnabled() || !sm.length) continue;
-        out.push_back({static_cast<uint8_t>(i), sm.length, imageOff});
-        imageOff = static_cast<uint16_t>(imageOff + sm.length);
+        if (sm.sm_type != type || !sm.isEnabled()) continue;
+        /* Bit-level terminals (EL2004 family) report SM length 0 in the
+           SII — a pure bit device has no whole-byte size.  Derive the
+           byte length from the PDO bit total or the region vanishes,
+           processImageSize() returns 0 and the caller concludes "no
+           process data" for a slave that very much has it. */
+        uint16_t len = sm.length;
+        if (len == 0 && pdos) {
+            size_t bits = 0;
+            for (const auto& pdo : *pdos)
+                if (pdo.sync_manager == i) bits += pdo.totalBits();
+            len = static_cast<uint16_t>((bits + 7) / 8);
+        }
+        if (!len) continue;
+        out.push_back({static_cast<uint8_t>(i), len, imageOff});
+        imageOff = static_cast<uint16_t>(imageOff + len);
     }
 #endif
     return out;

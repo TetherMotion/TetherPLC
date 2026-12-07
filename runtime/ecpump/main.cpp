@@ -381,6 +381,14 @@ EtherCAT::DiscoveryOptions deepDiscoveryOptions() {
 } // namespace
 
 int main(int argc, char** argv) {
+    /* line-buffered stdout: the pump is routinely spawned through
+       runec/setsid with stdout redirected into pump.log — fully
+       block-buffered there, which means a pump that ran for hours
+       leaves an EMPTY log and every bring-up detail (which layout
+       path, which addresses, which slave states) is invisible.
+       Line buffering costs nothing at this log volume.           */
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    std::setvbuf(stderr, nullptr, _IOLBF, 0);
     std::string peer = "127.0.0.1", simdir, ioBind = "127.0.0.1", iface;
     std::string fleetPath, fleetOut;
     uint16_t port = 47820, ioPort = 0;
