@@ -51,6 +51,7 @@ VAR_INPUT
     MinV : LREAL; // number lower bound (kind 3)
     MaxV : LREAL; // number upper bound (kind 3)
     StepV : LREAL; // number step granularity (kind 3)
+    AutoWr : BOOL;           // HA cmd latches into published value (MQTT path)
     // ---- values / requests ----
     Value : LREAL; // desired analog value PLC->HA — copied on change only
     BVal : BOOL; // desired bool state PLC->HA — copied on change only; read OutBVal for the actual state
@@ -106,6 +107,7 @@ END_VAR
     mq.Value := Value;
     mq.BVal := BVal;
     mq.Txt := Txt;
+    mq.AutoWr := AutoWr;
 
     // ---- REST entity ----
     api.Execute := Execute AND (Link = 2 OR (Link = 0 AND NOT mq.Connected));

@@ -833,6 +833,9 @@ fn render_transport_st(fb_name: &str, bindings: &[HaBinding], broker: &HaBroker)
             if b.step != 0.0 {
                 o.push_str(&format!("{ind}{inst}.StepV := {};\n", fmt_real(b.step)));
             }
+            if b.auto_wr {
+                o.push_str(&format!("{ind}{inst}.AutoWr := TRUE;\n"));
+            }
         }
     }
     o.push_str("        init := TRUE;\n");
@@ -1757,6 +1760,29 @@ mod tests {
         apply_mqtt_url(&mut broker, "mqtt://u%40x:p%2Fq@broker.example:1884").unwrap();
         assert_eq!(broker.user, "u@x");
         assert_eq!(broker.pass, "p/q");
+    }
+
+    #[test]
+    fn auto_link_renders_autowr_for_bidir_kinds() {
+        // link=auto -> FB_HaSync; a switch binding must carry AutoWr or
+        // HA commands are received but never latch — the entity exists
+        // yet cannot be toggled.
+        let broker = HaBroker { link: "auto".into(), ..HaBroker::default() };
+        let sw = signal_binding(
+            "Pump", Some("BOOL"), Some(2), Some("Pump"), None, None, None,
+            None, None, None, None, None, None, None,
+        )
+        .unwrap();
+        let st = render_st("FB_HaGen", &[sw], &broker);
+        assert!(st.contains("sync1.AutoWr := TRUE;"), "{st}");
+
+        let sns = signal_binding(
+            "PV", Some("LREAL"), Some(0), Some("PV"), None, None, None,
+            None, None, None, None, None, None, None,
+        )
+        .unwrap();
+        let st = render_st("FB_HaGen", &[sns], &broker);
+        assert!(!st.contains("AutoWr"), "{st}");
     }
 
     #[test]

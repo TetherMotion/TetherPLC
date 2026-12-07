@@ -322,6 +322,10 @@ def handle(conn):
             if ptype == 1:      # CONNECT -> CONNACK (session 0, rc 0)
                 parsed = parse_will(body)
                 will = parsed['will']
+                if will is not None:
+                    print('WILL topic=%r payload=%r retain=%s qos=%s' %
+                          (will['topic'], will['payload'],
+                           will['retain'], will['qos']), flush=True)
                 v5 = parsed['version'] == 5
                 VERSIONS[conn] = parsed['version']
                 if v5:

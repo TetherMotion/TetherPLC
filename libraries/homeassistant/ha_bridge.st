@@ -324,7 +324,7 @@ VAR
     forcePub : BOOL;
     topic : STRING[127];
     pay : STRING[255];
-    j : STRING[255];
+    j : STRING[511]; // discovery JSON — pl_avail/pl_not_avail pushed past 255
     statT : STRING[127];
     cmdT : STRING[127];
     evtT : STRING[127];
@@ -364,6 +364,16 @@ END_VAR
             ch.WILLQOS := WillQoS;
             IF WillRetain THEN ch.WILLRETAIN := 1;
             ELSE ch.WILLRETAIN := 0; END_IF;
+        ELSE
+            // default last will: mark the device unavailable on an
+            // ungraceful drop.  Without it the retained avail=ON
+            // outlives the client and HA keeps showing a dead entity
+            // as available — commands then vanish silently.
+            ch.WILLTOPIC := CONCAT('tether/', Dev);
+            ch.WILLTOPIC := CONCAT(ch.WILLTOPIC, '/avail');
+            ch.WILLPAYLOAD := 'OFF';
+            ch.WILLQOS := 1;
+            ch.WILLRETAIN := 1;
         END_IF;
         ch.USERNAME := User;
         ch.PASSWORD := Pass;
@@ -537,24 +547,24 @@ END_VAR
                         j := CONCAT(j, '"');
                     END_IF;
                     IF LEN(CHAN[i].StatCls) > 0
-                       AND LEN(j) + LEN(CHAN[i].StatCls) + 15 < 250 THEN
+                       AND LEN(j) + LEN(CHAN[i].StatCls) + 15 < 500 THEN
                         j := CONCAT(j, ',"stat_cla":"');
                         j := CONCAT(j, CHAN[i].StatCls);
                         j := CONCAT(j, '"');
                     END_IF;
                     IF LEN(CHAN[i].Icon) > 0
-                       AND LEN(j) + LEN(CHAN[i].Icon) + 10 < 250 THEN
+                       AND LEN(j) + LEN(CHAN[i].Icon) + 10 < 500 THEN
                         j := CONCAT(j, ',"ic":"');
                         j := CONCAT(j, CHAN[i].Icon);
                         j := CONCAT(j, '"');
                     END_IF;
                     IF LEN(CHAN[i].EntCat) > 0
-                       AND LEN(j) + LEN(CHAN[i].EntCat) + 14 < 250 THEN
+                       AND LEN(j) + LEN(CHAN[i].EntCat) + 14 < 500 THEN
                         j := CONCAT(j, ',"ent_cat":"');
                         j := CONCAT(j, CHAN[i].EntCat);
                         j := CONCAT(j, '"');
                     END_IF;
-                    IF CHAN[i].Prec >= 0 AND LEN(j) + 26 < 250 THEN
+                    IF CHAN[i].Prec >= 0 AND LEN(j) + 26 < 500 THEN
                         j := CONCAT(j, ',"sug_dsp_prc":');
                         j := CONCAT(j, F_HaIntStr(CHAN[i].Prec));
                     END_IF;
@@ -574,7 +584,12 @@ END_VAR
                 END_IF;
                 j := CONCAT(j, ',"avty_t":"');
                 j := CONCAT(j, avT);
-                j := CONCAT(j, '","dev":{"ids":["');
+                j := CONCAT(j, '"');
+                // HA defaults payload_available/not_available to
+                // online/offline — declare our ON/OFF explicitly or the
+                // entity renders unavailable and cannot be toggled.
+                j := CONCAT(j, ',"pl_avail":"ON","pl_not_avail":"OFF"');
+                j := CONCAT(j, ',"dev":{"ids":["');
                 j := CONCAT(j, devT);
                 j := CONCAT(j, '"],"name":"');
                 j := CONCAT(j, devT);

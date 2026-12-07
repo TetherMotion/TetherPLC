@@ -78,5 +78,13 @@ else
     tail -20 "$WORK/sim.log"
 fi
 
+# the bridge must register a default last-will (avail=OFF retained)
+# when the user configures none — otherwise a dead PLC keeps the HA
+# entity looking available and commands vanish silently
+grep -q "WILL topic='tether/ent1/avail' payload=b'OFF' retain=1" "$SRV_LOG" \
+    && ok "default last-will: avail OFF retained on ungraceful drop" \
+    || { bad "default last-will: avail OFF retained on ungraceful drop";
+         grep WILL "$SRV_LOG" || true; }
+
 echo "== $pass pass, $fail fail"
 [ $fail -eq 0 ]
