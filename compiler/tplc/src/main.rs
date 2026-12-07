@@ -16,6 +16,7 @@
 //!   tplc check|build|info|…       tplcc subcommand passthrough
 
 #[allow(dead_code)] // ABI mirror of include/tplc/tplc_ctl.h
+mod bus;
 mod ctl;
 mod ctlcmd;
 mod git;
@@ -121,6 +122,7 @@ fn dispatch(args: &[String]) -> i32 {
         "projects" | "recent" => cmd_projects(),
         "pkg" => cmd_pkg(rest, &tools),
         "ha" => ha_cmd::cmd_ha(rest),
+        "bus" | "buses" => bus::cmd_bus(rest),
         "fbd-schema" | "schema" => {
             println!("{}", fbd_model::schema_json());
             0

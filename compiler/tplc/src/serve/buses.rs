@@ -354,6 +354,43 @@ fn attach_pump_status(e: &mut serde_json::Value, mgr: &mut BusManager, name: &st
     }
 }
 
+/// Read and assess the pump's live `.state` heartbeat artifact.
+/// The heartbeat is rewritten once per second while the pump cycles —
+/// its age IS the wire-health signal: fresh means frames flow, stale
+/// means the outputs you see in the image are not reaching hardware.
+/// Returns (state_json, assessment) where assessment is one of
+/// live / stale / dead / absent.
+pub(crate) fn pump_live_state(dir: &Path) -> (Option<serde_json::Value>, &'static str) {
+    let raw = match std::fs::read_to_string(dir.join(".state")) {
+        Ok(r) => r,
+        Err(_) => return (None, "absent"),
+    };
+    let v: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(_) => return (None, "absent"),
+    };
+    let ts = v.get("ts").and_then(|t| t.as_u64()).unwrap_or(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let age_ms = now.saturating_sub(ts);
+    /* tolerate slow writeout/scheduling jitter but catch a dead pump
+       fast — 3s at 1Hz heartbeat means roughly two missed writes */
+    let assessment = if age_ms < 3_000 {
+        "live"
+    } else if age_ms < 30_000 {
+        "stale"
+    } else {
+        "dead"
+    };
+    let mut out = v.clone();
+    if let Some(m) = out.as_object_mut() {
+        m.insert("age_ms".into(), serde_json::json!(age_ms));
+    }
+    (Some(out), assessment)
+}
+
 fn bus_entry(cfg: &ServeCfg, mgr: &mut BusManager, b: &BusCfg) -> serde_json::Value {
     let dir = bus_dir(cfg, &b.name);
     let has = |f: &str| dir.join(f).exists();
@@ -369,6 +406,13 @@ fn bus_entry(cfg: &ServeCfg, mgr: &mut BusManager, b: &BusCfg) -> serde_json::Va
         "configured": true,
     });
     attach_pump_status(&mut e, mgr, &b.name, &dir);
+    let (state, health) = pump_live_state(&dir);
+    if let Some(m) = e.as_object_mut() {
+        if let Some(st) = state {
+            m.insert("state".into(), st);
+        }
+        m.insert("wire".into(), serde_json::Value::String(health.into()));
+    }
     e
 }
 

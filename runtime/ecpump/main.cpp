@@ -133,6 +133,54 @@ bool readFile(const std::filesystem::path& path,
     return n == len;
 }
 
+/* ---- live pump-state artifact (.state) --------------------------------------
+   The whole point: a pump that only outputs (no TxPDO endpoints) otherwise
+   leaves NO observable trace of its health anywhere — a dead pump and a
+   cycling pump look identical from the .rx files the bridge keeps rewriting.
+   This heartbeat JSON is rewritten once per second: tooling (tplc bus,
+   serve bus_list, the WebUI) treats a stale heartbeat as a dead wire. */
+struct PumpStateWriter {
+    std::filesystem::path path;
+    std::string endpointsJson;   /* pre-rendered — topology is static */
+    std::chrono::steady_clock::time_point lastWrite{};
+    uint64_t hz = 1;
+
+    PumpStateWriter(const std::filesystem::path& simdir,
+                    const std::vector<PdoLink>& links, uint64_t hzArg)
+        : path(simdir / ".state"), hz(hzArg ? hzArg : 1) {
+        bool first = true;
+        for (const auto& l : links) {
+            if (!first) endpointsJson += ',';
+            first = false;
+            endpointsJson += std::string("{\"key\":\"") + l.key +
+                "\",\"dir\":\"" + (l.txpdo ? "tx" : "rx") +
+                "\",\"bytes\":" + std::to_string(l.size) + "}";
+        }
+    }
+
+    /* write at most once per wall-clock second — cycle-count cadence
+       would stall exactly when it matters (exchange failing, cycles
+       frozen) */
+    void tick(uint64_t cycles, uint64_t errors, bool link) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - lastWrite < std::chrono::seconds(1)) return;
+        lastWrite = now;
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        /* link/cycles/errors are the wire-health truth: exchange() checks
+           working counters, so errors climbing means slaves not answering */
+        const std::string json =
+            std::string("{\"v\":1,\"ts\":") + std::to_string(ms) +
+            ",\"cycles\":" + std::to_string(cycles) +
+            ",\"errors\":" + std::to_string(errors) +
+            ",\"hz\":" + std::to_string(hz) +
+            ",\"link\":" + (link ? "true" : "false") +
+            ",\"endpoints\":[" + endpointsJson + "]}\n";
+        writeFileAtomic(path,
+            reinterpret_cast<const uint8_t*>(json.data()), json.size());
+    }
+};
+
 /* ---- Tether IO surface (master-side PDO views) --------------------------- */
 
 struct IoSchemas {
@@ -1029,6 +1077,8 @@ int main(int argc, char** argv) {
 
     g_link.store(true);
     uint64_t cyclesDone = 0;
+    PumpStateWriter stateWriter(std::filesystem::path(simdir), links, hz);
+    stateWriter.tick(0, 0, true);   /* heartbeat exists from the first moment */
     auto next = std::chrono::steady_clock::now();
     while (!g_stop && std::chrono::steady_clock::now() < deadline) {
         // RxPDO (master->slave): concatenated endpoint file -> per-SM
@@ -1050,6 +1100,7 @@ int main(int argc, char** argv) {
         }
         if (!fm.exchange()) {
             ++g_errors;
+            stateWriter.tick(cyclesDone, g_errors.load(), g_link.load());
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
         }
@@ -1076,6 +1127,7 @@ int main(int argc, char** argv) {
         }
         g_cycles.store(cyclesDone + 1);
         ++cyclesDone;
+        stateWriter.tick(cyclesDone, g_errors.load(), g_link.load());
         next += period;
         const auto now = std::chrono::steady_clock::now();
         if (next > now) std::this_thread::sleep_until(next);
