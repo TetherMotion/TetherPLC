@@ -768,6 +768,13 @@ pub(crate) fn bus_artifact_entries(cfg: &ServeCfg) -> Vec<serde_json::Value> {
             "bus": rd(".bus"),
         });
         attach_pump_status(&mut e, &mut mgr, &b.name, &dir);
+        let (state, health) = pump_live_state(&dir);
+        if let Some(m) = e.as_object_mut() {
+            if let Some(st) = state {
+                m.insert("state".into(), st);
+            }
+            m.insert("wire".into(), serde_json::Value::String(health.into()));
+        }
         out.push(e);
     }
     /* unmanaged dirs with artifacts (external pumps) */
@@ -790,16 +797,24 @@ pub(crate) fn bus_artifact_entries(cfg: &ServeCfg) -> Vec<serde_json::Value> {
                     _ => serde_json::Value::Null,
                 }
             };
-            if rd(".topology").is_null() && rd(".fleet").is_null() && rd(".bus").is_null() {
+            let (state, health) = pump_live_state(&p);
+            if rd(".topology").is_null() && rd(".fleet").is_null() && rd(".bus").is_null()
+                && state.is_none()
+            {
                 continue;
             }
-            out.push(serde_json::json!({
+            let mut ue = serde_json::json!({
                 "name": name,
                 "configured": false,
+                "wire": health,
                 "topology": rd(".topology"),
                 "fleet": rd(".fleet"),
                 "bus": rd(".bus"),
-            }));
+            });
+            if let Some(st) = state {
+                ue.as_object_mut().unwrap().insert("state".into(), st);
+            }
+            out.push(ue);
         }
     }
     out
