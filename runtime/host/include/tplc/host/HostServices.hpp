@@ -37,6 +37,7 @@
 #include <tplc/host/MbusService.hpp>
 #include <tplc/host/MotionIoService.hpp>
 #include <tplc/host/MqttService.hpp>
+#include <tplc/host/MqttShimService.hpp>
 #include <tplc/host/MotionService.hpp>
 #include <tplc/host/NciIoService.hpp>
 #include <tplc/host/NetService.hpp>
@@ -66,7 +67,8 @@ public:
     using LogFn = std::function<void(uint8_t level, uint32_t code,
                                      const void* args, uint32_t len)>;
 
-    explicit HostServices(uint32_t caps, int netd_fd = -1);
+    explicit HostServices(uint32_t caps, int netd_fd = -1,
+                          int mqttd_fd = -1);
 
     TplcServices& table() { return svc_; }
     /* by-name symbol access: the loaded program attaches its
@@ -154,8 +156,12 @@ private:
     EipService    eip_;
     /* IEC 61850 MMS client; inert when built without libiec61850. */
     Iec61850Service iec61850_;
-    /* MQTT client; inert when built without libpaho-mqtt3c. */
+    /* MQTT client; inert when built without libpaho-mqtt3c.  When a
+       live mqttd helper control fd is passed in, the shim forwards
+       the vtable out-of-sandbox and the in-process service is the
+       fallback. */
     MqttService   mqtt_;
+    std::unique_ptr<MqttShimService> mqtt_shim_;
     /* EtherCAT DC sync state over Tether IO ec.dc.* params. */
     EcSyncService ecsync_;
     /* EtherCAT CoE diag history over Tether IO ec.coediag.* params. */

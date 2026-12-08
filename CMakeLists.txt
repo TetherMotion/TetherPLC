@@ -74,6 +74,7 @@ add_library(tplc_host STATIC
   runtime/host/src/EipService.cpp
   runtime/host/src/Iec61850Service.cpp
   runtime/host/src/MqttService.cpp
+  runtime/host/src/MqttShimService.cpp
   runtime/host/src/OcppService.cpp
   runtime/host/src/Aes70Service.cpp
   runtime/host/src/DmxService.cpp
@@ -358,7 +359,7 @@ if(TPLC_ENABLE_MQTT AND TPLC_PAHO_BUILT)
 endif()
 
 add_executable(tether-plc runtime/tether-plc/main.cpp runtime/tether-plc/support.cpp
-  runtime/netd/netd_spawn.cpp)
+  runtime/netd/netd_spawn.cpp runtime/mqttd/mqttd_spawn.cpp)
 target_link_libraries(tether-plc PRIVATE tplc_host tplc_image tplc_pkg)
 # In-process EtherCAT master (scan-aligned pump thread).  The whole
 # Tether-facing surface is confined to runtime/ecmaster — main.cpp only

@@ -20,7 +20,7 @@ static uint64_t host_steady_ns(void* p) {
     return self(p)->steadyNs();
 }
 
-HostServices::HostServices(uint32_t caps, int netd_fd)
+HostServices::HostServices(uint32_t caps, int netd_fd, int mqttd_fd)
     : rtmon_(&host_steady_ns, this), modbus_(&host_steady_ns, this),
       sacn_(&host_steady_ns, this), bacnet_(&host_steady_ns, this),
       pjlink_(&host_steady_ns, this), s7_(&host_steady_ns, this),
@@ -54,6 +54,10 @@ HostServices::HostServices(uint32_t caps, int netd_fd)
     svc_.get_service = [](void* h, const char* name, uint32_t len) {
         return self(h)->getService(name, len);
     };
+    if (mqttd_fd >= 0) {
+        /* out-of-sandbox MQTT: the shim takes ownership of the fd. */
+        mqtt_shim_ = std::make_unique<MqttShimService>(mqttd_fd);
+    }
 }
 
 void HostServices::log(uint8_t level, uint32_t code, const void* args,
@@ -192,7 +196,11 @@ void* HostServices::getService(const char* name, uint32_t len) {
         return nullptr;
     }
     if (len == 9 && memcmp(name, "tplc-mqtt", 9) == 0) {
-        /* MQTT client: only when built with libpaho-mqtt3c. */
+        /* MQTT client: prefer the out-of-sandbox shim when a live
+           mqttd helper was spawned; fall back to the in-process
+           libpaho service (or nullptr when built without it). */
+        if (mqtt_shim_)
+            return const_cast<TplcMqttService*>(&mqtt_shim_->table());
         if (mqtt_.active())
             return const_cast<TplcMqttService*>(&mqtt_.table());
         return nullptr;
