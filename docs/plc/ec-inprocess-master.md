@@ -130,18 +130,21 @@ pumped ones. A stale artifact means a dead wire — either the exchanges
 froze or the whole PLC process is gone, which in this architecture is
 the same event as the pump dying.
 
-## What is NOT yet integrated
+## serve/bridge deploy-flow integration (implemented)
 
-- **serve/bridge plumbing**: `tplc serve` still deploys through the
-  legacy bridge + external pump chain. Integration seam: the bridge
-  builds the tether-plc argv (`--plc` consumes remaining args in
-  `spawn_bridge`, `compiler/tplc/src/serve/rt.rs`), but the bus iface
-  lives in serve's `buses.json`, not in the deploy map — passing
-  `--ec` through requires threading bus config into the bridge spawn
-  and skipping pump spawns for in-process buses. Multi-bus needs
-  repeated `--ec` support in tether-plc (currently one bus per
-  invocation).
-- **ctl status surfacing** of pump stats (cycles/errors/slave states)
-  through the runtime ctl channel.
-- The standalone `tplc-ec-pump` remains supported for bench testing
-  and the legacy serve flow.
+`tplc serve` deploys raw-kind buses through the in-process master:
+
+- `spawn_bridge` (`compiler/tplc/src/serve/rt.rs`) reads `buses.json`,
+  passes `--ec-buses <simdir>/buses.json` + `--ec-map` into the PLC
+  argv and `--skip-pdo <raw bus list>` to the bridge.
+- `tether-plc --ec-buses` re-reads the config every ~2 s: bus_start/
+  stop/delete propagate without a PLC restart; one pump thread per bus.
+- `tether-plc-bridge --skip-pdo` drops pdo channels owned in-process
+  from the file-copy path (validation still runs).
+- Discovery scans still use the standalone pump directly — only the
+  cyclic data path moved in-process.  udp slave-chain emulation keeps
+  the external-pump file path (`spawn_bus_pump` short-circuits for
+  kind=raw only).
+
+Still open: **ctl status surfacing** of pump stats (cycles/errors/
+slave states) through the runtime ctl channel.
