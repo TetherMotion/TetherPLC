@@ -9,7 +9,7 @@
 #include <tether/io/Registry.hpp>
 #include <tether/io/SchemaCatalog.hpp>
 #include <tether/io/SchemaDigest.hpp>
-#include "SchemaValueBridge.hpp"
+#include "tether/io/SchemaValueBuilder.hpp"
 #include <tether/io/Server.hpp>
 #include <tether/io/TcpTransport.hpp>
 

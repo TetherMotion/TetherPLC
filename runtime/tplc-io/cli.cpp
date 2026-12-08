@@ -16,7 +16,7 @@
 #include <tether/io/TetherIOClient.hpp>
 #include <tether/io/TcpTransport.hpp>
 #include <tether/io/SlipTransport.hpp>
-#include "SchemaValueBridge.hpp"
+#include "tether/io/SchemaValueBuilder.hpp"
 
 #include <cstdio>
 #include <cstdlib>
