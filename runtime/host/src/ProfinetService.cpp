@@ -20,6 +20,7 @@
 
 #include <tplc/host/ProfinetService.hpp>
 #include "tether/automation/profinet/PnioCm.hpp"
+#include "tether/automation/profinet/Dcp.hpp"
 #include "tether/automation/profinet/Dcerpc.hpp"
 
 #include <algorithm>
@@ -61,80 +62,35 @@ struct ProfinetService::Port {
 
 namespace {
 
-constexpr uint8_t DCP_SVC_GET = 0x03;
-constexpr uint8_t DCP_SVC_SET = 0x04;
-constexpr uint8_t DCP_SVC_IDENT = 0x05;
-constexpr uint8_t DCP_TYPE_REQ = 0x00;
-constexpr uint8_t DCP_TYPE_OK = 0x01;
-constexpr uint16_t FID_GETSET = 0xFEFD;
-constexpr uint16_t FID_IDENT_REQ = 0xFEFE;
-constexpr uint16_t FID_IDENT_RESP = 0xFEFF;
+using profinet::DCP_SVC_GET;
+using profinet::DCP_SVC_SET;
+using profinet::DCP_SVC_IDENT;
+using profinet::DCP_TYPE_REQ;
+using profinet::DCP_TYPE_OK;
+using profinet::DcpBlock;
+using profinet::dcpEncodeBlock;
+using profinet::dcpEncodeSelector;
+using profinet::dcpHeader;
+using profinet::dcpWalkBlocks;
+using PnDcpBlock = profinet::DcpBlock;
+constexpr uint16_t FID_GETSET = profinet::DCP_FID_GETSET;
+constexpr uint16_t FID_IDENT_REQ = profinet::DCP_FID_IDENT_REQ;
+constexpr uint16_t FID_IDENT_RESP = profinet::DCP_FID_IDENT_RESP;
 constexpr int IO_TIMEOUT_MS = 200;
 
-struct PnDcpBlock {
-    uint8_t option;
-    uint8_t sub;
-    const uint8_t* data;   /* payload after the 2-byte info/status */
-    uint32_t len;          /* payload length (blocklen - 2) */
-    uint16_t info;         /* block info/status word */
-};
-
-uint16_t rd16(const uint8_t* p) { return uint16_t((p[0] << 8) | p[1]); }
-void wr16(uint8_t* p, uint16_t v) { p[0] = uint8_t(v >> 8); p[1] = uint8_t(v); }
-void wr32(uint8_t* p, uint32_t v) {
-    p[0] = uint8_t(v >> 24); p[1] = uint8_t(v >> 16);
-    p[2] = uint8_t(v >> 8); p[3] = uint8_t(v);
+inline uint16_t rd16(const uint8_t* p) { return profinet::dcpRd16(p); }
+inline void wr16(uint8_t* p, uint16_t v) { profinet::dcpWr16(p, v); }
+inline void wr32(uint8_t* p, uint32_t v) { profinet::dcpWr32(p, v); }
+inline size_t encBlock(uint8_t* out, uint8_t opt, uint8_t sub,
+                       const uint8_t* data, uint32_t dlen) {
+    return profinet::dcpEncodeBlock(out, opt, sub, data, dlen);
 }
-
-/* build a DCP request: header + blocks already encoded */
-size_t dcpHeader(uint8_t* out, uint16_t fid, uint8_t svc,
-                 uint8_t type, uint32_t xid, uint16_t dataLen) {
-    wr16(out, fid);
-    out[2] = svc;
-    out[3] = type;
-    wr32(out + 4, xid);
-    wr16(out + 8, 0);            /* response delay */
-    wr16(out + 10, dataLen);
-    return 12;
+inline size_t encSelector(uint8_t* out, uint8_t opt, uint8_t sub) {
+    return profinet::dcpEncodeSelector(out, opt, sub);
 }
-
-/* encode one request block: option,sub,len=2+dlen,info=0,data */
-size_t encBlock(uint8_t* out, uint8_t opt, uint8_t sub,
-                const uint8_t* data, uint32_t dlen) {
-    out[0] = opt;
-    out[1] = sub;
-    wr16(out + 2, uint16_t(2 + dlen));
-    wr16(out + 4, 0);            /* request info = 0 */
-    if (dlen) memcpy(out + 6, data, dlen);
-    return 6 + dlen;
-}
-
-/* encode a bare selector block (get/identify): option,sub,len=0 */
-size_t encSelector(uint8_t* out, uint8_t opt, uint8_t sub) {
-    out[0] = opt;
-    out[1] = sub;
-    wr16(out + 2, 0);
-    return 4;
-}
-
-/* walk response blocks; cb returns true to stop */
 template <typename F>
-bool walkBlocks(const uint8_t* p, size_t n, F&& cb) {
-    size_t off = 0;
-    while (off + 4 <= n) {
-        PnDcpBlock b;
-        b.option = p[off];
-        b.sub = p[off + 1];
-        const uint16_t blen = rd16(p + off + 2);
-        if (blen < 2 || off + 4 + blen > n) return false;
-        b.info = rd16(p + off + 4);
-        b.data = p + off + 6;
-        b.len = blen - 2;
-        if (cb(b)) return true;
-        off += 4 + blen;
-        if (blen & 1) ++off;      /* blocks pad to even */
-    }
-    return true;
+inline bool walkBlocks(const uint8_t* p, size_t n, F&& cb) {
+    return profinet::dcpWalkBlocks(p, n, cb);
 }
 
 int udpConnect(const std::string& ep) {
