@@ -21,6 +21,7 @@ mod builtin_motion;
 mod builtin_ua_eip;
 mod builtin_mqtt_ec;
 mod builtin_ha;
+mod builtin_http;
 mod builtin_misc_fb;
 mod builtin_tail_a;
 mod builtin_tail_b;
@@ -195,6 +196,7 @@ pub fn builtin_fb_layout(name: &str) -> Option<FbLayout> {
         "FB_FtpCmd" => off = builtin_file_mail::arm_fb_ftp_cmd(off, &mut m),
         "FB_FtpXfer" => off = builtin_file_mail::arm_fb_ftp_xfer(off, &mut m),
         "FB_SmtpSend" => off = builtin_file_mail::arm_fb_smtp_send(off, &mut m),
+        "FB_HttpRequest" => off = builtin_http::arm_fb_http_request(off, &mut m),
         "FB_Iec870Conn" => off = builtin_iec::arm_fb_iec870_conn(off, &mut m),
         "FB_Iec870Tx" => off = builtin_iec::arm_fb_iec870_tx(off, &mut m),
         "FB_Iec870Rx" => off = builtin_iec::arm_fb_iec870_rx(off, &mut m),

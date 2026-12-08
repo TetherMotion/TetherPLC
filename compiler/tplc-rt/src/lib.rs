@@ -137,6 +137,7 @@ mod s7;
 mod s5;
 mod ftp;
 mod smtp;
+mod http;
 mod iec870;
 mod motion_axis;
 mod nci_chan;
@@ -198,6 +199,7 @@ pub use s5::*;
 pub use ftp::*;
 #[allow(unused_imports)]
 pub use smtp::*;
+pub use http::*;
 #[allow(unused_imports)]
 pub use iec870::*;
 #[allow(unused_imports)]
