@@ -2,6 +2,9 @@
  * SPDX-License-Identifier: Apache-2.0 OR MPL-2.0 */
 
 #include <tplc/host/SacnService.hpp>
+#include "tether/automation/sacn/E131.hpp"
+
+namespace sacn = tether::automation::sacn;
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -14,22 +17,22 @@
 namespace tplc {
 
 namespace {
-constexpr size_t FLEN_ROOT = 16;  /* root flags+length offset      */
-constexpr size_t FLEN_FRAME = 38; /* framing flags+length offset   */
-constexpr size_t DMP_OFF = 115;    /* data packet DMP layer         */
-constexpr size_t UDL_OFF = 112;    /* discovery universe list       */
-constexpr uint32_t VEC_DATA = 0x00000004;
-constexpr uint32_t VEC_EXT  = 0x00000008;
-constexpr uint32_t VEC_FRAME_DATA = 0x00000002;
-constexpr uint32_t VEC_FRAME_SYNC = 0x00000001;
-constexpr uint32_t VEC_FRAME_DISC = 0x00000002;
-constexpr uint8_t  VEC_DMP_SET = 0x02;   /* single-byte DMP vector  */
-constexpr uint32_t VEC_UDL_LIST = 0x00000001;
-constexpr size_t MIN_PACKET = 38; /* root layer end                   */
-constexpr size_t NAME_OFF = 44;   /* framing source name             */
-constexpr uint8_t  OPT_FORCE_SYNC = 0x20;
-constexpr uint8_t  OPT_STREAM_TERM = 0x40;
-constexpr uint8_t  OPT_PREVIEW = 0x80;
+using sacn::FLEN_ROOT;
+using sacn::FLEN_FRAME;
+using sacn::DMP_OFF;
+using sacn::UDL_OFF;
+using sacn::VEC_DATA;
+using sacn::VEC_EXT;
+using sacn::VEC_FRAME_DATA;
+using sacn::VEC_FRAME_SYNC;
+using sacn::VEC_FRAME_DISC;
+using sacn::VEC_DMP_SET;
+using sacn::VEC_UDL_LIST;
+using sacn::MIN_PACKET;
+using sacn::NAME_OFF;
+using sacn::OPT_FORCE_SYNC;
+using sacn::OPT_STREAM_TERM;
+using sacn::OPT_PREVIEW;
 constexpr uint8_t  FLAG_SYNC = 0x01;
 constexpr uint8_t  FLAG_DISC = 0x02;
 } /* namespace */
@@ -76,50 +79,34 @@ uint64_t SacnService::nowNs() const {
 }
 
 void SacnService::put16(std::vector<uint8_t>& v, uint16_t x) {
-    v.push_back((x >> 8) & 0xff);
-    v.push_back(x & 0xff);
+    sacn::put16be(v, x);
 }
 void SacnService::put32(std::vector<uint8_t>& v, uint32_t x) {
-    v.push_back((x >> 24) & 0xff);
-    v.push_back((x >> 16) & 0xff);
-    v.push_back((x >> 8) & 0xff);
-    v.push_back(x & 0xff);
+    sacn::put32be(v, x);
 }
 uint16_t SacnService::get16be(const uint8_t* p) {
-    return (uint16_t)((p[0] << 8) | p[1]);
+    return sacn::get16be(p);
 }
 uint32_t SacnService::get32be(const uint8_t* p) {
-    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
-           ((uint32_t)p[2] << 8) | p[3];
+    return sacn::get32be(p);
 }
 
 /* flags+length field: upper nibble 0x7, lower 12 bits = bytes from
    this field's offset to the end of the packet */
 void SacnService::flagsLen(std::vector<uint8_t>& v, size_t off,
                            size_t total) {
-    size_t len = total - off;
-    v.push_back((uint8_t)(0x70 | ((len >> 8) & 0x0f)));
-    v.push_back((uint8_t)(len & 0xff));
+    sacn::flagsLen(v, off, total);
 }
 
 /* 38-byte ACN root layer: 16B preamble, flags+len (total-off),
    vector, 16-byte CID */
 void SacnService::rootHdr(std::vector<uint8_t>& v, uint32_t vector,
                           const uint8_t cid[16], size_t total) {
-    static const uint8_t pre[16] = {
-        0x00, 0x10, 0x00, 0x00,
-        'A', 'S', 'C', '-', 'E', '1', '.', '1', '7', 0, 0, 0};
-    v.insert(v.end(), pre, pre + 16);
-    flagsLen(v, FLEN_ROOT, total);
-    put32(v, vector);
-    v.insert(v.end(), cid, cid + 16);
+    sacn::rootHeader(v, vector, cid, total);
 }
 
 void SacnService::mcastAddr(uint32_t universe, uint8_t ip[4]) {
-    ip[0] = 239;
-    ip[1] = 255;
-    ip[2] = (uint8_t)(universe >> 8);
-    ip[3] = (uint8_t)(universe & 0xff);
+    sacn::mcastAddr(universe, ip);
 }
 
 void SacnService::fillSrcInfo(const Src& t, TplcSacnSrcInfo* info) const {
@@ -133,68 +120,28 @@ void SacnService::fillSrcInfo(const Src& t, TplcSacnSrcInfo* info) const {
 /* ------------------------- TX side ------------------------- */
 
 std::vector<uint8_t> SacnService::buildData(const Src& s) {
-    size_t total = 126 + s.dmx_len;
-    std::vector<uint8_t> v;
-    v.reserve(total);
-    rootHdr(v, VEC_DATA, s.req.cid, total);
-    flagsLen(v, FLEN_FRAME, total);
-    put32(v, VEC_FRAME_DATA);
-    /* source name: UTF-8 bytes up to 63, NUL-padded to 64 */
-    size_t nl = strnlen(s.req.name, TPLC_SACN_NAME_LEN - 1);
-    v.insert(v.end(), s.req.name, s.req.name + nl);
-    v.resize(v.size() + (TPLC_SACN_NAME_LEN - nl));
-    v.push_back((uint8_t)s.req.priority);
-    put16(v, (uint16_t)s.req.sync_addr);
-    v.push_back((uint8_t)s.seq);
-    v.push_back(s.req.options);
-    put16(v, (uint16_t)s.req.universe);
-    flagsLen(v, DMP_OFF, total);
-    v.push_back(VEC_DMP_SET);
-    v.push_back(0xa1);          /* address type + data type        */
-    v.push_back(0x00);
-    v.push_back(0x00);
-    v.push_back(0x00);          /* first property address          */
-    v.push_back(0x01);          /* address increment               */
-    put16(v, (uint16_t)(s.dmx_len + 1)); /* value count incl. start code */
-    v.push_back(s.start_code);
-    v.insert(v.end(), s.dmx, s.dmx + s.dmx_len);
-    return v;
+    sacn::DataPacket p{};
+    p.cid = s.req.cid;
+    p.name = s.req.name;
+    p.priority = (uint8_t)s.req.priority;
+    p.syncAddr = (uint16_t)s.req.sync_addr;
+    p.seq = (uint8_t)s.seq;
+    p.options = s.req.options;
+    p.universe = (uint16_t)s.req.universe;
+    p.startCode = s.start_code;
+    p.dmx = s.dmx;
+    p.dmxLen = s.dmx_len;
+    return sacn::buildDataPacket(p);
 }
 
 std::vector<uint8_t> SacnService::buildSync(const Src& s) {
-    std::vector<uint8_t> v;
-    v.reserve(49);
-    rootHdr(v, VEC_EXT, s.req.cid, 49);
-    flagsLen(v, FLEN_FRAME, 49);
-    put32(v, VEC_FRAME_SYNC);
-    v.push_back((uint8_t)s.sync_seq);
-    put16(v, (uint16_t)s.req.sync_addr);
-    v.push_back(0);
-    v.push_back(0);
-    return v;
+    return sacn::buildSyncPacket(s.req.cid, (uint8_t)s.sync_seq,
+                                 (uint16_t)s.req.sync_addr);
 }
 
 std::vector<uint8_t> SacnService::buildDiscovery(const Src& s) {
-    /* single-universe discovery advertisement */
-    std::vector<uint8_t> v;
-    size_t total = 122;
-    v.reserve(total);
-    rootHdr(v, VEC_EXT, s.req.cid, total);
-    flagsLen(v, FLEN_FRAME, total);
-    put32(v, VEC_FRAME_DISC);
-    size_t nl = strnlen(s.req.name, TPLC_SACN_NAME_LEN - 1);
-    v.insert(v.end(), s.req.name, s.req.name + nl);
-    v.resize(v.size() + (TPLC_SACN_NAME_LEN - nl));
-    v.push_back(0);
-    v.push_back(0);
-    v.push_back(0);
-    v.push_back(0);             /* reserved                        */
-    flagsLen(v, UDL_OFF, total);
-    put32(v, VEC_UDL_LIST);
-    v.push_back(0);             /* page                            */
-    v.push_back(0);             /* last page                       */
-    put16(v, (uint16_t)s.req.universe);
-    return v;
+    return sacn::buildDiscoveryPacket(s.req.cid, s.req.name,
+                                      (uint16_t)s.req.universe);
 }
 
 int32_t SacnService::srcBegin(void* s, const TplcSacnSrcReq* req,
