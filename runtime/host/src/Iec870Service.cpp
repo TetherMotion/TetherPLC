@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: Apache-2.0 OR MPL-2.0 */
 
 #include <tplc/host/Iec870Service.hpp>
+#include "tether/automation/iec870/Iec104.hpp"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -18,47 +19,21 @@ namespace tplc {
 namespace {
 constexpr uint64_t NS_PER_MS = 1000000ull;
 
-/* k = max unconfirmed I-frames we may send, w = I-frames we
-   receive before sending an S-frame ack (IEC 60870-5-104
-   typical values) */
-constexpr uint32_t K_WINDOW = 12;
-constexpr uint32_t W_WINDOW = 8;
-constexpr uint32_t SEQ_MOD = 32768;
-
-/* U-format control octets */
-constexpr uint8_t U_STARTDT_ACT = 0x07;
-constexpr uint8_t U_STARTDT_CON = 0x0B;
-constexpr uint8_t U_STOPDT_ACT  = 0x13;
-constexpr uint8_t U_STOPDT_CON  = 0x23;
-constexpr uint8_t U_TESTFR_ACT  = 0x43;
-constexpr uint8_t U_TESTFR_CON  = 0x83;
-constexpr uint8_t S_TESTFR      = 0x01;
-
-/* fixed 6-byte U/S frames: 68 04 <cf1> 00 00 00 for U;
-   68 04 01 00 <recv*2 LE16> for S */
-void build_u_frame(uint8_t* out, uint8_t func) {
-    out[0] = 0x68; out[1] = 0x04; out[2] = func;
-    out[3] = 0; out[4] = 0; out[5] = 0;
-}
-
-void build_s_frame(uint8_t* out, uint16_t recv_count) {
-    uint32_t v = uint32_t(recv_count) * 2;
-    out[0] = 0x68; out[1] = 0x04; out[2] = 0x01; out[3] = 0x00;
-    out[4] = uint8_t(v & 0xFF);
-    out[5] = uint8_t((v >> 8) & 0xFF);
-}
-
-/* decode a 15-bit sequence number from two control octets
-   (stored shifted left 1, little-endian) */
-uint32_t decode_seq(const uint8_t* p) {
-    return ((uint32_t(p[1]) << 8) | (uint32_t(p[0]) & 0xFE)) / 2;
-}
-
-void encode_seq(uint8_t* p, uint16_t seq) {
-    uint32_t v = uint32_t(seq) * 2;
-    p[0] = uint8_t(v & 0xFF);
-    p[1] = uint8_t((v >> 8) & 0xFF);
-}
+namespace i8c = tether::automation::iec870;
+using i8c::K_WINDOW;
+using i8c::W_WINDOW;
+using i8c::SEQ_MOD;
+using i8c::U_STARTDT_ACT;
+using i8c::U_STARTDT_CON;
+using i8c::U_STOPDT_ACT;
+using i8c::U_STOPDT_CON;
+using i8c::U_TESTFR_ACT;
+using i8c::U_TESTFR_CON;
+constexpr uint8_t S_TESTFR = 0x01;
+inline void build_u_frame(uint8_t* out, uint8_t func) { i8c::buildUFrame(out, func); }
+inline void build_s_frame(uint8_t* out, uint16_t rc) { i8c::buildSFrame(out, rc); }
+inline uint32_t decode_seq(const uint8_t* p) { return i8c::decodeSeq(p); }
+inline void encode_seq(uint8_t* p, uint16_t seq) { i8c::encodeSeq(p, seq); }
 
 static bool parse_v4(const char* host, struct in_addr* out) {
     unsigned a, b, c, d;

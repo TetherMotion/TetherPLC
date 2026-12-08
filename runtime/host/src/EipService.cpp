@@ -17,6 +17,7 @@
  * SPDX-License-Identifier: Apache-2.0 OR MPL-2.0 */
 
 #include <tplc/host/EipService.hpp>
+#include "tether/automation/eip/Enip.hpp"
 
 #include <arpa/inet.h>
 #include <cstring>
@@ -34,16 +35,15 @@ namespace tplc {
 
 namespace {
 
-constexpr uint16_t CMD_LIST_IDENTITY   = 0x63;
-constexpr uint16_t CMD_REGISTER_SESS   = 0x65;
-constexpr uint16_t CMD_UNREGISTER_SESS = 0x66;
-constexpr uint16_t CMD_SEND_RR_DATA    = 0x6F;
-
-constexpr uint16_t ITEM_NULL_ADDR   = 0x0000;
-constexpr uint16_t ITEM_UNCONNECTED = 0x00B2;
-
-constexpr uint8_t SVC_GET_ATTR = 0x0E;
-constexpr uint8_t SVC_SET_ATTR = 0x10;
+namespace eipc = tether::automation::eip;
+using eipc::CMD_LIST_IDENTITY;
+using eipc::CMD_REGISTER_SESS;
+using eipc::CMD_UNREGISTER_SESS;
+using eipc::CMD_SEND_RR_DATA;
+using eipc::ITEM_NULL_ADDR;
+using eipc::ITEM_UNCONNECTED;
+using eipc::SVC_GET_ATTR;
+using eipc::SVC_SET_ATTR;
 
 /* one open encapsulation session. */
 struct Conn {
@@ -64,11 +64,9 @@ void put32(std::vector<uint8_t>& b, uint32_t v) {
 /* CIP path segment for class/instance/attribute — 8-bit (<256) or
    16-bit form. tag: 0x20 class, 0x24 instance, 0x30 attribute. */
 void seg(std::vector<uint8_t>& b, uint8_t tag, uint16_t v) {
-    if (v < 256) { b.push_back(tag); b.push_back(uint8_t(v)); }
-    else {
-        b.push_back(tag | 0x01); b.push_back(0);
-        put16(b, v);
-    }
+    uint8_t tmp[4];
+    const size_t n = eipc::cipSegment(tmp, sizeof tmp, tag, v);
+    b.insert(b.end(), tmp, tmp + n);
 }
 
 int tcpConn(const char* host, uint16_t port, int timeout_ms) {
