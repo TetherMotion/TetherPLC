@@ -883,7 +883,12 @@ int main(int argc, char** argv) {
                                           delete propagate without a
                                           PLC restart                  */
     std::mutex ec_mtx;
-    std::vector<std::pair<std::string, std::unique_ptr<tplc::ec::EcPumpThread>>> ec_pumps;
+    struct EcPumpEntry {
+        std::string bus;
+        std::string iface;
+        std::unique_ptr<tplc::ec::EcPumpThread> pump;
+    };
+    std::vector<EcPumpEntry> ec_pumps;
     std::map<std::string, std::string> ec_start_errors;
 
     auto ec_state_path = [&](const std::string& bus) -> std::string {
@@ -914,7 +919,7 @@ int main(int argc, char** argv) {
         fprintf(stderr, "tether-plc: EtherCAT bus '%s' in OP on %s: %s\n",
                 bus.empty() ? "<root>" : bus.c_str(),
                 iface.c_str(), pump->describe().c_str());
-        ec_pumps.emplace_back(bus, std::move(pump));
+        ec_pumps.push_back(EcPumpEntry{bus, iface, std::move(pump)});
     };
 
     if (!ec_iface.empty()) {
@@ -947,30 +952,55 @@ int main(int argc, char** argv) {
                 if (e == std::string::npos) return {};
                 return obj.substr(k + 1, e - k - 1);
             };
+            auto boolField = [&](const char* key, bool def) -> bool {
+                const std::string pat = std::string("\"") + key + "\"";
+                size_t k = obj.find(pat);
+                if (k == std::string::npos) return def;
+                k = obj.find(':', k + pat.size());
+                if (k == std::string::npos) return def;
+                ++k;
+                while (k < obj.size() && isspace((unsigned char)obj[k])) ++k;
+                if (obj.compare(k, 5, "false") == 0) return false;
+                if (obj.compare(k, 4, "true") == 0) return true;
+                return def;
+            };
             const std::string name = field("name");
             const std::string kind = field("kind");
             const std::string iface = field("iface");
+            const bool enabled = boolField("enabled", true);
             /* in-process pumping is raw-NIC only — udp slave chains
-               (emulation) keep the external-pump file path          */
-            if (!name.empty() && kind == "raw" && !iface.empty())
+               (emulation) keep the external-pump file path.  enabled
+               is serve's persistent bus_start/bus_stop lifecycle bit;
+               absent in older buses.json means enabled.             */
+            if (!name.empty() && kind == "raw" && !iface.empty() && enabled)
                 want.emplace_back(name, iface);
         }
         std::lock_guard lk(ec_mtx);
-        /* start new buses */
+        /* start new buses; restart active ones whose link changed.
+           A manual --ec bus with the same name wins over the file. */
         for (const auto& [bus, iface] : want) {
-            bool have = false;
-            for (const auto& [b, p] : ec_pumps) if (b == bus) have = true;
-            if (!have) ec_spawn(bus, iface);
+            if (!ec_iface.empty() && bus == ec_bus) continue;
+            auto it = std::find_if(ec_pumps.begin(), ec_pumps.end(),
+                [&](const EcPumpEntry& e) { return e.bus == bus; });
+            if (it != ec_pumps.end() && it->iface != iface) {
+                fprintf(stderr,
+                        "tether-plc: EtherCAT bus '%s' restarting on %s (was %s)\n",
+                        bus.empty() ? "<root>" : bus.c_str(),
+                        iface.c_str(), it->iface.c_str());
+                ec_pumps.erase(it);
+                it = ec_pumps.end();
+            }
+            if (it == ec_pumps.end()) ec_spawn(bus, iface);
         }
         /* stop buses whose config disappeared or turned non-raw —
            but never the manual --ec bus                             */
         for (size_t i = ec_pumps.size(); i-- > 0;) {
-            const std::string& b = ec_pumps[i].first;
+            const std::string& b = ec_pumps[i].bus;
             if (!ec_iface.empty() && b == ec_bus) continue;   /* manual */
             bool still = false;
             for (const auto& [wb, wi] : want) if (wb == b) still = true;
             if (!still) {
-                fprintf(stderr, "tether-plc: EtherCAT bus '%s' stopped (config removed)\n",
+                fprintf(stderr, "tether-plc: EtherCAT bus '%s' stopped (disabled or config removed)\n",
                         b.empty() ? "<root>" : b.c_str());
                 ec_pumps.erase(ec_pumps.begin() + i);
                 ec_start_errors.erase(b);
@@ -4821,7 +4851,9 @@ int main(int argc, char** argv) {
         std::vector<TplcCtlEcBusStatus> rows;
         {
             std::lock_guard lk(ec_mtx);
-            for (const auto& [bus, pump] : ec_pumps) {
+            for (const auto& pe : ec_pumps) {
+                const auto& bus = pe.bus;
+                const auto& pump = pe.pump;
                 TplcCtlEcBusStatus es{};
                 const std::string label = bus.empty() ? "<root>" : bus;
                 memcpy(es.name, label.c_str(),
@@ -5040,17 +5072,7 @@ int main(int argc, char** argv) {
                exactly one exchange per PLC iteration              */
             if (ran > 0) {
                 std::lock_guard lk(ec_mtx);
-                for (auto& [b, p] : ec_pumps) p->scanIterationDone();
-            }
-            /* serve-managed bus config: re-read every ~2 s — bus_start/
-               stop/delete propagate without a PLC restart           */
-            {
-                static auto lastSync = std::chrono::steady_clock::now();
-                const auto now = std::chrono::steady_clock::now();
-                if (now - lastSync >= std::chrono::seconds(2)) {
-                    lastSync = now;
-                    ec_sync_buses_file();
-                }
+                for (auto& pe : ec_pumps) pe.pump->scanIterationDone();
             }
 #endif
             /* re-assert overrides at the boundary: internals and
@@ -5193,6 +5215,21 @@ int main(int argc, char** argv) {
             }
         }
 
+#ifdef TPLC_ENABLE_ECMASTER
+        /* serve-managed bus config: re-read every ~2 s regardless of
+           program state — bus_start/stop/delete must propagate even
+           while the program is stopped or master-loss has paused scan
+           ticks; pump lifetime is runtime lifecycle, not program state */
+        {
+            static auto lastEcSync = std::chrono::steady_clock::now();
+            const auto now_ec = std::chrono::steady_clock::now();
+            if (now_ec - lastEcSync >= std::chrono::seconds(2)) {
+                lastEcSync = now_ec;
+                ec_sync_buses_file();
+            }
+        }
+#endif
+
         /* retain: module dirty hints mark the store; staging happens
            here — between ticks, i.e. at task boundaries (doc 04 §5) */
         if (retain && retain->attached() && prog) {
@@ -5224,8 +5261,8 @@ int main(int argc, char** argv) {
             bool anyActive = false;
             bool degraded = false;
             const uint64_t nowMs = realtime_ns() / 1000000ull;
-            for (const auto& [bus, pump] : ec_pumps) {
-                (void)bus;
+            for (const auto& pe : ec_pumps) {
+                const auto& pump = pe.pump;
                 const uint64_t lastMs = pump->lastCycleUnixMs();
                 if (!pump->running() || lastMs == 0)
                     continue;

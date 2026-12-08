@@ -116,6 +116,35 @@ for fields, why in (
         pass
 ok("bus_save rejects invalid name + missing link")
 
+# raw buses use the PLC's in-process pump: start/stop is a persisted
+# enabled bit in buses.json, never a serve-managed child process.
+d = ws.meta("bus_save", {"name": "rawctl", "kind": "raw", "iface": "lo", "hz": 500})
+assert d.get("saved") == "rawctl", d
+d = ws.meta("bus_start", {"name": "rawctl"})
+assert d.get("inprocess") is True, d
+time.sleep(2.4)  # long enough for the old missing-child respawn loop
+d = ws.meta("bus_list")
+by = {b["name"]: b for b in d["buses"]}
+assert by["rawctl"].get("inprocess") is True, by["rawctl"]
+assert by["rawctl"].get("enabled") is True, by["rawctl"]
+assert "pid" not in by["rawctl"], by["rawctl"]
+ok("raw bus_start is in-process (no serve child pump)")
+d = ws.meta("bus_stop", {"name": "rawctl"})
+assert d.get("inprocess") is True and d.get("was_running") is True, d
+cfg = json.load(open(os.path.join(sim, "buses.json")))
+rawcfg = next(b for b in cfg["buses"] if b["name"] == "rawctl")
+assert rawcfg.get("enabled") is False, rawcfg
+d = ws.meta("bus_list")
+by = {b["name"]: b for b in d["buses"]}
+assert by["rawctl"].get("enabled") is False and by["rawctl"].get("wire") == "disabled", by["rawctl"]
+ok("raw bus_stop persists enabled=false")
+d = ws.meta("bus_start", {"name": "rawctl"})
+cfg = json.load(open(os.path.join(sim, "buses.json")))
+rawcfg = next(b for b in cfg["buses"] if b["name"] == "rawctl")
+assert rawcfg.get("enabled") is True, rawcfg
+ok("raw bus_start persists enabled=true")
+ws.meta("bus_delete", {"name": "rawctl"})
+
 # start both — pumps spawn as children, artifacts namespaced per bus
 ws.meta("bus_start", {"name": "cell1"})
 ws.meta("bus_start", {"name": "cell2"})

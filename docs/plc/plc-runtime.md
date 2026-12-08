@@ -205,15 +205,19 @@ its artifacts namespaced by a per-bus simdir:
   same merged text for `GET /bus` so client-side checks agree.
 - Bus names: `[A-Za-z0-9_.-]`, 1–32 chars, no leading `.`; `default`
   is reserved for the root bus.
-- `tplc serve` manages pumps as child processes: meta-ops `bus_list`,
-  `bus_save` (upsert `buses.json`; restarts a running pump when the
-  link changed), `bus_delete` (stop + drop config, artifacts stay),
-  `bus_start`, `bus_stop`. `bus_scan` accepts an optional `bus` param
-  and scans into `<simdir>/<bus>/`. `GET /bus` returns the merged
-  catalog plus a `buses[]` array (configured/unmanaged dirs, link
-  config, pump running/pid/exit status, per-bus artifacts).
-- Startup: `tplc serve` auto-starts every configured bus's pump when
-  it boots (failures are logged, never fatal — an unplugged NIC must
+- `tplc serve` manages udp-bus pumps as child processes: meta-ops
+  `bus_list`, `bus_save` (upsert `buses.json`; restarts a running pump
+  when the link changed), `bus_delete` (stop + drop config, artifacts
+  stay), `bus_start`, `bus_stop`. Start/stop persists an `enabled`
+  flag in `buses.json`: for udp buses it gates the serve child-pump
+  supervisor; for raw buses the PLC's in-process pump honors it on its
+  config re-read, so raw buses have no serve child process and report
+  `inprocess:true`. `bus_scan` accepts an optional `bus` param and
+  scans into `<simdir>/<bus>/`. `GET /bus` returns the merged catalog
+  plus a `buses[]` array (configured/unmanaged dirs, link config,
+  pump running/pid/exit status, per-bus artifacts).
+- Startup: `tplc serve` auto-starts every enabled configured udp bus's
+  pump when it boots (failures are logged, never fatal — an unplugged NIC must
   not take the IDE down), and `--bus` seeds configs from the command
   line, repeatable with upsert semantics:
 

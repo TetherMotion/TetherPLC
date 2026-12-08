@@ -9,8 +9,9 @@ use std::collections::{HashMap, HashSet};
  * `pdo=<bus>/<endpoint>` (files <simdir>/<bus>/<endpoint>.tx|.rx,
  * catalog <simdir>/<bus>/.bus — see bridge load_bus_catalog).
  *
- * Configs persist in <simdir>/buses.json; running pumps are children
- * of this process and die with it. */
+ * Configs persist in <simdir>/buses.json. udp bus pumps are children
+ * of this process and die with it; raw buses carry an `enabled` bit
+ * instead because their cyclic pump thread lives inside tether-plc. */
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct BusCfg {
@@ -26,6 +27,13 @@ pub(crate) struct BusCfg {
     pub iface: String,
     #[serde(default = "default_bus_hz")]
     pub hz: u32,
+    /// Desired cyclic-data state. raw buses are pumped inside the PLC,
+    /// so start/stop cannot be represented as a serve child process —
+    /// it is persisted here and the PLC honors it on its buses.json
+    /// re-read.  udp buses additionally use it as the supervisor's
+    /// autostart/respawn gate.
+    #[serde(default = "default_bus_enabled")]
+    pub enabled: bool,
 }
 
 fn default_bus_port() -> u16 {
@@ -33,6 +41,9 @@ fn default_bus_port() -> u16 {
 }
 fn default_bus_hz() -> u32 {
     500
+}
+fn default_bus_enabled() -> bool {
+    true
 }
 
 /// Per-bus respawn bookkeeping for the supervisor thread: consecutive
@@ -55,8 +66,8 @@ pub(crate) struct BusManager {
     configs: Option<Vec<BusCfg>>,
     /// supervisor respawn state per bus name.
     restart: HashMap<String, BusRestart>,
-    /// buses the user explicitly bus_stop'ed — supervisor leaves them
-    /// down until bus_start (or serve restart, which autostarts all).
+    /// buses the user explicitly bus_stop'ed in this serve process —
+    /// the persistent cross-restart gate is BusCfg::enabled=false.
     stopped: HashSet<String>,
 }
 
@@ -409,6 +420,7 @@ fn bus_entry(cfg: &ServeCfg, mgr: &mut BusManager, b: &BusCfg) -> serde_json::Va
         "port": b.port,
         "iface": b.iface,
         "hz": b.hz,
+        "enabled": b.enabled,
         "simdir": dir.to_string_lossy(),
         "scanned": has(".topology") || has(".fleet") || has(".bus"),
         "configured": true,
@@ -419,7 +431,23 @@ fn bus_entry(cfg: &ServeCfg, mgr: &mut BusManager, b: &BusCfg) -> serde_json::Va
         if let Some(st) = state {
             m.insert("state".into(), st);
         }
-        m.insert("wire".into(), serde_json::Value::String(health.into()));
+        if b.kind == "raw" {
+            /* There is intentionally no serve child process for raw
+               buses: the pump thread lives inside tether-plc.  Report
+               that explicitly and derive `running` from the fresh
+               in-process .state heartbeat rather than claiming a missing
+               child means the bus is down. */
+            m.insert("inprocess".into(), serde_json::json!(true));
+            if !b.enabled {
+                m.insert("running".into(), serde_json::json!(false));
+                m.insert("wire".into(), serde_json::json!("disabled"));
+            } else {
+                m.insert("running".into(), serde_json::json!(health == "live"));
+                m.insert("wire".into(), serde_json::Value::String(health.into()));
+            }
+        } else {
+            m.insert("wire".into(), serde_json::Value::String(health.into()));
+        }
     }
     e
 }
@@ -472,13 +500,15 @@ pub(crate) fn do_bus_save(cfg: &ServeCfg, req: &serde_json::Value) -> Result<ser
         );
     }
     let kind = req.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-    let b = BusCfg {
+    let explicit_enabled = req.get("enabled").and_then(|v| v.as_bool());
+    let mut b = BusCfg {
         name: name.to_string(),
         kind: kind.to_string(),
         peer: req.get("peer").and_then(|v| v.as_str()).unwrap_or("").into(),
         port: req.get("port").and_then(|v| v.as_u64()).unwrap_or(34980) as u16,
         iface: req.get("iface").and_then(|v| v.as_str()).unwrap_or("").into(),
         hz: req.get("hz").and_then(|v| v.as_u64()).unwrap_or(500) as u32,
+        enabled: true,
     };
     match b.kind.as_str() {
         "udp" if !b.peer.is_empty() => {}
@@ -492,6 +522,10 @@ pub(crate) fn do_bus_save(cfg: &ServeCfg, req: &serde_json::Value) -> Result<ser
     let mut mgr = cfg.buses.lock().unwrap();
     let mut configs = load_bus_configs(cfg, &mut mgr);
     let old = configs.iter().find(|c| c.name == b.name).cloned();
+    /* bus_save edits link/config, not lifecycle: preserve the current
+       enabled state unless the caller explicitly passes one.  This
+       keeps an I/O-map save from silently restarting a stopped bus. */
+    b.enabled = explicit_enabled.or_else(|| old.as_ref().map(|o| o.enabled)).unwrap_or(true);
     let was_running = mgr.procs.contains_key(&b.name);
     let link_changed = old
         .as_ref()
@@ -572,21 +606,47 @@ fn purge_default_bus_artifacts(cfg: &ServeCfg) -> bool {
     removed
 }
 
-/// `bus_start` — spawn the managed pump for a configured bus.
+/// Persist the desired enabled/disabled state for one configured bus.
+/// Returns true when the state actually changed.
+fn set_bus_enabled(cfg: &ServeCfg, mgr: &mut BusManager, name: &str, enabled: bool) -> Result<bool, String> {
+    let mut configs = load_bus_configs(cfg, mgr);
+    let Some(ix) = configs.iter().position(|c| c.name == name) else {
+        return Err(format!("unknown bus '{name}' — bus_save it first"));
+    };
+    if configs[ix].enabled == enabled {
+        return Ok(false);
+    }
+    configs[ix].enabled = enabled;
+    save_bus_configs(cfg, mgr, &configs)?;
+    Ok(true)
+}
+
+/// `bus_start` — enable cyclic data for a configured bus.  udp buses
+/// spawn a managed pump here; raw buses are picked up by the PLC's
+/// in-process pump on its next buses.json re-read.
 pub(crate) fn do_bus_start(cfg: &ServeCfg, req: &serde_json::Value) -> Result<serde_json::Value, String> {
     let name = req.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let mut mgr = cfg.buses.lock().unwrap();
     reap(&mut mgr);
-    if mgr.procs.contains_key(name) {
-        return Ok(serde_json::json!({ "started": name, "already": true }));
-    }
-    mgr.stopped.remove(name);
     let configs = load_bus_configs(cfg, &mut mgr);
     let b = configs
         .iter()
         .find(|c| c.name == name)
         .cloned()
         .ok_or_else(|| format!("unknown bus '{name}' — bus_save it first"))?;
+    let was_enabled = b.enabled;
+    set_bus_enabled(cfg, &mut mgr, name, true)?;
+    mgr.stopped.remove(name);
+    if b.kind == "raw" {
+        return Ok(serde_json::json!({
+            "started": name,
+            "inprocess": true,
+            "already": was_enabled,
+        }));
+    }
+    if mgr.procs.contains_key(name) {
+        return Ok(serde_json::json!({ "started": name, "already": true }));
+    }
     spawn_bus_pump(cfg, &mut mgr, &b)?;
     Ok(serde_json::json!({ "started": name }))
 }
@@ -595,10 +655,30 @@ pub(crate) fn do_bus_start(cfg: &ServeCfg, req: &serde_json::Value) -> Result<se
 pub(crate) fn do_bus_stop(cfg: &ServeCfg, req: &serde_json::Value) -> Result<serde_json::Value, String> {
     let name = req.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let mut mgr = cfg.buses.lock().unwrap();
-    let stopped = stop_bus(&mut mgr, name);
-    if stopped {
-        mgr.stopped.insert(name.to_string());
+    let configs = load_bus_configs(cfg, &mut mgr);
+    let b = configs.iter().find(|c| c.name == name).cloned();
+    let Some(b) = b else {
+        /* historical API semantics: stopping an unknown bus is a no-op,
+           not an error (unlike bus_start, which needs a saved link) */
+        let stopped = stop_bus(&mut mgr, name);
+        if stopped {
+            mgr.stopped.insert(name.to_string());
+        }
+        return Ok(serde_json::json!({ "stopped": name, "was_running": stopped }));
+    };
+    let was_enabled = b.enabled;
+    set_bus_enabled(cfg, &mut mgr, name, false)?;
+    /* stopped is the in-memory supervisor gate for this serve process;
+       enabled:false is the persistent gate both serve and the PLC read */
+    mgr.stopped.insert(name.to_string());
+    if b.kind == "raw" {
+        return Ok(serde_json::json!({
+            "stopped": name,
+            "inprocess": true,
+            "was_running": was_enabled,
+        }));
     }
+    let stopped = stop_bus(&mut mgr, name);
     Ok(serde_json::json!({ "stopped": name, "was_running": stopped }))
 }
 
@@ -637,6 +717,7 @@ pub(crate) fn parse_bus_spec(spec: &str) -> Result<BusCfg, String> {
         port: default_bus_port(),
         iface: String::new(),
         hz: default_bus_hz(),
+        enabled: true,
     };
     if let Some(rest) = link.strip_prefix("udp:") {
         b.kind = "udp".into();
@@ -683,10 +764,17 @@ pub(crate) fn autostart_buses(cfg: &ServeCfg) {
     let mut mgr = cfg.buses.lock().unwrap();
     let configs = load_bus_configs(cfg, &mut mgr);
     for b in &configs {
-        if mgr.procs.contains_key(&b.name) {
+        if !b.enabled || mgr.procs.contains_key(&b.name) {
             continue;
         }
         let link = bus_link_desc(b);
+        if b.kind == "raw" {
+            eprintln!(
+                "tplc serve: bus '{}' ({link}) enabled for in-process pumping",
+                b.name
+            );
+            continue;
+        }
         match spawn_bus_pump(cfg, &mut mgr, b) {
             Ok(()) => eprintln!("tplc serve: bus '{}' ({link}) pump started", b.name),
             Err(e) => eprintln!(
@@ -719,7 +807,11 @@ fn supervise_buses_once(cfg: &ServeCfg) {
     let configs = load_bus_configs(cfg, &mut mgr);
     let now = std::time::Instant::now();
     for b in configs {
-        if mgr.procs.contains_key(&b.name) || mgr.stopped.contains(&b.name) {
+        if !b.enabled
+            || b.kind == "raw"
+            || mgr.procs.contains_key(&b.name)
+            || mgr.stopped.contains(&b.name)
+        {
             continue;
         }
         if let Some(t) = mgr.restart.get(&b.name).and_then(|r| r.next_at) {

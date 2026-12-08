@@ -137,8 +137,15 @@ the same event as the pump dying.
 - `spawn_bridge` (`compiler/tplc/src/serve/rt.rs`) reads `buses.json`,
   passes `--ec-buses <simdir>/buses.json` + `--ec-map` into the PLC
   argv and `--skip-pdo <raw bus list>` to the bridge.
-- `tether-plc --ec-buses` re-reads the config every ~2 s: bus_start/
-  stop/delete propagate without a PLC restart; one pump thread per bus.
+- `tether-plc --ec-buses` re-reads the config every ~2 s regardless
+  of program state: bus_start/stop/delete propagate without a PLC
+  restart; one pump thread per bus. `bus_stop` persists
+  `"enabled":false` in `buses.json`; the PLC treats a disabled entry
+  like a removed one and stops that pump thread. `bus_start` flips it
+  back to true. Interface edits restart only the affected pump. Raw
+  buses therefore have no serve child process at all — serve reports
+  them as `inprocess:true` and derives `running` from the fresh
+  in-process `.state` heartbeat.
 - `tether-plc-bridge --skip-pdo` drops pdo channels owned in-process
   from the file-copy path (validation still runs).
 - Discovery scans still use the standalone pump directly — only the
