@@ -16,7 +16,7 @@ const FILL_STATION: &str = r##"{
         "id": 12, "kind": "fb", "type_ref": "TON",
         "instance": "T_Start", "pos": {"x": 8, "y": 4},
         "params": {"PT": "T#200ms"}, "exec_order": 0,
-        "comment": ""
+        "comment": "", "bg_color": "#dbeafe"
       },{
         "id": 13, "kind": "variable", "role": "in",
         "name": "StartBtn", "at": "%IX0.0", "pos": {"x": 1, "y": 4}
@@ -68,11 +68,13 @@ fn round_trip_lossless() {
         }
     );
     assert_eq!(net.blocks[0].params["PT"], "T#200ms");
+    assert_eq!(net.blocks[0].bg_color.as_deref(), Some("#dbeafe"));
     assert_eq!(net.comments[0].text, "debounce");
     assert_eq!(net.jumps[0].target, "L1");
 
     // serialize → parse → serialize: stable both ways
     let c1 = to_canonical_json(&p);
+    assert!(c1.contains("\"bg_color\": \"#dbeafe\""));
     let p2 = from_json(&c1).expect("re-parse canonical");
     let c2 = to_canonical_json(&p2);
     assert_eq!(c1, c2, "canonical form must be byte-stable");

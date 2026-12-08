@@ -71,6 +71,13 @@
             "null"
           ]
         },
+        "bg_color": {
+          "description": "optional CSS color for the block background (WebUI canvas); presentation metadata — lowering ignores it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "comment": {
           "type": "string"
         },
@@ -420,7 +427,7 @@
           ]
         },
         {
-          "description": "iter-2 hook (doc 06 §11): schema-reserved, lowering rejects.",
+          "description": "ladder/rung networks — the WebUI serializes its internal 'ld' tag, so both spellings parse (canonical output stays 'ladder').",
           "type": "string",
           "enum": [
             "ladder"

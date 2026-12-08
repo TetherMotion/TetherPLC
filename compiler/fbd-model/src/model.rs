@@ -264,6 +264,10 @@ pub struct Block {
     pub negated: Vec<u32>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub comment: String,
+    /// optional CSS color for the block background (WebUI canvas);
+    /// presentation metadata — lowering ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bg_color: Option<String>,
     /* variable-block fields */
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<VarRole>,

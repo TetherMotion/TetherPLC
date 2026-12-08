@@ -296,6 +296,7 @@ impl P {
                         .unwrap_or(0),
                     negated: vec![],
                     comment: String::new(),
+                    bg_color: None,
                     role: None,
                     flow: None,
                     name: None,
@@ -325,6 +326,7 @@ impl P {
                         .into_iter()
                         .collect(),
                     comment: String::new(),
+                    bg_color: None,
                     role: Some(role),
                     // in/out/inOutVariable elements are data taps —
                     // in ladder bodies wires carry values, not gated
@@ -349,6 +351,7 @@ impl P {
                     exec_order: 0,
                     negated: vec![],
                     comment: String::new(),
+                    bg_color: None,
                     role: Some(if tag == "contact" {
                         VarRole::In
                     } else {

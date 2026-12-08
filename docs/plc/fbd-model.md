@@ -48,6 +48,10 @@ Status: as-built for `compiler/fbd-model`.
   algebraic-cycle check since each pin is a distinct located var.
 - `Assoc` models the PLCopen wireless `formalParameter`+variable
   association (named stub edges, not wires).
+- `Block.comment` is free text shown on the block by the WebUI;
+  `Block.bg_color` is an optional CSS color for the block background
+  (absent = theme default). Both are presentation metadata — lowering
+  ignores them.
 - Canvas-only block fields the compiler never sees (same ignore-unknown
   contract as `hainst`/`w`/`h`): `fullpins` opts a block out of the
   WebUI's compact pin rendering, `pins_show` lists pin names the user
