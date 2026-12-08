@@ -1,0 +1,147 @@
+# In-process EtherCAT master (scan-aligned logical bus master)
+
+As-built spec for the in-process EtherCAT architecture: the fieldbus
+master is a thread inside `tether-plc`, not an external pump process.
+Hardware-verified on EK1100 + 2×EL2004 (2026-12).
+
+## Why
+
+The legacy chain — scan writes `%Q` → `tether-plc-bridge` copies into
+`.rx` files → `tplc-ec-pump` reads files → wire — has three free-running
+loops and two filesystem copies in the data path. Structurally:
+
+- frames can carry torn multi-slave state (one slave's byte from scan
+  N, another's from scan N+1);
+- the pump cadence has no relation to PLC iterations;
+- an orphaned/dead pump is invisible — every indicator green while the
+  wire is dead (observed in the field: the pump wrote to the wrong
+  physical memory for an hour with 0 errors);
+- two masters can fight over the same NIC.
+
+The in-process architecture removes all four failure classes.
+
+## Architecture
+
+```
+tether-plc
+ ├─ scan engine (cyclic tasks)
+ └─ EcPumpThread per bus  (runtime/ecmaster/)
+      per cycle, scan-aligned:
+        1. wake on scanIterationDone() — called once per PLC iteration
+        2. one seqlock-bracketed WHOLE-%Q block read
+        3. scatter deploy-map pieces into the flat logical output image
+        4. ONE whole-bus LRW exchange (single frame, all slaves)
+        5. gather logical input image, one seqlock-bracketed WHOLE-%I
+           block write
+```
+
+- **Once per PLC iteration**: the scan engine calls
+  `scanIterationDone()` at the iteration boundary; the pump wakes and
+  exchanges. If the scan stalls, the pump free-wheels at ~20 ms so
+  slaves hold OP and inputs stay live.
+- **Whole memory block synchronized**: host copies are whole-region
+  seqlock-bracketed blocks; the wire side is a single LRW frame
+  carrying every slave's process data. Torn state is impossible on
+  both sides.
+- **No orphan pumps**: the master socket lifetime is owned by the
+  runtime process. Pump death == PLC death — visible, not silent.
+- **No files in the data path**: `.rx`/`.tx` files are not used.
+
+## Tether side — `LogicalBusMaster` (reusable)
+
+`Tether/include/tether/ethercat/LogicalBusMaster.hpp`,
+implementation in `Tether/src/Beckhoff/LogicalBusMaster.cpp` (it is
+built on `TerminalBase`, so it lives in the device_drivers library —
+putting it in ethercat_master creates a circular link dependency).
+
+Responsibilities:
+
+- deep-scan slaves, resolve each slave's SII process layout
+  (multi-region, bit-sized terminals included — SM byte length derived
+  from PDO bit totals when the SII reports length 0, which real
+  Beckhoff digital terminals do);
+- map ALL process data into one contiguous logical address space and
+  program FMMUs accordingly;
+- bring the bus to OP with live PDO traffic (slaves cannot reach OP
+  without it);
+- expose `outImage()/inImage()` flat byte spans plus an endpoint table
+  (`key`, `is_input`, `offset`, `length`, `slave`);
+- `exchange()` performs one externally-paced whole-bus LRW exchange
+  and tracks `cycles()/errors()`.
+
+### LogicalAddressManager SM2/SM3 fix
+
+`LogicalAddressManager::buildAddressMap()` historically keyed
+process-data presence off the legacy SM2/SM3 type fields. Real
+Beckhoff terminals carry process data on SM0/SM1 and were silently
+dropped from the logical map (`slave N FMMU/SAFE-OP failed`, err 7 =
+LogicalMapMissing). Fixed to use the `rxpdo_size`/`txpdo_size` fields
+that `finalizeMapping()` computes for arbitrary SM channels.
+
+## TetherPLC side — `runtime/ecmaster/`
+
+Two translation units, deliberately the ONLY place Tether headers are
+included — the rest of `tether-plc` sees byte spans and counts, never
+Tether types. Compile cost is confined here; the target needs C++23
+for Tether's `std::bit_cast` use.
+
+- `ecmaster.hpp/.cpp` — thin adapter owning the `LogicalBusMaster`.
+- `ecpump_thread.hpp/.cpp` — the scan-aligned pump thread, deploy-map
+  parsing/binding, seqlock block copies, `.state` artifact.
+
+### CLI
+
+```
+tether-plc --image /x --package p.tplc --ctl sock \
+    --ec eth0 --ec-map deploy.map --ec-bus EtherCAT
+```
+
+`--ec-bus` selects the bus name prefix for `pdo=<bus>/<endpoint>`
+deploy-map lines (empty = root bus, unqualified endpoints).
+
+### Master role in the image API
+
+`tplc_image_read_outputs`/`write_inputs` are gated on `is_creator` —
+in the legacy chain the bridge was the image creator (master role),
+the PLC attached in PLC role. With the pump in-process there is no
+bridge, so the pump thread copies the public `TplcImage` handle and
+asserts `is_creator = 1` on its copy. Same shm, same seqlocks — only
+the role guard differs. Without this, every output read fails with
+`TPLC_E_IMG_STATE` and the wire carries zeros while the scan commits
+correct data (the exact failure observed during bring-up — the blinking
+ECAT LED proved exchanges happened, but of zeros).
+
+## Wire-health surfacing — `.state`
+
+The pump thread writes `<simdir>/<bus>/.state` (root bus:
+`<simdir>/.state`), derived from the `--ec-map` path's directory —
+the same v1 JSON schema the standalone pump writes:
+
+```json
+{"v":1,"ts":...,  "cycles":N,"errors":M,"hz":0,
+ "inprocess":true,"link":true,
+ "endpoints":[{"key":"el2004.c1","dir":"rx","bytes":1}]}
+```
+
+Rewritten once per wall-clock second (never cycle-paced — cycle-count
+cadence stalls exactly when it matters). `hz:0` marks scan-paced
+operation; `inprocess:true` distinguishes in-process buses from legacy
+pumped ones. A stale artifact means a dead wire — either the exchanges
+froze or the whole PLC process is gone, which in this architecture is
+the same event as the pump dying.
+
+## What is NOT yet integrated
+
+- **serve/bridge plumbing**: `tplc serve` still deploys through the
+  legacy bridge + external pump chain. Integration seam: the bridge
+  builds the tether-plc argv (`--plc` consumes remaining args in
+  `spawn_bridge`, `compiler/tplc/src/serve/rt.rs`), but the bus iface
+  lives in serve's `buses.json`, not in the deploy map — passing
+  `--ec` through requires threading bus config into the bridge spawn
+  and skipping pump spawns for in-process buses. Multi-bus needs
+  repeated `--ec` support in tether-plc (currently one bus per
+  invocation).
+- **ctl status surfacing** of pump stats (cycles/errors/slave states)
+  through the runtime ctl channel.
+- The standalone `tplc-ec-pump` remains supported for bench testing
+  and the legacy serve flow.

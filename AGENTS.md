@@ -301,6 +301,20 @@ schema/ packaging/ scripts/   package schema, deb packaging, misc
   reports "nothing to be done" or "no rule" while a stale binary keeps
   running old code. Reconfigure with `-DTETHER_DIR=<path>` before
   trusting pump behavior.
+- In-process EtherCAT master (spec: `docs/plc/ec-inprocess-master.md`):
+  `tether-plc --ec <iface> --ec-map <deploymap> --ec-bus <name>` runs the
+  scan-aligned pump thread (`runtime/ecmaster/` — the ONLY Tether-facing
+  TUs; target is C++23 for Tether's bit_cast). One single-LRW-frame
+  exchange per PLC iteration, whole-block seqlock `%Q`/`%I` copies.
+  Hardware-verified on EK1100 + EL2004. Gotchas learned the hard way:
+  `tplc_image_read_outputs/write_inputs` are master-role ops gated on
+  `is_creator` — the pump thread copies the public handle and flips the
+  flag (no bridge exists in-process; without this the wire carries zeros
+  while everything reports success). `TplcImageHeader` is 256 bytes, not
+  64 — `%Q` byte 0 lives at `hdr->out_off` (typically 0x200), read the
+  offsets from the header, never assume. `LogicalBusMaster` is in Tether's
+  device_drivers library (`src/Beckhoff/`) because it builds on
+  TerminalBase — putting it in ethercat_master creates a circular link.
 - WebUI (`TetherWebUI/` submodule) mirrors the terminal catalog in
   `src/plc/deploymap.ts` — keep `pdo=` endpoint names in lockstep
   with `fleetInfosFromText` keys (`el1014.c1`, `.c1.2`, …), and real
