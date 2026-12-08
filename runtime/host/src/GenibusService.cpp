@@ -6,29 +6,18 @@
  * nonblocking — cyclic PLC tasks must never stall on the bus.
  * SPDX-License-Identifier: Apache-2.0 OR MPL-2.0 */
 #include <tplc/host/GenibusService.hpp>
+#include <tether/automation/PosixSerial.hpp>
+#include <tether/automation/protocols/Genibus.hpp>
 
 #include <cstring>
 #include <vector>
 #include <cerrno>
-#include <fcntl.h>
-#include <termios.h>
 #include <unistd.h>
 
 namespace tplc {
 namespace {
 
 constexpr uint32_t kHdlMax = TPLC_GENIBUS_HDL_MAX;
-
-uint16_t crc16(const uint8_t* d, size_t n) {
-    uint16_t crc = 0xFFFF;
-    for (size_t i = 0; i < n; ++i) {
-        crc ^= uint16_t(d[i]) << 8;
-        for (int k = 0; k < 8; ++k)
-            crc = (crc & 0x8000) ? uint16_t((crc << 1) ^ 0x1021)
-                                 : uint16_t(crc << 1);
-    }
-    return crc;
-}
 
 struct Port {
     int fd = -1;
@@ -76,22 +65,13 @@ int32_t GenibusService::open(void*, const char* path,
     if (!path || !*path || !out_handle) return TPLC_GENIBUS_E_PARAM;
     for (uint32_t i = 0; i < kHdlMax; ++i) {
         if (impl_->ports[i].fd < 0) {
-            int fd = ::open(path, O_RDWR | O_NOCTTY | O_NONBLOCK);
+            tether::automation::PosixSerialConfig cfg;
+            cfg.baud = 9600;
+            cfg.data_bits = 8;
+            cfg.parity = tether::automation::SerialParity::Even;
+            cfg.stop_bits = tether::automation::SerialStopBits::One;
+            const int fd = tether::automation::openPosixSerial(path, cfg, nullptr);
             if (fd < 0) return TPLC_GENIBUS_E_NOSERIAL;
-            /* GENIbus UART: 9600 8E1 */
-            termios tio{};
-            cfsetispeed(&tio, B9600);
-            cfsetospeed(&tio, B9600);
-            tio.c_cflag = CS8 | CREAD | CLOCAL | PARENB;
-            tio.c_lflag = 0;
-            tio.c_iflag = 0;
-            tio.c_oflag = 0;
-            tio.c_cc[VMIN]  = 0;
-            tio.c_cc[VTIME] = 0;
-            if (tcsetattr(fd, TCSANOW, &tio) != 0) {
-                ::close(fd);
-                return TPLC_GENIBUS_E_OPEN;
-            }
             auto& p = impl_->ports[i];
             p.fd = fd; p.state = 1; p.tx = 0; p.rx = 0;
             p.last_error = 0; p.rxlen = 0;
@@ -134,29 +114,12 @@ int32_t GenibusService::send(void*, uint32_t h, uint32_t da,
     if (da > 0xFF || sa > 0xFF || len > 248 || (!apdu && len))
         return TPLC_GENIBUS_E_PARAM;
     auto& p = impl_->ports[h - 1];
-    /* SD 0x27 | LE(=DA+SA+APDU len) | LEr | DA | SA | APDU | CRC16
-       (CCITT over LE..end of APDU) hi lo */
-    std::vector<uint8_t> f;
-    uint8_t le = uint8_t(2 + len);
-    f.push_back(0x27);
-    f.push_back(le);
-    f.push_back(le);
-    f.push_back(uint8_t(da));
-    f.push_back(uint8_t(sa));
-    f.insert(f.end(), apdu, apdu + len);
-    uint16_t crc = crc16(f.data() + 1, f.size() - 1);
-    f.push_back(uint8_t(crc >> 8));
-    f.push_back(uint8_t(crc & 0xFF));
-
-    size_t off = 0;
-    while (off < f.size()) {
-        ssize_t w = write(p.fd, f.data() + off, f.size() - off);
-        if (w > 0) { off += size_t(w); continue; }
-        if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            p.last_error = errno;
-            return TPLC_GENIBUS_E_IO;
-        }
-        p.last_error = errno;
+    const auto f = tether::automation::genibus::encodeTelegram(
+        uint8_t(da), uint8_t(sa), std::span<const uint8_t>(apdu, len));
+    if (!f) return TPLC_GENIBUS_E_PARAM;
+    int ioerr = 0;
+    if (!tether::automation::posixWriteAll(p.fd, f->data(), f->size(), 0, &ioerr)) {
+        p.last_error = ioerr;
         return TPLC_GENIBUS_E_IO;
     }
     p.tx++;
@@ -184,30 +147,19 @@ int32_t GenibusService::receive(void*, uint32_t h, uint32_t* out_da,
         p.rxlen += size_t(r);
     }
 
-    /* scan for 0x27 LE LEr + complete telegram */
-    for (size_t i = 0; i + 5 <= p.rxlen; ++i) {
-        if (p.rxbuf[i] != 0x27) continue;
-        uint8_t le = p.rxbuf[i + 1];
-        if (p.rxbuf[i + 2] != le) continue;      /* LEr mismatch — resync */
-        if (le < 2 || le > 250) continue;
-        size_t need = i + 3 + size_t(le) + 2;    /* SD LE LEr [le] crc2 */
-        if (need > p.rxlen) break;               /* wait for more */
-        if (crc16(p.rxbuf + i + 1, 2 + le) !=
-            (uint16_t(p.rxbuf[i + 3 + le]) << 8 | p.rxbuf[i + 4 + le])) {
-            continue;                            /* bad crc — resync */
-        }
-        const uint8_t* d = p.rxbuf + i + 3;      /* DA SA APDU.. */
-        if (out_da) *out_da = d[0];
-        if (out_sa) *out_sa = d[1];
-        uint32_t n = uint32_t(le) - 2;           /* APDU len */
-        if (n > cap) n = cap;
-        if (payload && n) std::memcpy(payload, d + 2, n);
-        std::memmove(p.rxbuf, p.rxbuf + need, p.rxlen - need);
-        p.rxlen -= need;
-        p.rx++;
-        return int32_t(uint32_t(le) - 2 < cap ? uint32_t(le) - 2 : cap);
-    }
-    return TPLC_GENIBUS_E_NOMSG;
+    const auto telegram = tether::automation::genibus::decodeBuffered(
+        std::span<const uint8_t>(p.rxbuf, p.rxlen));
+    if (!telegram) return TPLC_GENIBUS_E_NOMSG;
+    if (out_da) *out_da = telegram->da;
+    if (out_sa) *out_sa = telegram->sa;
+    uint32_t n = telegram->apdu.size() < cap
+        ? uint32_t(telegram->apdu.size()) : cap;
+    if (payload && n) std::memcpy(payload, telegram->apdu.data(), n);
+    std::memmove(p.rxbuf, p.rxbuf + telegram->consumed,
+                 p.rxlen - telegram->consumed);
+    p.rxlen -= telegram->consumed;
+    p.rx++;
+    return int32_t(n);
 }
 
 } /* namespace tplc */

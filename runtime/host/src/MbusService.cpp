@@ -6,13 +6,13 @@
  * Apache-2.0 OR MPL-2.0 */
 
 #include <tplc/host/MbusService.hpp>
+#include <tether/automation/PosixSerial.hpp>
+#include <tether/automation/protocols/Mbus.hpp>
 
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
-#include <fcntl.h>
 #include <poll.h>
-#include <termios.h>
 #include <unistd.h>
 #include <vector>
 
@@ -21,45 +21,6 @@ namespace tplc {
 namespace {
 
 constexpr int kPollMs = 1500;
-
-bool waitFd(int fd, short ev, int ms) {
-    pollfd p{fd, ev, 0};
-    return poll(&p, 1, ms) > 0 && (p.revents & (ev | POLLERR | POLLHUP));
-}
-
-bool sendAll(int fd, const uint8_t* p, size_t n) {
-    size_t off = 0;
-    while (off < n) {
-        ssize_t w = write(fd, p + off, n - off);
-        if (w > 0) { off += size_t(w); continue; }
-        if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            if (!waitFd(fd, POLLOUT, kPollMs)) return false;
-            continue;
-        }
-        return false;
-    }
-    return true;
-}
-
-bool recvN(int fd, uint8_t* p, size_t n) {
-    size_t off = 0;
-    while (off < n) {
-        ssize_t r = read(fd, p + off, n - off);
-        if (r > 0) { off += size_t(r); continue; }
-        if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            if (!waitFd(fd, POLLIN, kPollMs)) return false;
-            continue;
-        }
-        return false;
-    }
-    return true;
-}
-
-uint8_t csum(const uint8_t* p, size_t n) {
-    uint32_t s = 0;
-    for (size_t i = 0; i < n; ++i) s += p[i];
-    return uint8_t(s & 0xFF);
-}
 
 } // namespace
 
@@ -107,22 +68,13 @@ int32_t MbusService::open(void*, const char* path, uint32_t* out_handle) {
     for (uint32_t i = 0; i < TPLC_MBUS_HDL_MAX; ++i) {
         if (impl_->ports[i].fd < 0) {
             /* opt-in: only now is the port touched */
-            int fd = ::open(path, O_RDWR | O_NOCTTY | O_NONBLOCK);
+            tether::automation::PosixSerialConfig cfg;
+            cfg.baud = 2400;
+            cfg.data_bits = 8;
+            cfg.parity = tether::automation::SerialParity::Even;
+            cfg.stop_bits = tether::automation::SerialStopBits::One;
+            const int fd = tether::automation::openPosixSerial(path, cfg, nullptr);
             if (fd < 0) return TPLC_MBUS_E_NOSERIAL;
-            /* M-Bus: 2400 8E1 (even parity, 1 stop) */
-            termios tio{};
-            cfsetispeed(&tio, B2400);
-            cfsetospeed(&tio, B2400);
-            tio.c_cflag = CS8 | PARENB | CREAD | CLOCAL;   /* 8E1 */
-            tio.c_lflag = 0;
-            tio.c_iflag = 0;
-            tio.c_oflag = 0;
-            tio.c_cc[VMIN]  = 0;
-            tio.c_cc[VTIME] = 0;
-            if (tcsetattr(fd, TCSANOW, &tio) != 0) {
-                ::close(fd);
-                return TPLC_MBUS_E_NOSERIAL;
-            }
             auto& p = impl_->ports[i];
             p.fd = fd; p.state = 1; p.tx = 0; p.rx = 0; p.last_error = 0;
             *out_handle = i + 1;
@@ -161,10 +113,11 @@ int32_t MbusService::shortFrame(void*, uint32_t h, uint32_t control,
         return TPLC_MBUS_E_HANDLE;
     if (control > 0xFF || address > 0xFF) return TPLC_MBUS_E_PARAM;
     auto& p = impl_->ports[h - 1];
-    uint8_t f[5] = {0x10, uint8_t(control), uint8_t(address), 0, 0x16};
-    f[3] = csum(f + 1, 2);
-    if (!sendAll(p.fd, f, sizeof(f))) {
-        p.last_error = errno;
+    const auto f = tether::automation::mbus::encodeShortFrame(
+        uint8_t(control), uint8_t(address));
+    int ioerr = 0;
+    if (!tether::automation::posixWriteAll(p.fd, f.data(), f.size(), kPollMs, &ioerr)) {
+        p.last_error = ioerr;
         return TPLC_MBUS_E_IO;
     }
     p.tx++;
@@ -180,18 +133,13 @@ int32_t MbusService::longFrame(void*, uint32_t h, uint32_t control,
         (!data && len))
         return TPLC_MBUS_E_PARAM;
     auto& p = impl_->ports[h - 1];
-    /* 68 L L 68 C A CI [data] CS 16 ; L = C+A+CI+data */
-    std::vector<uint8_t> f;
-    uint8_t L = uint8_t(3 + len);
-    f.insert(f.end(), {0x68, L, L, 0x68});
-    f.push_back(uint8_t(control));
-    f.push_back(uint8_t(address));
-    f.push_back(uint8_t(ci));
-    f.insert(f.end(), data, data + len);
-    f.push_back(csum(f.data() + 4, size_t(3 + len)));
-    f.push_back(0x16);
-    if (!sendAll(p.fd, f.data(), f.size())) {
-        p.last_error = errno;
+    const auto f = tether::automation::mbus::encodeLongFrame(
+        uint8_t(control), uint8_t(address), uint8_t(ci),
+        std::span<const uint8_t>(data, len));
+    if (!f) return TPLC_MBUS_E_PARAM;
+    int ioerr = 0;
+    if (!tether::automation::posixWriteAll(p.fd, f->data(), f->size(), kPollMs, &ioerr)) {
+        p.last_error = ioerr;
         return TPLC_MBUS_E_IO;
     }
     p.tx++;
@@ -207,42 +155,31 @@ int32_t MbusService::receive(void*, uint32_t h, uint32_t* out_kind,
        68 L L 68 ... CS 16 long frame; a burst may split it */
     uint8_t tmp[256];
     ssize_t r = read(p.fd, tmp, sizeof(tmp));
-    if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
-        return TPLC_MBUS_E_NOMSG;
-    /* VMIN=0/VTIME=0 raw mode: an empty read returns 0, not
-       EAGAIN — that is normal no-data, not an IO error */
-    if (r == 0) return TPLC_MBUS_E_NOMSG;
-    if (r < 0) { p.last_error = errno; return TPLC_MBUS_E_IO; }
-    if (p.rxlen + size_t(r) > sizeof(p.rxbuf)) p.rxlen = 0;
-    std::memcpy(p.rxbuf + p.rxlen, tmp, size_t(r));
-    p.rxlen += size_t(r);
-    /* scan the accumulation for the first complete frame */
-    for (size_t i = 0; i < p.rxlen; ++i) {
-        uint8_t b = p.rxbuf[i];
-        if (b == 0xE5) {
-            /* consume up to and including the E5 */
-            std::memmove(p.rxbuf, p.rxbuf + i + 1, p.rxlen - i - 1);
-            p.rxlen -= i + 1;
-            if (out_kind) *out_kind = 0xE5;
-            p.rx++;
-            return TPLC_MBUS_OK;
-        }
-        if (b == 0x68 && i + 4 < p.rxlen && p.rxbuf[i + 3] == 0x68) {
-            /* 68 L L 68 C A CI data CS 16 */
-            uint8_t L = p.rxbuf[i + 1];
-            size_t need = i + 4 + size_t(L) + 2;
-            if (need > p.rxlen) break;          /* wait for more */
-            const uint8_t* body = p.rxbuf + i + 4;
-            if (out_kind) *out_kind = 0x68;
-            uint32_t n = L < cap ? L : cap;
-            if (payload && n) std::memcpy(payload, body, n);
-            std::memmove(p.rxbuf, p.rxbuf + need, p.rxlen - need);
-            p.rxlen -= need;
-            p.rx++;
-            return int32_t(n);
-        }
+    if (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+        p.last_error = errno;
+        return TPLC_MBUS_E_IO;
     }
-    return TPLC_MBUS_E_NOMSG;
+    if (r > 0) {
+        if (p.rxlen + size_t(r) > sizeof(p.rxbuf)) p.rxlen = 0;
+        std::memcpy(p.rxbuf + p.rxlen, tmp, size_t(r));
+        p.rxlen += size_t(r);
+    }
+    const auto frame = tether::automation::mbus::decodeBuffered(
+        std::span<const uint8_t>(p.rxbuf, p.rxlen));
+    if (!frame) return TPLC_MBUS_E_NOMSG;
+    if (frame->kind == tether::automation::mbus::Frame::Kind::Ack) {
+        if (out_kind) *out_kind = 0xE5;
+    } else {
+        if (out_kind) *out_kind = 0x68;
+    }
+    const uint32_t n = frame->body.size() < cap
+        ? uint32_t(frame->body.size()) : cap;
+    if (payload && n) std::memcpy(payload, frame->body.data(), n);
+    std::memmove(p.rxbuf, p.rxbuf + frame->consumed, p.rxlen - frame->consumed);
+    p.rxlen -= frame->consumed;
+    p.rx++;
+    return frame->kind == tether::automation::mbus::Frame::Kind::Ack
+        ? TPLC_MBUS_OK : int32_t(n);
 }
 
 } // namespace tplc

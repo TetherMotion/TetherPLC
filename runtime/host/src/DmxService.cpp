@@ -6,6 +6,8 @@
  * SPDX-License-Identifier: Apache-2.0 OR MPL-2.0 */
 
 #include <tplc/host/DmxService.hpp>
+#include <tether/automation/PosixSerial.hpp>
+#include <tether/automation/protocols/Dmx.hpp>
 
 #include <cerrno>
 #include <cstdio>
@@ -24,25 +26,6 @@ namespace {
 
 constexpr int kPollMs = 1500;
 
-bool waitFd(int fd, short ev, int ms) {
-    pollfd p{fd, ev, 0};
-    return poll(&p, 1, ms) > 0 && (p.revents & (ev | POLLERR | POLLHUP));
-}
-
-bool sendAll(int fd, const uint8_t* p, size_t n) {
-    size_t off = 0;
-    while (off < n) {
-        ssize_t w = write(fd, p + off, n - off);
-        if (w > 0) { off += size_t(w); continue; }
-        if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            if (!waitFd(fd, POLLOUT, kPollMs)) return false;
-            continue;
-        }
-        return false;
-    }
-    return true;
-}
-
 } // namespace
 
 struct DmxService::Impl {
@@ -51,8 +34,7 @@ struct DmxService::Impl {
         int32_t state = 0;
         uint32_t frames = 0;
         int32_t last_error = 0;
-        /* start code + 512 channels */
-        uint8_t data[513]{};
+        tether::automation::dmx::Frame frame{};
     };
     Port ports[TPLC_DMX_HDL_MAX]{};
 };
@@ -87,31 +69,19 @@ int32_t DmxService::open(void*, const char* path, uint32_t baud,
     if (!path || !*path || !out_handle) return TPLC_DMX_E_PARAM;
     for (uint32_t i = 0; i < TPLC_DMX_HDL_MAX; ++i) {
         if (impl_->ports[i].fd < 0) {
-            /* opt-in: only now is the port touched */
-            int fd = ::open(path, O_WRONLY | O_NOCTTY | O_NONBLOCK);
+            /* DMX512 is 8N2 at 250 kbaud unless the caller explicitly
+               selects a test/emulation rate.  Linux termios2 support in
+               the shared serial core programs the real custom rate. */
+            tether::automation::PosixSerialConfig cfg;
+            cfg.baud = baud ? baud : 250000;
+            cfg.data_bits = 8;
+            cfg.parity = tether::automation::SerialParity::None;
+            cfg.stop_bits = tether::automation::SerialStopBits::Two;
+            const int fd = tether::automation::openPosixSerial(path, cfg, nullptr);
             if (fd < 0) return TPLC_DMX_E_NOSERIAL;
-            /* 250 kbaud unless asked otherwise — DMX512 is 8N2 @ 250k */
-            termios tio{};
-            speed_t spd = B38400;
-            if (baud == 250000 || baud == 0) spd = B38400; /* see below */
-            else if (baud == 115200) spd = B115200;
-            else if (baud == 57600)  spd = B57600;
-            else if (baud == 38400)  spd = B38400;
-            cfsetispeed(&tio, spd);
-            cfsetospeed(&tio, spd);
-            tio.c_cflag = CS8 | CSTOPB | CREAD | CLOCAL;  /* 8N2 */
-            tio.c_lflag = 0;
-            tio.c_iflag = 0;
-            tio.c_oflag = 0;
-            tio.c_cc[VMIN]  = 0;
-            tio.c_cc[VTIME] = 0;
-            if (tcsetattr(fd, TCSANOW, &tio) != 0) {
-                ::close(fd);
-                return TPLC_DMX_E_NOSERIAL;
-            }
             auto& p = impl_->ports[i];
             p.fd = fd; p.state = 1; p.frames = 0; p.last_error = 0;
-            std::memset(p.data, 0, sizeof(p.data));  /* start code 0 */
+            p.frame = tether::automation::dmx::Frame{};  /* start code 0 */
             *out_handle = i + 1;
             return TPLC_DMX_OK;
         }
@@ -148,7 +118,7 @@ int32_t DmxService::setChannel(void*, uint32_t h, uint32_t channel,
     if (channel < 1 || channel > TPLC_DMX_CHANNELS || value > 255)
         return TPLC_DMX_E_PARAM;
     auto& p = impl_->ports[h - 1];
-    p.data[channel] = uint8_t(value);       /* data[0]=start, 1..512 */
+    p.frame.channels[channel - 1] = uint8_t(value);
     return TPLC_DMX_OK;
 }
 
@@ -162,7 +132,7 @@ int32_t DmxService::setChannels(void*, uint32_t h, uint32_t start,
     uint32_t end = start + count > TPLC_DMX_CHANNELS + 1
                    ? TPLC_DMX_CHANNELS + 1 : start + count;
     for (uint32_t i = start; i < end; ++i)
-        p.data[i] = values[i - start];
+        p.frame.channels[i - 1] = values[i - start];
     return TPLC_DMX_OK;
 }
 
@@ -177,8 +147,10 @@ int32_t DmxService::sendFrame(void*, uint32_t h) {
     usleep(120);
     ioctl(p.fd, TIOCCBRK, 0);
     usleep(12);
-    if (!sendAll(p.fd, p.data, 513)) {
-        p.last_error = errno;
+    const auto bytes = tether::automation::dmx::encodeFrame(p.frame);
+    int ioerr = 0;
+    if (!tether::automation::posixWriteAll(p.fd, bytes.data(), bytes.size(), kPollMs, &ioerr)) {
+        p.last_error = ioerr;
         return TPLC_DMX_E_IO;
     }
     p.frames++;

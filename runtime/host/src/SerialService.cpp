@@ -2,17 +2,13 @@
  * SPDX-License-Identifier: Apache-2.0 OR MPL-2.0 */
 
 #include <tplc/host/SerialService.hpp>
+#include <tether/automation/PosixSerial.hpp>
 
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
-
-#ifndef TIOCSRS485
-#define TIOCSRS485 0x542F
-#endif
 
 namespace tplc {
 
@@ -69,32 +65,6 @@ int32_t SerialService::mapErr(int e) {
     }
 }
 
-static speed_t baud_of(uint32_t baud) {
-    switch (baud) {
-    case 50:     return B50;
-    case 75:     return B75;
-    case 110:    return B110;
-    case 134:    return B134;
-    case 150:    return B150;
-    case 200:    return B200;
-    case 300:    return B300;
-    case 600:    return B600;
-    case 1200:   return B1200;
-    case 1800:   return B1800;
-    case 2400:   return B2400;
-    case 4800:   return B4800;
-    case 9600:   return B9600;
-    case 19200:  return B19200;
-    case 38400:  return B38400;
-    case 57600:  return B57600;
-    case 115200: return B115200;
-    case 230400: return B230400;
-    case 460800: return B460800;
-    case 921600: return B921600;
-    default:     return static_cast<speed_t>(0);
-    }
-}
-
 int32_t SerialService::serialOpen(void* s, const char* device_path,
                                   uint32_t baud, uint8_t databits,
                                   uint8_t parity, uint8_t stopbits,
@@ -103,57 +73,37 @@ int32_t SerialService::serialOpen(void* s, const char* device_path,
     if (!out || !device_path || !*device_path || databits < 5 ||
         databits > 8 || parity > 2 || (stopbits != 1 && stopbits != 2))
         return TPLC_SERIAL_E_PARAM;
-    speed_t sp = baud_of(baud);
-    if (sp == 0) return TPLC_SERIAL_E_PARAM;
-
-    int fd = ::open(device_path, O_RDWR | O_NOCTTY | O_NONBLOCK);
-    if (fd < 0) return TPLC_SERIAL_E_OPEN;
-
-    struct termios tio;
-    if (tcgetattr(fd, &tio) < 0) {
-        int e = errno;
-        ::close(fd);
-        return mapErr(e) == TPLC_SERIAL_E_IO ? TPLC_SERIAL_E_OPEN
-                                             : mapErr(e);
+    tether::automation::PosixSerialConfig cfg;
+    cfg.baud = baud;
+    cfg.data_bits = databits;
+    cfg.parity = parity == TPLC_SERIAL_PARITY_EVEN
+                     ? tether::automation::SerialParity::Even
+               : parity == TPLC_SERIAL_PARITY_ODD
+                     ? tether::automation::SerialParity::Odd
+                     : tether::automation::SerialParity::None;
+    cfg.stop_bits = stopbits == 2 ? tether::automation::SerialStopBits::Two
+                                  : tether::automation::SerialStopBits::One;
+    cfg.rs485 = (flags & TPLC_SERIAL_F_RS485) != 0;
+    /* USB serial adapters commonly reject kernel RS485 mode; opening the
+       byte stream must not fail merely because direction control is
+       unavailable.  serial_rs485 remains the explicit dynamic control op. */
+    const int fd = tether::automation::openPosixSerial(device_path, cfg, nullptr);
+    if (fd < 0) {
+        /* Retry without driver RS485 rather than making the whole port
+           unavailable on adapters without TIOCSRS485 support. */
+        if (cfg.rs485) {
+            cfg.rs485 = false;
+        } else {
+            return TPLC_SERIAL_E_OPEN;
+        }
     }
-    cfmakeraw(&tio);
-    tio.c_cflag &= ~(tcflag_t)(CSIZE | PARENB | PARODD | CSTOPB);
-    if (cfsetispeed(&tio, sp) < 0 || cfsetospeed(&tio, sp) < 0) {
-        ::close(fd);
-        return TPLC_SERIAL_E_PARAM;
-    }
-    switch (databits) {
-    case 5: tio.c_cflag |= CS5; break;
-    case 6: tio.c_cflag |= CS6; break;
-    case 7: tio.c_cflag |= CS7; break;
-    default: tio.c_cflag |= CS8; break;
-    }
-    if (parity == TPLC_SERIAL_PARITY_EVEN) tio.c_cflag |= PARENB;
-    if (parity == TPLC_SERIAL_PARITY_ODD)  tio.c_cflag |= PARENB | PARODD;
-    if (stopbits == 2) tio.c_cflag |= CSTOPB;
-    tio.c_cc[VMIN]  = 0;
-    tio.c_cc[VTIME] = 0;
-    if (tcsetattr(fd, TCSANOW, &tio) < 0) {
-        ::close(fd);
-        return TPLC_SERIAL_E_OPEN;
-    }
-    if (flags & TPLC_SERIAL_F_RS485) {
-        /* RS485 half-duplex: RTS drives DE. Kernel struct serial_rs485
-           layout: {flags, delay_rts_before_send, delay_rts_after_send,
-           padding[5]}. */
-        struct {
-            uint32_t flags;
-            uint32_t delay_rts_before_send;
-            uint32_t delay_rts_after_send;
-            uint32_t padding[5];
-        } rs485 = {};
-        rs485.flags = 0; /* SER_RS485_ENABLED would go here; RTS mode
-                            is driver-dependent, keep flags=0 */
-        ioctl(fd, TIOCSRS485, &rs485); /* best effort */
-    }
+    int final_fd = fd;
+    if (final_fd < 0)
+        final_fd = tether::automation::openPosixSerial(device_path, cfg, nullptr);
+    if (final_fd < 0) return TPLC_SERIAL_E_OPEN;
     TplcSerialHandle h = next_handle_++;
     if (h == TPLC_SERIAL_HANDLE_INVALID) h = next_handle_++;
-    fds_[h] = fd;
+    fds_[h] = final_fd;
     *out = h;
     return TPLC_SERIAL_OK;
 }
@@ -199,12 +149,15 @@ int32_t SerialService::serialFlush(void* s, TplcSerialHandle h,
 
 int32_t SerialService::serialRs485(void* s, TplcSerialHandle h,
                                    uint8_t enable) {
-    (void)s; (void)enable;
+    (void)s;
     int* fd = find(h);
     if (!fd) return TPLC_SERIAL_E_STATE;
-    /* direction GPIO is board-specific; the flag is recorded by the
-       caller's UART driver — on generic USB serial this is a no-op */
-    (void)*fd;
+    /* Best effort like the legacy service: generic USB-serial adapters and
+       ptys often have no kernel RS485 direction control, but the byte stream
+       remains usable and this ABI historically treated the operation as a
+       driver-dependent no-op rather than a hard failure. */
+    tether::automation::PosixSerialConfig cfg;
+    (void)tether::automation::configurePosixRs485(*fd, enable != 0, cfg, nullptr);
     return TPLC_SERIAL_OK;
 }
 

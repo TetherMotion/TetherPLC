@@ -5,24 +5,18 @@
  * accumulate across polls.
  * SPDX-License-Identifier: Apache-2.0 OR MPL-2.0 */
 #include <tplc/host/MpbusService.hpp>
+#include <tether/automation/PosixSerial.hpp>
+#include <tether/automation/protocols/Mpbus.hpp>
 
 #include <cstring>
 #include <vector>
 #include <cerrno>
-#include <fcntl.h>
-#include <termios.h>
 #include <unistd.h>
 
 namespace tplc {
 namespace {
 
 constexpr uint32_t kHdlMax = TPLC_MPBUS_HDL_MAX;
-
-uint8_t chk8(const uint8_t* d, size_t n) {
-    uint8_t c = 0;
-    for (size_t i = 0; i < n; ++i) c ^= d[i];
-    return c;
-}
 
 struct Port {
     int fd = -1;
@@ -32,28 +26,6 @@ struct Port {
     uint8_t rxbuf[512];
     size_t rxlen = 0;
 };
-
-/* pull one complete frame out of the buffer, or return -1 */
-int32_t pop_frame(Port& p, uint32_t* out_da, uint32_t* out_cmd,
-                  uint8_t* payload, uint32_t cap) {
-    for (size_t i = 0; i + 3 <= p.rxlen; ) {
-        uint8_t len = p.rxbuf[i + 2];
-        if (len > 250) { ++i; continue; }       /* implausible — resync */
-        size_t need = i + 4 + size_t(len);
-        if (need > p.rxlen) return -1;           /* wait for more */
-        const uint8_t* f = p.rxbuf + i;
-        if (chk8(f, 3 + len) != f[3 + len]) { ++i; continue; }
-        if (out_da)  *out_da = f[0];
-        if (out_cmd) *out_cmd = f[1];
-        uint32_t n = len < cap ? len : cap;
-        if (payload && n) std::memcpy(payload, f + 3, n);
-        std::memmove(p.rxbuf, p.rxbuf + need, p.rxlen - need);
-        p.rxlen -= need;
-        p.rx++;
-        return int32_t(n);
-    }
-    return -1;
-}
 
 } /* namespace */
 
@@ -92,22 +64,13 @@ int32_t MpbusService::open(void*, const char* path,
     if (!path || !*path || !out_handle) return TPLC_MPBUS_E_PARAM;
     for (uint32_t i = 0; i < kHdlMax; ++i) {
         if (impl_->ports[i].fd < 0) {
-            int fd = ::open(path, O_RDWR | O_NOCTTY | O_NONBLOCK);
+            tether::automation::PosixSerialConfig cfg;
+            cfg.baud = 9600;
+            cfg.data_bits = 8;
+            cfg.parity = tether::automation::SerialParity::None;
+            cfg.stop_bits = tether::automation::SerialStopBits::One;
+            const int fd = tether::automation::openPosixSerial(path, cfg, nullptr);
             if (fd < 0) return TPLC_MPBUS_E_NOSERIAL;
-            /* MP-Bus adapter UART: 9600 8N1 */
-            termios tio{};
-            cfsetispeed(&tio, B9600);
-            cfsetospeed(&tio, B9600);
-            tio.c_cflag = CS8 | CREAD | CLOCAL;
-            tio.c_lflag = 0;
-            tio.c_iflag = 0;
-            tio.c_oflag = 0;
-            tio.c_cc[VMIN]  = 0;
-            tio.c_cc[VTIME] = 0;
-            if (tcsetattr(fd, TCSANOW, &tio) != 0) {
-                ::close(fd);
-                return TPLC_MPBUS_E_OPEN;
-            }
             auto& p = impl_->ports[i];
             p.fd = fd; p.state = 1; p.tx = 0; p.rx = 0;
             p.last_error = 0; p.rxlen = 0;
@@ -160,8 +123,19 @@ int32_t MpbusService::receive(void*, uint32_t h, uint32_t* out_da,
         std::memcpy(p.rxbuf + p.rxlen, tmp, size_t(r));
         p.rxlen += size_t(r);
     }
-    int32_t n = pop_frame(p, out_da, out_cmd, payload, cap);
-    return n >= 0 ? n : TPLC_MPBUS_E_NOMSG;
+    const auto frame = tether::automation::mpbus::decodeBuffered(
+        std::span<const uint8_t>(p.rxbuf, p.rxlen));
+    if (!frame) return TPLC_MPBUS_E_NOMSG;
+    if (out_da) *out_da = frame->da;
+    if (out_cmd) *out_cmd = frame->cmd;
+    const uint32_t n = frame->payload.size() < cap
+        ? uint32_t(frame->payload.size()) : cap;
+    if (payload && n) std::memcpy(payload, frame->payload.data(), n);
+    std::memmove(p.rxbuf, p.rxbuf + frame->consumed,
+                 p.rxlen - frame->consumed);
+    p.rxlen -= frame->consumed;
+    p.rx++;
+    return int32_t(n);
 }
 
 int32_t MpbusService::transact(void*, uint32_t h, uint32_t da,
@@ -174,19 +148,12 @@ int32_t MpbusService::transact(void*, uint32_t h, uint32_t da,
     if (da > 0xFF || cmd > 0xFF || len > 250 || (!data && len))
         return TPLC_MPBUS_E_PARAM;
     auto& p = impl_->ports[h - 1];
-    /* request: [DA][CMD][LEN][data][CHK] */
-    std::vector<uint8_t> f;
-    f.push_back(uint8_t(da));
-    f.push_back(uint8_t(cmd));
-    f.push_back(uint8_t(len));
-    f.insert(f.end(), data, data + len);
-    f.push_back(chk8(f.data(), f.size()));
-
-    size_t off = 0;
-    while (off < f.size()) {
-        ssize_t w = write(p.fd, f.data() + off, f.size() - off);
-        if (w > 0) { off += size_t(w); continue; }
-        p.last_error = errno;
+    const auto f = tether::automation::mpbus::encodeFrame(
+        uint8_t(da), uint8_t(cmd), std::span<const uint8_t>(data, len));
+    if (!f) return TPLC_MPBUS_E_PARAM;
+    int ioerr = 0;
+    if (!tether::automation::posixWriteAll(p.fd, f->data(), f->size(), 0, &ioerr)) {
+        p.last_error = ioerr;
         return TPLC_MPBUS_E_IO;
     }
     p.tx++;

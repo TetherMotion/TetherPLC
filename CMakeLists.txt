@@ -15,6 +15,11 @@ add_compile_options(-Wall -Wextra)
 
 include_directories(${CMAKE_SOURCE_DIR}/include)
 
+set(TETHER_DIR "${CMAKE_SOURCE_DIR}/Tether" CACHE PATH
+    "Tether source checkout (reusable automation/io/EtherCAT libraries)")
+set(TETHER_BUILD_DIR "${TETHER_DIR}/build" CACHE PATH
+    "Tether build tree")
+
 enable_testing()
 
 # ------------------------------------------------------------------ #
@@ -85,6 +90,26 @@ add_library(tplc_host STATIC
   runtime/host/src/CtlServer.cpp)
 target_include_directories(tplc_host PUBLIC runtime/host/include)
 target_link_libraries(tplc_host PUBLIC tplc_image dl)
+target_include_directories(tplc_host PRIVATE
+  ${TETHER_DIR}/include ${TETHER_DIR}/include/tether)
+if(EXISTS "${TETHER_BUILD_DIR}/lib/libtether_automation_shared.so")
+  target_link_libraries(tplc_host PUBLIC
+    ${TETHER_BUILD_DIR}/lib/libtether_automation_shared.so)
+else()
+  message(FATAL_ERROR
+    "tplc_host requires Tether's automation library; build it with: "
+    "cmake -S ${TETHER_DIR} -B ${TETHER_BUILD_DIR} && "
+    "cmake --build ${TETHER_BUILD_DIR} --target tether_automation_shared -j8")
+endif()
+set_source_files_properties(
+  runtime/host/src/SerialService.cpp
+  runtime/host/src/ModbusService.cpp
+  runtime/host/src/MbusService.cpp
+  runtime/host/src/GenibusService.cpp
+  runtime/host/src/EnoceanService.cpp
+  runtime/host/src/MpbusService.cpp
+  runtime/host/src/DmxService.cpp
+  PROPERTIES COMPILE_OPTIONS "-std=c++23")
 
 # tplc-db SQLite service: optional — without sqlite3 dev files the
 # service compiles inert and db ops return TPLC_DB_E_* errors.
@@ -267,10 +292,6 @@ endif()
 # ------------------------------------------------------------------ #
 # Runtime binary
 # ------------------------------------------------------------------ #
-set(TETHER_DIR "${CMAKE_SOURCE_DIR}/Tether" CACHE PATH
-    "Tether source checkout (for tether_io; the Tether/ submodule)")
-set(TETHER_BUILD_DIR "${TETHER_DIR}/build" CACHE PATH
-    "Tether build tree (for tplc-ec-pump)")
 set(_ec_pump_ok FALSE)
 if(TETHER_DIR AND IS_DIRECTORY "${TETHER_DIR}/examples/common" AND
    EXISTS "${TETHER_BUILD_DIR}/include/tether/TetherConfig.hpp" AND

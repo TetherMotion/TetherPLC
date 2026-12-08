@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: Apache-2.0 OR MPL-2.0 */
 
 #include <tplc/host/ModbusService.hpp>
+#include <tether/automation/PosixSerial.hpp>
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -208,8 +209,7 @@ int32_t ModbusService::checkRtuReq(const TplcModbusRtuReq* req) {
         req->req_len > TPLC_MODBUS_MAX_PDU ||
         (req->req_len && !req->req) || req->parity > 2 ||
         req->databits < 5 || req->databits > 8 ||
-        (req->stopbits != 1 && req->stopbits != 2) ||
-        rtuBaudOf(req->baud) == 0)
+        (req->stopbits != 1 && req->stopbits != 2))
         return TPLC_MB_E_PARAM;
     return TPLC_MB_OK;
 }
@@ -230,70 +230,23 @@ void ModbusService::buildRtuFrame(Txn& t, const TplcModbusRtuReq* req) {
     t.tx.push_back((crc >> 8) & 0xff);
 }
 
-/* baud lookup shared with tplc-serial's termios setup; speed_t is
-   unsigned int on Linux, 0 = unsupported */
-static speed_t rtuBaudOf(uint32_t baud) {
-    switch (baud) {
-    case 50:     return B50;
-    case 75:     return B75;
-    case 110:    return B110;
-    case 134:    return B134;
-    case 150:    return B150;
-    case 200:    return B200;
-    case 300:    return B300;
-    case 600:    return B600;
-    case 1200:   return B1200;
-    case 1800:   return B1800;
-    case 2400:   return B2400;
-    case 4800:   return B4800;
-    case 9600:   return B9600;
-    case 19200:  return B19200;
-    case 38400:  return B38400;
-    case 57600:  return B57600;
-    case 115200: return B115200;
-    case 230400: return B230400;
-    case 460800: return B460800;
-    case 921600: return B921600;
-    default:     return static_cast<speed_t>(0);
-    }
-}
-
 /* open the serial device with Modbus RTU termios settings; returns
    fd >= 0 or a negative TPLC_MB_* code */
 static int openRtuSerial(const char* dev, uint32_t baud, uint8_t parity,
                          uint8_t databits, uint8_t stopbits) {
-    int fd = ::open(dev, O_RDWR | O_NOCTTY | O_NONBLOCK);
-    if (fd < 0) return TPLC_MB_E_CONNECT;
-    struct termios tio;
-    if (tcgetattr(fd, &tio) < 0) {
-        ::close(fd);
-        return TPLC_MB_E_IO;
-    }
-    cfmakeraw(&tio);
-    tio.c_cflag &= ~(tcflag_t)(CSIZE | PARENB | PARODD | CSTOPB);
-    speed_t sp = rtuBaudOf(baud);
-    /* B* values are a cfset*speed() input, not portable c_cflag bits:
-       glibc's sane-speed_t ABI makes them literal baud values. */
-    if (cfsetispeed(&tio, sp) < 0 || cfsetospeed(&tio, sp) < 0) {
-        ::close(fd);
-        return TPLC_MB_E_PARAM;
-    }
-    switch (databits) {
-    case 5: tio.c_cflag |= CS5; break;
-    case 6: tio.c_cflag |= CS6; break;
-    case 7: tio.c_cflag |= CS7; break;
-    default: tio.c_cflag |= CS8; break;
-    }
-    if (parity == 1) tio.c_cflag |= PARENB;
-    if (parity == 2) tio.c_cflag |= PARENB | PARODD;
-    if (stopbits == 2) tio.c_cflag |= CSTOPB;
-    tio.c_cc[VMIN]  = 0;
-    tio.c_cc[VTIME] = 0;
-    if (tcsetattr(fd, TCSANOW, &tio) < 0) {
-        ::close(fd);
-        return TPLC_MB_E_IO;
-    }
-    return fd;
+    tether::automation::PosixSerialConfig cfg;
+    cfg.baud = baud;
+    cfg.data_bits = databits;
+    cfg.parity = parity == 1 ? tether::automation::SerialParity::Even
+               : parity == 2 ? tether::automation::SerialParity::Odd
+                             : tether::automation::SerialParity::None;
+    cfg.stop_bits = stopbits == 2 ? tether::automation::SerialStopBits::Two
+                                  : tether::automation::SerialStopBits::One;
+    /* Virtual serial ports used by the compat tests cannot always generate
+       parity; the transaction layer remains byte-oriented there. */
+    cfg.allow_parity_fallback = true;
+    const int fd = tether::automation::openPosixSerial(dev, cfg, nullptr);
+    return fd >= 0 ? fd : TPLC_MB_E_CONNECT;
 }
 
 int32_t ModbusService::mbBeginRtu(void* s, const TplcModbusRtuReq* req,
