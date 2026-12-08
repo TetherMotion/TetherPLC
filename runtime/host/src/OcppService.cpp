@@ -8,6 +8,11 @@
  * SPDX-License-Identifier: Apache-2.0 OR MPL-2.0 */
 
 #include <tplc/host/OcppService.hpp>
+#include "tether/automation/ocpp/OcppJ.hpp"
+#include "tether/automation/ocpp/WsFrame.hpp"
+
+namespace oc = tether::automation::ocpp;
+namespace ws = tether::automation::ws;
 
 #include <arpa/inet.h>
 #include <cerrno>
@@ -90,63 +95,49 @@ bool recvHeaders(int fd, std::string& out, size_t max) {
 const char* wsNonce() { return "dGhlIHNhbXBsZSBub25jZQ=="; }
 
 /* ---- OCPP-J framing ---- */
-/* [2,"msgId","action",<payload-json>] — payload is raw JSON */
 std::string frameCall(const char* id, const char* action,
                       const uint8_t* payload, uint32_t len) {
-    std::string o = "[2,\"";
-    o += id; o += "\",\""; o += action; o += "\",";
-    o.append((const char*)payload, len); o += "]";
-    return o;
+    return oc::frameCall(id, action, payload, len);
 }
 std::string frameResult(const char* id, const uint8_t* payload, uint32_t len) {
-    std::string o = "[3,\""; o += id; o += "\",";
-    o.append((const char*)payload, len); o += "]";
-    return o;
+    return oc::frameResult(id, payload, len);
 }
 std::string frameCallErr(const char* id, const char* code,
                          const char* desc, const uint8_t* details,
                          uint32_t len) {
-    std::string o = "[4,\""; o += id; o += "\",\""; o += code;
-    o += "\",\""; o += desc; o += "\",";
-    o.append((const char*)details, len); o += "]";
-    return o;
+    return oc::frameCallError(id, code, desc, details, len);
 }
 
 /* ---- WS frame write (masked, client->server) ---- */
 bool wsSend(int fd, const std::string& text) {
-    std::vector<uint8_t> f;
-    f.push_back(0x81);                       // FIN + opcode text
-    size_t n = text.size();
-    if (n < 126) f.push_back(0x80 | uint8_t(n));
-    else if (n < 65536) {
-        f.push_back(0x80 | 126);
-        f.push_back(uint8_t(n >> 8)); f.push_back(uint8_t(n));
-    } else {
-        f.push_back(0x80 | 127);
-        for (int i = 7; i >= 0; --i) f.push_back(uint8_t(n >> (i*8)));
-    }
-    uint8_t mask[4] = {0x12,0x34,0x56,0x78};
-    f.insert(f.end(), mask, mask + 4);
-    for (size_t i = 0; i < n; ++i)
-        f.push_back(uint8_t(text[i]) ^ mask[i & 3]);
+    const uint8_t mask[4] = {0x12, 0x34, 0x56, 0x78};
+    const std::vector<uint8_t> f = ws::encodeTextFrame(
+        text.data(), text.size(), mask);
     return sendAll(fd, f.data(), f.size());
 }
 
 /* ---- WS frame read (unmasked, server->client) ---- */
 /* returns opcode (1 text, 9 ping, 8 close) or -1; payload in `out` */
 int wsRecv(int fd, std::string& out) {
-    uint8_t h[2];
-    if (!recvN(fd, h, 2)) return -1;
-    int opcode = h[0] & 0x0F;
-    uint64_t n = h[1] & 0x7F;
-    if (n == 126) { uint8_t e[2]; if (!recvN(fd,e,2)) return -1;
-                    n = uint64_t(e[0])<<8 | e[1]; }
-    else if (n == 127) { uint8_t e[8]; if (!recvN(fd,e,8)) return -1;
-                    n = 0; for (int i=0;i<8;++i) n=(n<<8)|e[i]; }
-    if (h[1] & 0x80) { uint8_t m[4]; if (!recvN(fd,m,4)) return -1; }
-    out.assign(n, 0);
-    if (!recvN(fd, (uint8_t*)out.data(), n)) return -1;
-    return opcode;
+    uint8_t hbuf[14];
+    if (!recvN(fd, hbuf, 2)) return -1;
+    size_t hn = 2;
+    uint64_t n = hbuf[1] & 0x7F;
+    size_t ext = n == 126 ? 2 : n == 127 ? 8 : 0;
+    if (ext && !recvN(fd, hbuf + hn, ext)) return -1;
+    hn += ext;
+    if (hbuf[1] & 0x80) {
+        if (!recvN(fd, hbuf + hn, 4)) return -1;
+        hn += 4;
+    }
+    ws::FrameHeader hdr{};
+    if (!ws::parseFrameHeader(hbuf, hn, hdr)) return -1;
+    out.assign(hdr.payloadLen, 0);
+    if (!recvN(fd, (uint8_t*)out.data(), hdr.payloadLen)) return -1;
+    if (hdr.masked)
+        ws::applyMask((uint8_t*)out.data(), hdr.payloadLen,
+                      hbuf + hdr.headerLen - 4);
+    return hdr.opcode;
 }
 
 } // namespace

@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: Apache-2.0 OR MPL-2.0 */
 
 #include <tplc/host/FtpService.hpp>
+#include "tether/automation/ftp/Ftp.hpp"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -34,30 +35,10 @@ static int nonblock(int fd) {
     return fl < 0 ? -1 : fcntl(fd, F_SETFL, fl | O_NONBLOCK);
 }
 
-/* parse "NNN-x" or "NNN x" reply line; returns code or 0 */
-static uint32_t reply_code(const char* line) {
-    if (!line || line[0] < '0' || line[0] > '9') return 0;
-    uint32_t c = uint32_t(line[0] - '0') * 100;
-    if (line[1] < '0' || line[1] > '9') return 0;
-    c += uint32_t(line[1] - '0') * 10;
-    if (line[2] < '0' || line[2] > '9') return 0;
-    return c + uint32_t(line[2] - '0');
-}
-
-static bool reply_final(const char* line) {
-    /* final line has ' ' (or EOL) at index 3, continuation '-' */
-    return line[3] == ' ' || line[3] == '\0' || line[3] == '\r';
-}
-
-/* extract reply text after "NNN " prefix */
-static void reply_text(const char* line, char* out, size_t cap) {
-    size_t n = 0;
-    if (line[3] == ' ') {
-        const char* p = line + 4;
-        while (*p && *p != '\r' && *p != '\n' && n + 1 < cap) out[n++] = *p++;
-    }
-    out[n] = 0;
-}
+namespace ftpc = tether::automation::ftp;
+inline uint32_t reply_code(const char* line) { return ftpc::replyCode(line); }
+inline bool reply_final(const char* line) { return ftpc::replyFinal(line); }
+inline void reply_text(const char* line, char* out, size_t cap) { ftpc::replyText(line, out, cap); }
 } /* namespace */
 
 FtpService* FtpService::self(void* p) { return static_cast<FtpService*>(p); }
@@ -517,38 +498,16 @@ int32_t FtpService::xferPoll(void*, TplcFtpTxnHandle h,
                             break;
                         }
                         /* parse "(h1,h2,h3,h4,p1,p2)" */
-                        const char* lp = strchr(t.text, '(');
-                        const char* rp = strchr(t.text, ')');
-                        unsigned n[6] = {0};
-                        int cnt = 0;
-                        bool okp = lp && rp && rp > lp + 1;
-                        if (okp) {
-                            const char* p = lp + 1;
-                            for (int i = 0; i < 6 && okp; i++) {
-                                unsigned v = 0;
-                                if (*p < '0' || *p > '9') { okp = false; break; }
-                                while (*p >= '0' && *p <= '9') {
-                                    v = v * 10 + unsigned(*p - '0');
-                                    p++;
-                                }
-                                n[i] = v;
-                                if (i < 5) {
-                                    if (*p != ',') { okp = false; break; }
-                                    p++;
-                                } else if (*p != ')') {
-                                    okp = false;
-                                }
-                                cnt++;
-                            }
-                        }
-                        if (!okp || cnt != 6 || n[4] > 255 || n[5] > 255) {
+                        uint8_t host[4];
+                        uint16_t port = 0;
+                        if (!ftpc::parsePasvTuple(t.text, host, &port)) {
                             failTxn(t, TPLC_FTP_ST_BADRESP, 0);
                             break;
                         }
                         t.pasv_addr.s_addr = htonl(
-                            (n[0] << 24) | (n[1] << 16) |
-                            (n[2] << 8) | n[3]);
-                        t.pasv_port = uint16_t((n[4] << 8) | n[5]);
+                            (uint32_t(host[0]) << 24) | (uint32_t(host[1]) << 16) |
+                            (uint32_t(host[2]) << 8) | host[3]);
+                        t.pasv_port = port;
                         t.xs = XferStage::DataConnect;
                     } else { /* XferCmd */
                         if (code >= 100 && code < 200) {

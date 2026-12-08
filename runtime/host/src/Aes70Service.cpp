@@ -6,6 +6,9 @@
  * SPDX-License-Identifier: Apache-2.0 OR MPL-2.0 */
 
 #include <tplc/host/Aes70Service.hpp>
+#include "tether/automation/aes70/Ocp.hpp"
+
+namespace a7c = tether::automation::aes70;
 
 #include <arpa/inet.h>
 #include <cerrno>
@@ -59,53 +62,24 @@ bool recvN(int fd, uint8_t* p, size_t n) {
     return true;
 }
 
-/* big-endian helpers */
-void be16(uint8_t* p, uint16_t v) { p[0] = uint8_t(v >> 8); p[1] = uint8_t(v); }
-void be32(uint8_t* p, uint32_t v) {
-    p[0] = uint8_t(v >> 24); p[1] = uint8_t(v >> 16);
-    p[2] = uint8_t(v >> 8);  p[3] = uint8_t(v);
-}
-uint16_t rd16(const uint8_t* p) { return uint16_t(p[0] << 8 | p[1]); }
-uint32_t rd32(const uint8_t* p) {
-    return uint32_t(p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]);
-}
+inline uint16_t rd16(const uint8_t* p) { return a7c::rd16be(p); }
+inline uint32_t rd32(const uint8_t* p) { return a7c::rd32be(p); }
 
-/* ---- OCP frame: "OCP1" + version(1) + dataLen(2) + pduType(1) +
- *      nrPdus(2) + PDUs.  PDU = pduSize(2) + headerLen(1=9) +
- *      msgType(1) + handle(4) + targetONo(4) + methodID(2) + params. */
-constexpr uint8_t PDU_CMD   = 0;
-constexpr uint8_t PDU_KA    = 1;
-constexpr uint8_t PDU_NOTIF = 2;
-constexpr uint8_t PDU_RESP  = 3;
-
-std::vector<uint8_t> buildCmd(uint32_t handle, uint32_t target_ono,
-                              uint32_t method_id, const uint8_t* params,
-                              uint32_t plen) {
-    std::vector<uint8_t> f;
-    /* pdu: 2(pduSize) + 9(hdr) + plen */
-    uint16_t pduSize = uint16_t(2 + 9 + plen);
-    /* OCP1 header: sync(3) + ver(1) + dlen(2) + ptype(1) + npdus(2) = 9 */
-    uint16_t dlen = uint16_t(pduSize);
-    f.insert(f.end(), {'O','C','P'});
-    f.push_back(1);
-    uint8_t b2[2]; be16(b2, dlen); f.insert(f.end(), b2, b2 + 2);
-    f.push_back(PDU_CMD);
-    uint8_t n2[2]; be16(n2, 1);    f.insert(f.end(), n2, n2 + 2);
-    /* OcaMessageHeader */
-    uint8_t sz[2]; be16(sz, pduSize); f.insert(f.end(), sz, sz + 2);
-    f.push_back(9);                  /* headerLen */
-    f.push_back(0);                  /* msgType = OcaCmdReq */
-    uint8_t h4[4]; be32(h4, handle);     f.insert(f.end(), h4, h4 + 4);
-    uint8_t t4[4]; be32(t4, target_ono); f.insert(f.end(), t4, t4 + 4);
-    uint8_t m2[2]; be16(m2, uint16_t(method_id)); f.insert(f.end(), m2, m2 + 2);
-    f.insert(f.end(), params, params + plen);
-    return f;
+using a7c::PDU_CMD;
+using a7c::PDU_KA;
+using a7c::PDU_NOTIF;
+using a7c::PDU_RESP;
+using a7c::be16;
+using a7c::be32;
+using a7c::rd16be;
+using a7c::rd32be;
+inline std::vector<uint8_t> buildCmd(uint32_t handle, uint32_t target_ono,
+                                     uint32_t method_id, const uint8_t* params,
+                                     uint32_t plen) {
+    return a7c::buildCmdFrame(handle, target_ono, method_id, params, plen);
 }
-
-std::vector<uint8_t> buildKeepalive() {
-    /* OCP1 keepalive: sync+ver+dlen(0)+ptype(1)+npdus(0) */
-    std::vector<uint8_t> f = {'O','C','P',1,0,0,PDU_KA,0,0};
-    return f;
+inline std::vector<uint8_t> buildKeepalive() {
+    return a7c::buildKeepaliveFrame();
 }
 
 } // namespace
