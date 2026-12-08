@@ -20,6 +20,7 @@
  * SPDX-License-Identifier: Apache-2.0 OR MPL-2.0 */
 
 #include <tplc/host/IoLinkService.hpp>
+#include "tether/automation/iolink/DataLink.hpp"
 
 #include <arpa/inet.h>
 #include <cerrno>
@@ -52,52 +53,26 @@ struct IoLinkService::Port {
 
 namespace {
 
-constexpr uint8_t MC_READ = 0x80;
-constexpr uint8_t CH_PROCESS = 0x00;
-constexpr uint8_t CH_PAGE = 0x20;
-constexpr uint8_t CH_DIAG = 0x40;
-constexpr uint8_t CH_ISDU = 0x60;
-constexpr uint8_t MSEQ_T2V = 6;
-constexpr uint8_t WAKE_BYTE = 0x55;
+namespace il = tether::automation::iolink;
+using il::MC_READ;
+using il::CH_PROCESS;
+using il::CH_PAGE;
+using il::CH_DIAG;
+using il::CH_ISDU;
+using il::MSEQ_T2V;
+using il::WAKE_BYTE;
+using il::FLOW_START;
+using il::FLOW_IDLE;
+using il::FLOW_ABORT;
+using il::ISDU_OD_LEN;
+using il::ISDU_STREAM_MAX;
+using il::ISDU_DATA_MAX;
+using il::checksum6;
+using il::buildCkt;
+using il::pdOctets;
+
 constexpr int IO_TIMEOUT_MS = 100;
-
-/* ISDU segmentation (A.5, Table 52): FlowCTRL values in the MC
-   address bits; COUNT wraps 0..15, START opens a service, IDLE
-   concludes it, ABORT drops it. Two OD octets per M-sequence on the
-   PD-free type-2 profile. */
-constexpr uint8_t FLOW_START = 0x10;
-constexpr uint8_t FLOW_IDLE = 0x11;
-constexpr uint8_t FLOW_ABORT = 0x1F;
-constexpr uint8_t ISDU_OD_LEN = 2;
-constexpr uint32_t ISDU_STREAM_MAX = 240;
-constexpr uint32_t ISDU_DATA_MAX = 232;
 constexpr int ISDU_MAX_POLLS = 600;
-
-uint8_t checksum6(const uint8_t* d, size_t n) {
-    uint8_t ck = 0x52;
-    for (size_t i = 0; i < n; ++i) ck ^= d[i];
-    const auto b = [&](int i) { return (ck >> i) & 1; };
-    uint8_t r = 0;
-    r |= uint8_t((b(7) ^ b(5) ^ b(3) ^ b(1)) << 5);
-    r |= uint8_t((b(6) ^ b(4) ^ b(2) ^ b(0)) << 4);
-    r |= uint8_t((b(7) ^ b(6)) << 3);
-    r |= uint8_t((b(5) ^ b(4)) << 2);
-    r |= uint8_t((b(3) ^ b(2)) << 1);
-    r |= uint8_t(b(1) ^ b(0));
-    return r;
-}
-
-/* build CKT: type bits | checksum over [MC][CKT=typebits][rest] */
-uint8_t buildCkt(uint8_t mc, uint8_t mseqType,
-                 const uint8_t* rest, size_t restLen,
-                 uint8_t* frame) {
-    frame[0] = mc;
-    frame[1] = uint8_t(mseqType << 6); /* checksum bits zeroed */
-    if (restLen) memcpy(frame + 2, rest, restLen);
-    const uint8_t ck = checksum6(frame, 2 + restLen);
-    frame[1] = uint8_t((mseqType << 6) | ck);
-    return frame[1];
-}
 
 int tcpConnect(const std::string& ep, int timeoutMs) {
     std::string s = ep;
@@ -159,13 +134,6 @@ int xread(int fd, uint8_t* d, size_t n) {
         off += size_t(r);
     }
     return 0;
-}
-
-/* PD length in octets from a DPP1 descriptor octet (bit7 =
-   byte-count flag, else bit-count). */
-uint32_t pdOctets(uint8_t desc) {
-    const uint32_t v = desc & 0x1F;
-    return (desc & 0x80) ? v : (v + 7) / 8;
 }
 
 IoLinkService* self(void* s) { return static_cast<IoLinkService*>(s); }
@@ -297,12 +265,7 @@ int32_t IoLinkService::exchange(Port* p, const uint8_t* tx, size_t txLen,
     uint8_t buf[80];
     if (xread(p->fd, buf, rxLen + 1) != 0) { ++p->errors; return TPLC_IL_E_IO; }
     const uint8_t cks = buf[rxLen];
-    /* verify: checksum6 over reply octets with CKS bits0-5 zeroed */
-    uint8_t chk[80];
-    memcpy(chk, buf, rxLen);
-    chk[rxLen] = uint8_t(cks & 0xC0); /* flags only, checksum bits 0 */
-    const uint8_t want = checksum6(chk, rxLen + 1);
-    if (want != (cks & 0x3F)) { ++p->errors; return TPLC_IL_E_CKS; }
+    if (!il::verifyCks(buf, rxLen, cks)) { ++p->errors; return TPLC_IL_E_CKS; }
     if (cksOut) *cksOut = cks;
     if (cksFlags) *cksFlags = cks & 0xC0;
     if (rxLen) memcpy(rx, buf, rxLen);
@@ -616,47 +579,12 @@ int32_t IoLinkService::isduService(Port* p, bool wr, uint16_t index,
     if (err) *err = 0;
     if (rlen) *rlen = 0;
 
-    /* index octet count (Table A.15): 8-bit idx alone = 1,
-       8-bit idx + subindex = 2, 16-bit idx + subindex = 3 */
-    uint8_t ilen;
-    if (index > 0xFF) ilen = 3;
-    else if (subindex != 0) ilen = 2;
-    else ilen = 1;
-
     /* request stream {I-Service|Len[,ExtLen], Index[,Index],
        [Subindex], Data*, CHKPDU} (Table A.13/A.15) */
     uint8_t req[ISDU_STREAM_MAX];
-    uint32_t rpos = 0;
-    const uint8_t svc = wr ? ilen : uint8_t(0x8 + ilen);
-    const uint32_t total = 1 + ilen + (wr ? dlen : 0) + 1;
-    if (total <= 15) {
-        req[rpos++] = uint8_t((svc << 4) | total);
-    } else {
-        /* A.5.3: direct length 16 is reserved; extended range
-           17..238 via ExtLength (which counts itself) */
-        if (total == 16 || total + 1 > 238)
-            return TPLC_IL_E_PARAM;
-        req[rpos++] = uint8_t((svc << 4) | 0x01);
-        req[rpos++] = uint8_t(total + 1);
-    }
-    if (ilen == 3) {
-        req[rpos++] = uint8_t(index >> 8);
-        req[rpos++] = uint8_t(index & 0xFF);
-        req[rpos++] = subindex;
-    } else if (ilen == 2) {
-        req[rpos++] = uint8_t(index & 0xFF);
-        req[rpos++] = subindex;
-    } else {
-        req[rpos++] = uint8_t(index & 0xFF);
-    }
-    if (wr && dlen) {
-        memcpy(req + rpos, data, dlen);
-        rpos += dlen;
-    }
-    uint8_t chk = 0;
-    for (uint32_t i = 0; i < rpos; ++i) chk ^= req[i];
-    req[rpos++] = chk;
-    const uint32_t reqlen = rpos;
+    const uint32_t reqlen = il::isduEncodeRequest(
+        wr, index, subindex, data, dlen, req, sizeof req);
+    if (!reqlen) return TPLC_IL_E_PARAM;
 
     /* request phase: write M-seqs, START then COUNT 1,2,... */
     uint32_t pos = 0;
@@ -707,15 +635,12 @@ int32_t IoLinkService::isduService(Port* p, bool wr, uint16_t index,
             }
             stream[slen++] = b;
             if (expected == 0 && slen >= 1) {
-                const uint8_t nib = stream[0] & 0x0F;
-                if (nib >= 2) {
-                    expected = nib;
-                } else if (nib == 1) {
-                    if (slen >= 2) expected = stream[1];
-                } else {
+                const auto want = il::isduExpectedLength(stream, slen);
+                if (want && *want == 0) {
                     isduAbort(p);
                     return TPLC_IL_E_PROTO;
                 }
+                if (want) expected = *want;
             }
         }
         if (started && expected && slen >= expected) break;
@@ -739,27 +664,17 @@ int32_t IoLinkService::isduService(Port* p, bool wr, uint16_t index,
     }
 
     if (slen == 0) return TPLC_IL_E_PROTO;
-    /* A.5.6: CHKPDU — XOR of the whole stream incl. CHKPDU is 0 */
-    uint8_t x = 0;
-    for (uint32_t i = 0; i < slen; ++i) x ^= stream[i];
-    if (x != 0) {
-        if (err) *err = 0x81; /* segmentation error */
-        return TPLC_IL_E_PROTO;
+    il::IsduResponse dr;
+    if (!il::isduDecodeResponse(stream, slen, dr)) return TPLC_IL_E_PROTO;
+    if (dr.negative) {
+        if (err) *err = dr.error;
+        /* 0x81 marks a framing-level segmentation failure, not a
+           device ErrorType */
+        return dr.error == 0x81 ? TPLC_IL_E_PROTO : TPLC_IL_E_DEV;
     }
-    const uint8_t rs = stream[0] >> 4;
-    if (rs == 0x4 || rs == 0xC) {
-        /* negative response: ErrorType = ErrorCode, AdditionalCode */
-        if (err) *err = slen >= 3 ? uint32_t(stream[1]) << 8 | stream[2]
-                                : 0;
-        return TPLC_IL_E_DEV;
-    }
-    /* positive: [I-Service|Len[,ExtLen], Data*, CHKPDU] */
-    const uint32_t pstart = (stream[0] & 0x0F) == 1 ? 2 : 1;
-    if (slen < pstart + 1) return TPLC_IL_E_PROTO;
-    const uint32_t plen = slen - pstart - 1;
-    const uint32_t n = plen > rcap ? rcap : plen;
-    if (resp && n) memcpy(resp, stream + pstart, n);
-    if (rlen) *rlen = plen;
+    const uint32_t n = dr.len > rcap ? rcap : dr.len;
+    if (resp && n) memcpy(resp, dr.data, n);
+    if (rlen) *rlen = dr.len;
     return TPLC_IL_OK;
 }
 

@@ -19,8 +19,8 @@
  * SPDX-License-Identifier: Apache-2.0 OR MPL-2.0 */
 
 #include <tplc/host/ProfinetService.hpp>
-#include <tplc/host/PnioCm.hpp>
-#include <tplc/host/Dcerpc.hpp>
+#include "tether/automation/profinet/PnioCm.hpp"
+#include "tether/automation/profinet/Dcerpc.hpp"
 
 #include <algorithm>
 #include <arpa/inet.h>
@@ -37,6 +37,9 @@
 
 namespace tplc {
 
+namespace profinet = tether::automation::profinet;
+using profinet::DcRpcLink;
+
 struct ProfinetService::Port {
     int fd = -1;
     std::string endpoint;
@@ -52,7 +55,7 @@ struct ProfinetService::Port {
     uint16_t cycle = 0;
     /* PNIO-CM AR session (UDP/34964, connectionless DCE/RPC) */
     std::unique_ptr<DcRpcLink> cmLink;
-    host::PnioArClient ar;
+    profinet::PnioArClient ar;
     bool arLinked = false;
 };
 
@@ -616,7 +619,7 @@ int32_t ProfinetService::arEnsure(Port* p) {
     if (colon == std::string::npos) return TPLC_PN_E_PARAM;
     const std::string host = ep.substr(0, colon);
     p->cmLink = std::make_unique<DcRpcLink>();
-    if (!p->ar.open(*p->cmLink, host, host::kPnioUdpPort)) {
+    if (!p->ar.open(*p->cmLink, host, profinet::kPnioUdpPort)) {
         p->cmLink.reset();
         ++p->errors;
         return TPLC_PN_E_IO;
@@ -660,7 +663,7 @@ int32_t ProfinetService::arExchange(void*, uint32_t port, uint16_t opnum,
     if (!p->arLinked || !p->ar.isOpen()) return TPLC_PN_E_STATE;
     std::vector<uint8_t> req(blocks, blocks + blen), rb;
     uint32_t status = 0;
-    const auto op = host::PnioOpnum(opnum);
+    const auto op = profinet::PnioOpnum(opnum);
     if (!p->ar.rpcCall(op, req, rb, status, 3000)) {
         ++p->errors;
         if (pnioStatus) *pnioStatus = status;

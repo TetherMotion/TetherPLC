@@ -3,7 +3,7 @@
  * device, testdata/alarm/*.hex in the pnio reference crate) and checks
  * the recovered fields against the capture's documented identity.
  * Pure codec — no network. Exit 0 on success. */
-#include <tplc/host/PnioCm.hpp>
+#include "tether/automation/profinet/PnioCm.hpp"
 #include <cstdio>
 #include <cctype>
 #include <cstring>
@@ -11,7 +11,7 @@
 #include <vector>
 #include <fstream>
 
-using namespace tplc::host;
+using namespace tether::automation::profinet;
 
 static std::vector<uint8_t> loadHex(const char* path) {
     std::ifstream f(path);

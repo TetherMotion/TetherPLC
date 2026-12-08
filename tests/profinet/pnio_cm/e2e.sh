@@ -17,21 +17,21 @@ bad() { echo "FAIL $1"; fail=$((fail+1)); }
 WORK=$(mktemp -d)
 trap 'kill $DEV_PID 2>/dev/null; rm -rf "$WORK"' EXIT
 
-g++ -std=c++23 -I runtime/host/include \
+g++ -std=c++23 -I Tether/include -I Tether/build/include \
     tests/profinet/pnio_cm/pnio_cm_smoke.cpp \
-    runtime/host/src/PnioCm.cpp runtime/host/src/Dcerpc.cpp \
+    Tether/src/automation/profinet/PnioCm.cpp Tether/src/automation/profinet/Dcerpc.cpp \
     -o "$WORK/pnio_cm_smoke" 2>"$WORK/build.log" \
     && ok "smoke build" || { bad "smoke build"; cat "$WORK/build.log"; \
          echo "== $pass pass, $fail fail"; exit 1; }
 
-g++ -std=c++23 -I runtime/host/include \
+g++ -std=c++23 -I Tether/include -I Tether/build/include \
     tests/profinet/pnio_cm/pnio_cm_golden.cpp \
-    runtime/host/src/PnioCm.cpp runtime/host/src/Dcerpc.cpp \
+    Tether/src/automation/profinet/PnioCm.cpp Tether/src/automation/profinet/Dcerpc.cpp \
     -o "$WORK/pnio_cm_golden" 2>>"$WORK/build.log" \
     && ok "golden build" || { bad "golden build"; cat "$WORK/build.log"; \
          echo "== $pass pass, $fail fail"; exit 1; }
 
-"$WORK/pnio_cm_golden" tests/profinet/pnio_cm/golden \
+"$WORK/pnio_cm_golden" Tether/tests/data-pnio-cm-golden \
     >"$WORK/golden.log" 2>&1 \
     && ok "golden IODRead/I&M decode (real p-net capture)" \
     || { bad "golden decode"; cat "$WORK/golden.log"; }

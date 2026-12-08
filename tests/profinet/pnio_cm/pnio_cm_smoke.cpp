@@ -1,14 +1,14 @@
-#include <tplc/host/PnioCm.hpp>
-#include <tplc/host/Dcerpc.hpp>
+#include "tether/automation/profinet/PnioCm.hpp"
+#include "tether/automation/profinet/Dcerpc.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-using namespace tplc::host;
+using namespace tether::automation::profinet;
 static void puid(const char*n,const std::array<uint8_t,16>&u){printf("%s=",n);for(auto b:u)printf("%02x",b);printf("\n");}
 int main(int argc,char**argv){
     const char* port = argc>1?argv[1]:"34964";
     const uint16_t uport = uint16_t(atoi(port));
-    tplc::DcRpcLink link;
+    DcRpcLink link;
     if(!link.open("127.0.0.1",uport)){printf("link open fail\n");return 1;}
     PnioArClient ar;
     if(!ar.open(link,"127.0.0.1",uport)){printf("ar open fail\n");return 1;}
