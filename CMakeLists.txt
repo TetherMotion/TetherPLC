@@ -326,6 +326,37 @@ if(TPLC_ENABLE_SMTP AND CURL_FOUND)
   target_compile_features(tplc-netd PRIVATE cxx_std_20)
 endif()
 
+# tplc-mqttd — out-of-sandbox MQTT helper process.  Links the same
+# MqttService implementation the legacy in-process registration
+# uses; frames in mqttd_proto.h are a pure RPC mirror of the vtable,
+# so broker-facing behavior is identical — only the process
+# boundary moves.  Built whenever libpaho is available.
+if(TPLC_ENABLE_MQTT AND TPLC_PAHO_BUILT)
+  add_executable(tplc-mqttd runtime/mqttd/mqttd_main.cpp
+    runtime/host/src/MqttService.cpp)
+  target_include_directories(tplc-mqttd PRIVATE
+    ${CMAKE_SOURCE_DIR}/runtime/mqttd
+    ${CMAKE_SOURCE_DIR}/runtime/host/include
+    ${CMAKE_SOURCE_DIR}/include)
+  target_compile_definitions(tplc-mqttd PRIVATE TPLC_HAVE_MQTT)
+  target_compile_features(tplc-mqttd PRIVATE cxx_std_20)
+  if(TARGET paho-mqtt3cs-static)
+    target_link_libraries(tplc-mqttd PRIVATE paho-mqtt3cs-static)
+  elseif(TARGET paho-mqtt3c-static)
+    target_link_libraries(tplc-mqttd PRIVATE paho-mqtt3c-static)
+  elseif(TARGET paho-mqtt3c)
+    target_link_libraries(tplc-mqttd PRIVATE paho-mqtt3c)
+  else()
+    target_link_libraries(tplc-mqttd PRIVATE ${TPLC_PAHO_LIBRARY})
+  endif()
+  target_include_directories(tplc-mqttd PRIVATE
+    ${pahomqttc_SOURCE_DIR}/src)
+  if(TPLC_PAHO_INCLUDE_DIR)
+    target_include_directories(tplc-mqttd PRIVATE ${TPLC_PAHO_INCLUDE_DIR})
+  endif()
+  target_link_libraries(tplc-mqttd PRIVATE pthread)
+endif()
+
 add_executable(tether-plc runtime/tether-plc/main.cpp runtime/tether-plc/support.cpp
   runtime/netd/netd_spawn.cpp)
 target_link_libraries(tether-plc PRIVATE tplc_host tplc_image tplc_pkg)
