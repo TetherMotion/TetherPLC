@@ -307,8 +307,14 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                 println!("blob {} B  retain off {} len {}  symbols {}", bs, ro, rl, sc);
             }
         }
+        o if o == op::DBG_FORCE => {
+            if pl.len() >= 4 {
+                let h = u32::from_le_bytes(pl[0..4].try_into().unwrap());
+                println!("forced handle {}", h);
+            }
+        }
         o if o == op::DBG_BREAK || o == op::DBG_CAPTURE || o == op::DBG_BREAK_EXPR || o == op::DBG_CAPTURE_EXPR
-            || o == op::DBG_FORCE || o == op::DBG_WATCH_ADD =>
+            || o == op::DBG_WATCH_ADD =>
         {
             if pl.len() >= 4 {
                 let h = u32::from_le_bytes(pl[0..4].try_into().unwrap());

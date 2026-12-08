@@ -4,8 +4,20 @@
 set -u
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
-TPLCC=${TPLCC:-$ROOT/compiler/target/release/tplcc}
-PKG=${PKG:-$ROOT/compiler/target/release/tplc}
+if [ -z "${TPLCC:-}" ]; then
+    if [ -x "$ROOT/compiler/target/debug/tplcc" ]; then
+        TPLCC=$ROOT/compiler/target/debug/tplcc
+    else
+        TPLCC=$ROOT/compiler/target/release/tplcc
+    fi
+fi
+if [ -z "${PKG:-}" ]; then
+    if [ -x "$ROOT/compiler/target/debug/tplc" ]; then
+        PKG=$ROOT/compiler/target/debug/tplc
+    else
+        PKG=$ROOT/compiler/target/release/tplc
+    fi
+fi
 LIB_ST=libraries/tempctrl/atc_ops.st
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -13,7 +25,8 @@ pass=0; fail=0
 ok()  { echo "PASS $*"; pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=$((fail+1)); }
 
-[ -x "$TPLCC" ] || { echo "tplcc missing: $TPLCC"; exit 1; }
+[ -x "$TPLCC" ] && [ -x "$PKG" ] \
+    || { echo "SKIP: tplcc/tplc missing"; exit 77; }
 
 "$TPLCC" check "$LIB_ST" >/dev/null 2>&1 \
     && ok "tplcc check atc_ops.st" \

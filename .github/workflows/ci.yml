@@ -139,7 +139,7 @@ jobs:
           sudo ./llvm.sh 21
           sudo apt-get update
           sudo apt-get install -y libllvm21 llvm-21-dev llvm-21-runtime \
-                                 libpolly-21-dev
+                                 libpolly-21-dev libsodium-dev
           sudo update-alternatives --install /usr/bin/llvm-config llvm-config \
             /usr/bin/llvm-config-21 100 || true
           echo "LLVM_SYS_211_PREFIX=/usr/lib/llvm-21" >> "$GITHUB_ENV"
@@ -151,8 +151,7 @@ jobs:
           cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
           cmake --build build -j8
 
-      # tplcc + tplc in debug — the e2e scripts accept debug binaries
-      # (ops/e2e defaults to release paths, override via env below).
+      # tplcc + tplc in debug — the e2e scripts accept debug binaries.
       - name: Cargo build (tplcc + tplc)
         working-directory: TetherPLC
         run: cargo build -p tplcc -p tplc -j8
@@ -201,7 +200,7 @@ jobs:
           sudo ./llvm.sh 21
           sudo apt-get update
           sudo apt-get install -y libllvm21 llvm-21-dev llvm-21-runtime \
-                                 libpolly-21-dev
+                                 libpolly-21-dev libsodium-dev
           sudo update-alternatives --install /usr/bin/llvm-config llvm-config \
             /usr/bin/llvm-config-21 100 || true
           echo "LLVM_SYS_211_PREFIX=/usr/lib/llvm-21" >> "$GITHUB_ENV"

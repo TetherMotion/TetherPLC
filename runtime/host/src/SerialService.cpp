@@ -117,11 +117,11 @@ int32_t SerialService::serialOpen(void* s, const char* device_path,
                                              : mapErr(e);
     }
     cfmakeraw(&tio);
-    /* standard rates only (baud_of rejects others): the B* constant
-       selects the baud in c_cflag; c_ispeed/c_ospeed apply only under
-       BOTHER, which glibc does not export */
-    tio.c_cflag &= ~(tcflag_t)(CBAUD | CSIZE | PARENB | PARODD | CSTOPB);
-    tio.c_cflag |= sp;
+    tio.c_cflag &= ~(tcflag_t)(CSIZE | PARENB | PARODD | CSTOPB);
+    if (cfsetispeed(&tio, sp) < 0 || cfsetospeed(&tio, sp) < 0) {
+        ::close(fd);
+        return TPLC_SERIAL_E_PARAM;
+    }
     switch (databits) {
     case 5: tio.c_cflag |= CS5; break;
     case 6: tio.c_cflag |= CS6; break;

@@ -315,6 +315,10 @@ schema/ packaging/ scripts/   package schema, deb packaging, misc
   offsets from the header, never assume. `LogicalBusMaster` is in Tether's
   device_drivers library (`src/Beckhoff/`) because it builds on
   TerminalBase — putting it in ethercat_master creates a circular link.
+- Linux termios `B*` values are inputs to `cfsetispeed`/`cfsetospeed`,
+  not portable `c_cflag` bits — glibc's sane-`speed_t` ABI makes them
+  literal baud values. Never OR them into `c_cflag`; serial services must
+  use the `cfset*speed()` API or later opens can fail before writing.
 - WebUI (`TetherWebUI/` submodule) mirrors the terminal catalog in
   `src/plc/deploymap.ts` — keep `pdo=` endpoint names in lockstep
   with `fleetInfosFromText` keys (`el1014.c1`, `.c1.2`, …), and real
