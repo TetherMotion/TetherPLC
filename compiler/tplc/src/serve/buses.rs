@@ -229,6 +229,14 @@ fn bus_pump_args(cfg: &ServeCfg, b: &BusCfg) -> (Vec<String>, bool) {
 }
 
 fn spawn_bus_pump(cfg: &ServeCfg, mgr: &mut BusManager, b: &BusCfg) -> Result<(), String> {
+    /* raw-kind buses are pumped in-process by the PLC itself
+       (--ec-buses) — there is no external cyclic pump to spawn.
+       The standalone pump remains for discovery scans and for udp
+       slave-chain emulation.  bus_start on a raw bus only needs the
+       config in buses.json; the PLC picks it up within ~2 s. */
+    if b.kind == "raw" {
+        return Ok(());
+    }
     let pump = cfg
         .ecpump
         .clone()
