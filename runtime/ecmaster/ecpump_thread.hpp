@@ -36,9 +36,13 @@ public:
      *                   `<bus>/<endpoint>` are consumed here
      * @param bus        bus name prefix ("" = root bus, unqualified endpoints)
      * @param img        process image (must outlive the thread)
+     * @param state_path .state artifact path (empty = no artifact);
+     *                   v1-schema compatible with tplc-ec-pump so
+     *                   tplc bus / serve / WebUI treat both alike
      */
     bool start(const std::string& iface, const std::string& map_path,
-               const std::string& bus, TplcImage* img);
+               const std::string& bus, TplcImage* img,
+               const std::string& state_path = {});
     void stop();
 
     /**Called by the scan engine once per PLC iteration. */

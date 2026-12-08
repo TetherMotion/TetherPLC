@@ -877,7 +877,21 @@ int main(int argc, char** argv) {
     std::unique_ptr<tplc::ec::EcPumpThread> ec_pump;
     if (!ec_iface.empty()) {
         ec_pump = std::make_unique<tplc::ec::EcPumpThread>();
-        if (!ec_pump->start(ec_iface, ec_map, ec_bus, &img)) {
+        /* .state artifact next to the deploy map — same convention the
+           standalone pump uses (<simdir>/<bus>/.state, root bus at the
+           simdir root) so tplc bus / serve / WebUI health reads work
+           unchanged for in-process buses */
+        std::string ec_state;
+        {
+            const auto slash = ec_map.find_last_of('/');
+            const std::string dir = slash == std::string::npos ? "." : ec_map.substr(0, slash);
+            ec_state = ec_bus.empty() ? dir + "/.state" : dir + "/" + ec_bus + "/.state";
+            if (!ec_bus.empty()) {
+                const std::string sub = dir + "/" + ec_bus;
+                mkdir(sub.c_str(), 0755);   /* best effort — artifact write fails silently otherwise */
+            }
+        }
+        if (!ec_pump->start(ec_iface, ec_map, ec_bus, &img, ec_state)) {
             fprintf(stderr, "tether-plc: EtherCAT bring-up on '%s' failed: %s\n",
                     ec_iface.c_str(), ec_pump->error().c_str());
             ec_pump.reset();

@@ -7,6 +7,7 @@
 #include "ecmaster.hpp"
 
 #include <chrono>
+#include <cstdio>
 #include <condition_variable>
 #include <cstring>
 #include <fstream>
@@ -110,7 +111,8 @@ EcPumpThread::~EcPumpThread() { stop(); }
 bool EcPumpThread::start(const std::string& iface,
                          const std::string& map_path,
                          const std::string& bus,
-                         TplcImage* img) {
+                         TplcImage* img,
+                         const std::string& state_path) {
     impl_->ec = std::make_unique<EcMaster>();
     if (!impl_->ec->open(iface)) {
         impl_->error = impl_->ec->error();
@@ -119,8 +121,23 @@ bool EcPumpThread::start(const std::string& iface,
     }
     impl_->pieces = parseMap(map_path, bus, impl_->ec->endpoints());
 
+    /* pre-render the static endpoint list for the .state artifact —
+       same v1 schema tplc-ec-pump writes so tplc bus / serve / WebUI
+       treat in-process and standalone pumps identically */
+    std::string endpointsJson;
+    {
+        bool first = true;
+        for (const auto& p : impl_->pieces) {
+            if (!first) endpointsJson += ',';
+            first = false;
+            endpointsJson += std::string("{\"key\":\"") + p.key +
+                "\",\"dir\":\"" + (p.is_input ? "tx" : "rx") +
+                "\",\"bytes\":" + std::to_string(p.size) + "}";
+        }
+    }
+
     impl_->quit.store(false);
-    impl_->thread = std::thread([this, img]() mutable {
+    impl_->thread = std::thread([this, img, state_path, endpointsJson]() mutable {
         /* in-process master: no bridge exists, so the pump IS the IO
            master — the role guard on read_outputs/write_inputs would
            otherwise reject every call with TPLC_E_IMG_STATE and the
@@ -164,7 +181,7 @@ bool EcPumpThread::start(const std::string& iface,
             }
 
             /* 2. one whole-bus exchange — a single logical frame */
-            impl_->ec->exchange();
+            const bool xok = impl_->ec->exchange();
 
             /* 3. gather inputs into a full %I image copy, then write
                   the whole region in one seqlock-bracketed block write —
@@ -182,6 +199,34 @@ bool EcPumpThread::start(const std::string& iface,
                 }
                 if (any)
                     tplc_image_write_inputs(img, ibuf.data(), 0, in_size);
+            }
+
+            /* wire-health heartbeat — once per wall-clock second.
+               A stale artifact means a dead wire: cycles frozen or the
+               whole PLC process gone.  link reflects the LAST exchange
+               verdict — errors climbing means slaves not answering. */
+            if (!state_path.empty()) {
+                static thread_local auto lastWr = std::chrono::steady_clock::time_point{};
+                const auto now = std::chrono::steady_clock::now();
+                if (now - lastWr >= std::chrono::seconds(1)) {
+                    lastWr = now;
+                    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::system_clock::now().time_since_epoch()).count();
+                    const std::string json =
+                        std::string("{\"v\":1,\"ts\":") + std::to_string(ms) +
+                        ",\"cycles\":" + std::to_string(impl_->ec->cycles()) +
+                        ",\"errors\":" + std::to_string(impl_->ec->errors()) +
+                        ",\"hz\":0" /* scan-paced, not fixed-rate */ +
+                        ",\"inprocess\":true" +
+                        ",\"link\":" + std::string(xok ? "true" : "false") +
+                        ",\"endpoints\":[" + endpointsJson + "]}\n";
+                    const std::string tmp = state_path + ".tmp";
+                    if (std::ofstream f{tmp, std::ios::binary | std::ios::trunc}) {
+                        f << json;
+                        f.close();
+                        std::rename(tmp.c_str(), state_path.c_str());
+                    }
+                }
             }
         }
         impl_->running.store(false);
