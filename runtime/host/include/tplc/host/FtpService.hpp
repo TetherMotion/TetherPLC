@@ -1,13 +1,18 @@
-/* FtpService.hpp — FTP client (RFC 959) service, PASV data mode.
+/* FtpService.hpp — FTP client service over libcurl.
+ *
+ * The wire protocol (login, PASV/EPSV data connections, TYPE,
+ * transfer sequencing) is entirely libcurl's; this service is the
+ * scan-bounded adapter.  curl_multi is pumped nonblocking so no
+ * socket operation ever stalls the PLC scan.
  * SPDX-License-Identifier: Apache-2.0 OR MPL-2.0 */
 #ifndef TPLC_HOST_FTP_SERVICE_HPP
 #define TPLC_HOST_FTP_SERVICE_HPP
 
 #include <tplc/tplc_ftp.h>
 
-#include <netinet/in.h>
-
+#include <cstddef>
 #include <cstdint>
+#include <string>
 #include <unordered_map>
 
 namespace tplc {
@@ -17,41 +22,25 @@ public:
     using ClockFn = uint64_t (*)(void*);
 
     explicit FtpService(ClockFn clock = nullptr, void* clock_ctx = nullptr);
+    ~FtpService();
 
     const TplcFtpService& table() const { return svc_; }
+    bool active() const;
 
 private:
-    enum class ConnStage : uint8_t {
-        TcpConnect, UserWait, PassWait, Ready, Failed,
-    };
-    enum class XferStage : uint8_t {
-        TypeCmd,      /* TYPE I control txn               */
-        PasvCmd,      /* PASV control txn                 */
-        PasvParse,    /* parse 227 -> data addr           */
-        DataConnect,  /* nonblocking connect to data ep   */
-        XferCmd,      /* RETR/STOR/LIST control txn       */
-        Wait150,      /* interim reply before data flows  */
-        Transfer,     /* streaming data                   */
-        FinishWait,   /* STOR: wait for final 2xx/5xx     */
-        Done,
-    };
+    struct Txn;
 
     struct Conn {
-        int fd = -1;
-        ConnStage stage = ConnStage::TcpConnect;
-        TplcFtpOpenReq req{};
-        uint64_t deadline_ns = 0;
+        void* easy = nullptr;      /* CURL* (opaque without curl) */
+        bool ready = false;        /* login probe completed ok    */
+        bool failed = false;
+        bool probe_done = false;
+        int probe_result = 0;
         int err = 0;
         uint32_t resp_code = 0;
-        /* control channel line assembly + tx queue */
-        uint8_t rx[1024]{};
-        size_t rx_len = 0;
-        uint8_t tx[320]{};
-        size_t tx_len = 0;
-        size_t tx_off = 0;
-        /* pending login command state */
-        bool user_sent = false;
-        uint32_t active_txn = 0;   /* cmd/xfer handle or 0        */
+        uint64_t deadline_ns = 0;
+        uint32_t active_txn = 0;
+        std::string base_url;      /* ftp://host:port             */
     };
 
     struct Txn {
@@ -59,22 +48,24 @@ private:
         bool is_xfer = false;
         uint64_t deadline_ns = 0;
         bool finished = false;
+        bool result_ready = false;
+        int result = 0;
         TplcFtpTxnInfo info{};
         char text[TPLC_FTP_MAX_TEXT]{};
-        /* cmd txn state */
-        /* xfer state */
-        XferStage xs = XferStage::TypeCmd;
-        uint32_t op = 0;
-        char path[TPLC_FTP_MAX_STR]{};
-        int data_fd = -1;
-        uint64_t data_total = 0;
-        bool feed_done = false;    /* STOR: finish() called       */
-        uint8_t up_pending[4096]{};
+        /* control-reply capture (debug callback, HEADER_IN) */
+        std::string reply;
+        /* RETR/LIST download ring (write callback fills, the
+           scan drains through xfer_poll) */
+        uint8_t dl[16384]{};
+        size_t dl_len = 0;
+        bool write_paused = false;
+        /* STOR upload ring (xfer_feed fills, read callback
+           drains) */
+        uint8_t up[16384]{};
         size_t up_len = 0;
-        size_t up_off = 0;
-        uint32_t sub_state = 0;    /* internal ctrl txn step      */
-        uint32_t pasv_port = 0;
-        struct in_addr pasv_addr{};
+        bool feed_done = false;
+        bool read_paused = false;
+        void* quote = nullptr;     /* curl_slist*                 */
     };
 
     static FtpService* self(void* p);
@@ -94,14 +85,15 @@ private:
     int32_t abort(void*, TplcFtpTxnHandle);
     int32_t connClose(void*, TplcFtpConnHandle);
 
-    void failConn(Conn& c, int err);
-    void failTxn(Txn& t, int status, int err);
-    bool pumpTx(Conn& c);
-    /* returns 1 = complete reply line parsed into `line` (len),
-       0 = incomplete, -1/-2 = closed/error, -3 = overflow */
-    int pumpRxLine(Conn& c, char* line, size_t cap, size_t* llen);
-    bool sendLine(Conn& c, const char* s);
+    void pump();
+    static size_t writeCb(char*, size_t, size_t, void*);
+    static size_t readCb(char*, size_t, size_t, void*);
+    void dropConn(Conn& c);
     void dropTxn(Txn& t);
+    void unpauseRead(Txn& t, Conn& c);
+    void unpauseWrite(Txn& t, Conn& c);
+    void finishTxn(Txn& t);
+    int32_t beginTxn(Conn& c, uint32_t ch, Txn t, TplcFtpTxnHandle* out);
 
     /* svc_ must stay the first data member: the service-table
        pointer handed to the vtable lambdas is &svc_, and self()
@@ -109,6 +101,7 @@ private:
     TplcFtpService svc_{};
     ClockFn clock_;
     void* clock_ctx_;
+    void* multi_ = nullptr;        /* CURLM* (opaque)             */
     std::unordered_map<uint32_t, Conn> conns_;
     std::unordered_map<uint32_t, Txn> txns_;
     uint32_t next_conn_ = 1;

@@ -1,47 +1,146 @@
-/* FtpService.cpp — FTP client (RFC 959), PASV data connections.
+/* FtpService.cpp — FTP client service over libcurl.
+ *
+ * The wire protocol (USER/PASS login, PASV/EPSV data connection
+ * management, TYPE sequencing, transfer state machine) is entirely
+ * libcurl's; this service is the scan-bounded adapter, same pattern
+ * as SmtpService: curl_multi is pumped nonblocking from the poll
+ * paths, so no socket operation ever stalls the PLC scan.
+ *
+ * ABI mapping:
+ *  - ftp_open runs a NOBODY probe transfer that forces TCP connect
+ *    + login; ftp_conn_poll reports PENDING until it completes.
+ *  - ftp_cmd runs the raw command as a POSTQUOTE under CURLOPT_NOBODY
+ *    (libcurl sends it verbatim; the final reply code/text surface
+ *    through CURLINFO_RESPONSE_CODE + the debug capture).
+ *  - ftp_xfer_begin RETR/LIST streams through CURLOPT_WRITEFUNCTION
+ *    into a bounded ring drained by ftp_xfer_poll (CURL_WRITEFUNC_PAUSE
+ *    backpressure); STOR streams out of a ring fed by ftp_xfer_feed
+ *    through CURLOPT_READFUNCTION (CURL_READFUNC_PAUSE).
+ *  - one easy handle per connection, so libcurl reuses the control
+ *    connection across commands/transfers exactly like the legacy
+ *    hand-rolled implementation.
  * SPDX-License-Identifier: Apache-2.0 OR MPL-2.0 */
 
 #include <tplc/host/FtpService.hpp>
-#include "tether/automation/ftp/Ftp.hpp"
 
-#include <arpa/inet.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <stdio.h>
-#include <string.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include <cstring>
+#include <cstdio>
+
+#ifdef TPLC_FTP_CURL
+#include <curl/curl.h>
+#include <tether/automation/ftp/Ftp.hpp>
+#endif
 
 namespace tplc {
 
 namespace {
 constexpr uint64_t NS_PER_MS = 1000000ull;
 
-static bool parse_v4(const char* host, struct in_addr* out) {
-    unsigned a, b, c, d;
-    char tail;
-    if (!host || sscanf(host, "%u.%u.%u.%u%c", &a, &b, &c, &d, &tail) != 4 ||
-        a > 255 || b > 255 || c > 255 || d > 255)
-        return false;
-    out->s_addr = htonl((a << 24) | (b << 16) | (c << 8) | d);
-    return true;
+void clean_str(const char* src, char* dst, size_t cap) {
+    size_t n = 0;
+    if (src) {
+        for (const char* p = src; *p && n + 1 < cap; p++) {
+            if (*p == '\r' || *p == '\n') continue;
+            dst[n++] = *p;
+        }
+    }
+    dst[n] = 0;
 }
 
-static int nonblock(int fd) {
-    int fl = fcntl(fd, F_GETFL, 0);
-    return fl < 0 ? -1 : fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+/* minimal URL-path escaping: space, %, #, ? and control bytes */
+std::string url_escape(const char* path) {
+    std::string out;
+    for (const char* p = path; *p; p++) {
+        const unsigned char c = static_cast<unsigned char>(*p);
+        if (c == ' ' || c == '%' || c == '#' || c == '?' || c < 0x20) {
+            char esc[4];
+            snprintf(esc, sizeof(esc), "%%%02X", c);
+            out += esc;
+        } else {
+            out += char(c);
+        }
+    }
+    return out;
 }
-
-namespace ftpc = tether::automation::ftp;
-inline uint32_t reply_code(const char* line) { return ftpc::replyCode(line); }
-inline bool reply_final(const char* line) { return ftpc::replyFinal(line); }
-inline void reply_text(const char* line, char* out, size_t cap) { ftpc::replyText(line, out, cap); }
 } /* namespace */
 
 FtpService* FtpService::self(void* p) { return static_cast<FtpService*>(p); }
+
+#ifdef TPLC_FTP_CURL
+
+namespace {
+
+/* debug capture: control replies arrive as CURLINFO_HEADER_IN.
+   The easy handle is per-connection; the conn's active txn owns
+   the capture. */
+int debugCb(CURL*, curl_infotype type, char* data, size_t size, void* ud) {
+    if (type != CURLINFO_HEADER_IN) return 0;
+    auto* cap = static_cast<std::string*>(ud);
+    if (cap) cap->append(data, size);
+    return 0;
+}
+
+/* extract the last complete reply line (final digit-digit-digit-space
+   line) from the captured control text */
+void parse_reply(const std::string& cap, uint32_t* code,
+                 char* text, size_t text_cap) {
+    namespace ftpc = tether::automation::ftp;
+    *code = 0;
+    text[0] = 0;
+    size_t pos = 0;
+    while (pos < cap.size()) {
+        size_t nl = cap.find('\n', pos);
+        if (nl == std::string::npos) break;
+        size_t len = nl - pos;
+        if (len > 0 && cap[pos + len - 1] == '\r') len--;
+        char line[300];
+        if (len < sizeof(line)) {
+            memcpy(line, cap.data() + pos, len);
+            line[len] = 0;
+            if (ftpc::replyFinal(line)) {
+                *code = ftpc::replyCode(line);
+                ftpc::replyText(line, text, text_cap);
+            }
+        }
+        pos = nl + 1;
+    }
+}
+
+} /* namespace */
+
+size_t FtpService::writeCb(char* ptr, size_t size, size_t nmemb, void* ud) {
+    Txn* t = static_cast<Txn*>(ud);
+    const size_t len = size * nmemb;
+    const size_t space = sizeof(t->dl) - t->dl_len;
+    if (len <= space) {
+        memcpy(t->dl + t->dl_len, ptr, len);
+        t->dl_len += len;
+        t->info.total += len;
+        return len;
+    }
+    /* ring full: pause the transfer until the scan drains it */
+    t->write_paused = true;
+    return CURL_WRITEFUNC_PAUSE;
+}
+
+size_t FtpService::readCb(char* ptr, size_t size, size_t nmemb, void* ud) {
+    Txn* t = static_cast<Txn*>(ud);
+    const size_t cap = size * nmemb;
+    if (cap == 0) return 0;
+    if (t->up_len > 0) {
+        const size_t n = t->up_len < cap ? t->up_len : cap;
+        memcpy(ptr, t->up, n);
+        t->up_len -= n;
+        if (t->up_len > 0) memmove(t->up, t->up + n, t->up_len);
+        t->info.total += n;
+        return n;
+    }
+    if (t->feed_done) return 0;   /* EOF */
+    t->read_paused = true;
+    return CURL_READFUNC_PAUSE;
+}
+
+#endif
 
 FtpService::FtpService(ClockFn clock, void* clock_ctx)
     : clock_(clock), clock_ctx_(clock_ctx) {
@@ -86,666 +185,568 @@ FtpService::FtpService(ClockFn clock, void* clock_ctx)
     svc_.ftp_close = [](void* s, TplcFtpConnHandle ch) {
         return self(s)->connClose(s, ch);
     };
+#ifdef TPLC_FTP_CURL
+    multi_ = curl_multi_init();
+#endif
 }
 
-void FtpService::failConn(Conn& c, int err) {
-    c.stage = ConnStage::Failed;
-    c.err = err;
-    if (c.active_txn) {
-        auto it = txns_.find(c.active_txn);
-        if (it != txns_.end()) failTxn(it->second, TPLC_FTP_ST_ERROR, err);
+FtpService::~FtpService() {
+#ifdef TPLC_FTP_CURL
+    for (auto& kv : conns_) dropConn(kv.second);
+    if (multi_) curl_multi_cleanup(static_cast<CURLM*>(multi_));
+#endif
+}
+
+bool FtpService::active() const {
+#ifdef TPLC_FTP_CURL
+    return multi_ != nullptr;
+#else
+    return false;
+#endif
+}
+
+void FtpService::dropConn(Conn& c) {
+#ifdef TPLC_FTP_CURL
+    if (c.easy) {
+        if (multi_)
+            curl_multi_remove_handle(static_cast<CURLM*>(multi_),
+                                     static_cast<CURL*>(c.easy));
+        curl_easy_cleanup(static_cast<CURL*>(c.easy));
+        c.easy = nullptr;
     }
+#else
+    (void)c;
+#endif
 }
 
-void FtpService::failTxn(Txn& t, int status, int err) {
-    t.info.status = status;
-    t.info.err = err;
-    t.finished = true;
-}
-
-bool FtpService::pumpTx(Conn& c) {
-    while (c.tx_off < c.tx_len) {
-        ssize_t w = send(c.fd, c.tx + c.tx_off, c.tx_len - c.tx_off,
-                         MSG_DONTWAIT);
-        if (w > 0) {
-            c.tx_off += size_t(w);
-        } else if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK ||
-                             errno == EINTR)) {
-            return true;
-        } else {
-            return false;
-        }
+void FtpService::dropTxn(Txn& t) {
+#ifdef TPLC_FTP_CURL
+    if (t.quote) {
+        curl_slist_free_all(static_cast<curl_slist*>(t.quote));
+        t.quote = nullptr;
     }
-    c.tx_len = c.tx_off = 0;
-    return true;
+#else
+    (void)t;
+#endif
 }
 
-/* extract one CRLF/LF-terminated reply line; returns 1 with
-   line in out, 0 incomplete, negative on error/overflow */
-int FtpService::pumpRxLine(Conn& c, char* line, size_t cap, size_t* llen) {
+void FtpService::pump() {
+#ifdef TPLC_FTP_CURL
+    if (!multi_) return;
+    CURLM* multi = static_cast<CURLM*>(multi_);
+    int running = 0;
+    curl_multi_perform(multi, &running);
     for (;;) {
-        for (size_t i = 0; i < c.rx_len; i++) {
-            if (c.rx[i] == '\n') {
-                size_t n = i;
-                if (n > 0 && c.rx[n - 1] == '\r') n--;
-                if (n >= cap) return -3;
-                memcpy(line, c.rx, n);
-                line[n] = 0;
-                size_t rem = c.rx_len - (i + 1);
-                memmove(c.rx, c.rx + i + 1, rem);
-                c.rx_len = rem;
-                *llen = n;
-                return 1;
+        int left = 0;
+        CURLMsg* msg = curl_multi_info_read(multi, &left);
+        if (!msg) break;
+        if (msg->msg != CURLMSG_DONE) continue;
+        for (auto& kv : conns_) {
+            Conn& c = kv.second;
+            if (c.easy != msg->easy_handle) continue;
+            /* a completed easy handle stays attached until removed;
+               detach now so the next txn can re-add it */
+            curl_multi_remove_handle(multi, static_cast<CURL*>(c.easy));
+            if (!c.probe_done) {
+                c.probe_done = true;
+                c.probe_result = int(msg->data.result);
+                long resp = 0;
+                curl_easy_getinfo(static_cast<CURL*>(c.easy),
+                                  CURLINFO_RESPONSE_CODE, &resp);
+                c.resp_code = uint32_t(resp);
+                if (msg->data.result == CURLE_OK) {
+                    c.ready = true;
+                } else {
+                    c.failed = true;
+                    c.err = int(msg->data.result);
+                }
+            } else if (c.active_txn != 0) {
+                auto tit = txns_.find(c.active_txn);
+                if (tit != txns_.end() && !tit->second.result_ready) {
+                    tit->second.result = int(msg->data.result);
+                    tit->second.result_ready = true;
+                }
             }
         }
-        if (c.rx_len >= sizeof(c.rx)) return -3;
-        ssize_t r = recv(c.fd, c.rx + c.rx_len, sizeof(c.rx) - c.rx_len,
-                         MSG_DONTWAIT);
-        if (r > 0) {
-            c.rx_len += size_t(r);
-            continue;
-        }
-        if (r == 0) return -2;
-        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
-            return -2;
-        return 0;
     }
+#endif
 }
 
-bool FtpService::sendLine(Conn& c, const char* s) {
-    size_t n = strlen(s);
-    if (n + 2 > sizeof(c.tx)) return false;
-    memcpy(c.tx, s, n);
-    c.tx[n] = '\r';
-    c.tx[n + 1] = '\n';
-    c.tx_len = n + 2;
-    c.tx_off = 0;
-    return true;
+void FtpService::unpauseRead(Txn& t, Conn& c) {
+#ifdef TPLC_FTP_CURL
+    if (t.read_paused && c.easy) {
+        t.read_paused = false;
+        curl_easy_pause(static_cast<CURL*>(c.easy), CURLPAUSE_CONT);
+    }
+#else
+    (void)t; (void)c;
+#endif
+}
+
+void FtpService::unpauseWrite(Txn& t, Conn& c) {
+#ifdef TPLC_FTP_CURL
+    if (t.write_paused && c.easy) {
+        t.write_paused = false;
+        curl_easy_pause(static_cast<CURL*>(c.easy), CURLPAUSE_RECV_CONT);
+    }
+#else
+    (void)t; (void)c;
+#endif
 }
 
 int32_t FtpService::open(void*, const TplcFtpOpenReq* req,
                          TplcFtpConnHandle* out) {
+#ifdef TPLC_FTP_CURL
+    if (!multi_) return TPLC_FTP_E_STATE;
     if (!req || !out) return TPLC_FTP_E_PARAM;
-    struct in_addr da{};
-    if (!parse_v4(req->host, &da)) return TPLC_FTP_E_PARAM;
-
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return TPLC_FTP_E_IO;
-    if (nonblock(fd) < 0) { close(fd); return TPLC_FTP_E_IO; }
-    int one = 1;
-    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-
-    sockaddr_in dst{};
-    dst.sin_family = AF_INET;
-    dst.sin_addr = da;
-    dst.sin_port = htons(req->port ? req->port : TPLC_FTP_PORT);
-    if (connect(fd, reinterpret_cast<sockaddr*>(&dst), sizeof(dst)) < 0 &&
-        errno != EINPROGRESS) {
-        close(fd);
-        return TPLC_FTP_E_IO;
+    {
+        unsigned a, b, c, d;
+        char tail;
+        if (!req->host[0] ||
+            sscanf(req->host, "%u.%u.%u.%u%c", &a, &b, &c, &d, &tail) != 4 ||
+            a > 255 || b > 255 || c > 255 || d > 255)
+            return TPLC_FTP_E_PARAM;
     }
+    char host[TPLC_FTP_MAX_HOST], user[TPLC_FTP_MAX_STR],
+         pass[TPLC_FTP_MAX_STR];
+    clean_str(req->host, host, sizeof(host));
+    clean_str(req->user, user, sizeof(user));
+    clean_str(req->pass, pass, sizeof(pass));
+    const uint16_t port = req->port ? req->port : TPLC_FTP_PORT;
+    const uint32_t timeout_ms =
+        req->timeout_ms ? req->timeout_ms : 10000;
+
+    Conn c;
+    c.easy = curl_easy_init();
+    if (!c.easy) return TPLC_FTP_E_IO;
+    CURL* easy = static_cast<CURL*>(c.easy);
+
+    char url[64];
+    snprintf(url, sizeof(url), "ftp://%s:%u/", host, port);
+    c.base_url = url;
+    curl_easy_setopt(easy, CURLOPT_URL, url);
+    if (user[0]) {
+        curl_easy_setopt(easy, CURLOPT_USERNAME, user);
+        curl_easy_setopt(easy, CURLOPT_PASSWORD, pass);
+    }
+    curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, long(timeout_ms));
+    curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT_MS, long(timeout_ms));
+    curl_easy_setopt(easy, CURLOPT_VERBOSE, 1L);
+    curl_easy_setopt(easy, CURLOPT_DEBUGFUNCTION, debugCb);
+    /* login probe: NOBODY on the root forces connect+login+PWD */
+    curl_easy_setopt(easy, CURLOPT_NOBODY, 1L);
+    uint64_t to_ns = uint64_t(timeout_ms) * NS_PER_MS;
+    c.deadline_ns = clock_ ? clock_(clock_ctx_) + to_ns : 0;
 
     uint32_t h = next_conn_++;
     if (h == 0) h = next_conn_++;
-    Conn c;
-    c.fd = fd;
-    c.req = *req;
-    uint32_t to = req->timeout_ms ? req->timeout_ms : 10000;
-    if (to > 120000) to = 120000;
-    c.deadline_ns = clock_(clock_ctx_) + uint64_t(to) * NS_PER_MS;
-    conns_.emplace(h, std::move(c));
+    auto res = conns_.emplace(h, std::move(c));
+    Conn& stored = res.first->second;
+    /* the debug capture slot is rewired per txn; during the probe
+       it points nowhere (nullptr target) */
+    curl_easy_setopt(static_cast<CURL*>(stored.easy), CURLOPT_DEBUGDATA,
+                     nullptr);
+    if (curl_multi_add_handle(static_cast<CURLM*>(multi_),
+                              static_cast<CURL*>(stored.easy)) != CURLM_OK) {
+        dropConn(stored);
+        conns_.erase(res.first);
+        return TPLC_FTP_E_IO;
+    }
     *out = h;
+    pump();
     return TPLC_FTP_OK;
+#else
+    (void)req; (void)out;
+    return TPLC_FTP_E_STATE;
+#endif
 }
 
 int32_t FtpService::connPoll(void*, TplcFtpConnHandle ch,
                              TplcFtpConnInfo* info) {
+#ifdef TPLC_FTP_CURL
     auto it = conns_.find(ch);
     if (it == conns_.end()) return TPLC_FTP_E_STATE;
     Conn& c = it->second;
-    TplcFtpConnInfo zero{};
-    if (info) *info = zero;
-    if (c.stage == ConnStage::Ready) {
-        if (info) {
-            info->status = TPLC_FTP_CONN_READY;
-            info->resp_code = c.resp_code;
-        }
-        return TPLC_FTP_OK;
-    }
-    if (c.stage == ConnStage::Failed) {
-        if (info) {
-            info->status = TPLC_FTP_CONN_ERROR;
-            info->err = c.err;
-            info->resp_code = c.resp_code;
-        }
-        return TPLC_FTP_OK;
-    }
-    uint64_t now = clock_(clock_ctx_);
-    if (now >= c.deadline_ns) {
-        failConn(c, TPLC_FTP_E_IO);
-        if (info) {
-            info->status = TPLC_FTP_CONN_ERROR;
-            info->err = c.err;
-        }
-        return TPLC_FTP_OK;
-    }
-    if (!pumpTx(c)) {
-        failConn(c, errno ? errno : TPLC_FTP_E_IO);
-        if (info) {
-            info->status = TPLC_FTP_CONN_ERROR;
-            info->err = c.err;
-        }
-        return TPLC_FTP_OK;
-    }
+    pump();
 
-    if (c.stage == ConnStage::TcpConnect) {
-        int err = 0;
-        socklen_t l = sizeof(err);
-        if (getsockopt(c.fd, SOL_SOCKET, SO_ERROR, &err, &l) == 0) {
-            if (err == 0) {
-                /* wait for the 220 greeting */
-                c.stage = ConnStage::UserWait;
-                /* mark: greeting expected before USER; use
-                   user_sent=false and a flag via rx state — we
-                   handle greeting inside the reply loop below */
-            } else if (err != EINPROGRESS && err != EALREADY &&
-                       err != EWOULDBLOCK) {
-                failConn(c, err);
-            }
+    TplcFtpConnInfo out{};
+    if (!c.probe_done) {
+        if (c.deadline_ns && clock_ && clock_(clock_ctx_) >= c.deadline_ns) {
+            c.probe_done = true;
+            c.failed = true;
+            c.err = CURLE_OPERATION_TIMEDOUT;
+            out.status = TPLC_FTP_CONN_ERROR;
+            out.err = c.err;
+        } else {
+            out.status = TPLC_FTP_CONN_PENDING;
         }
+    } else if (c.ready) {
+        out.status = TPLC_FTP_CONN_READY;
+    } else {
+        out.status = TPLC_FTP_CONN_ERROR;
+        out.err = c.err;
     }
-
-    /* drain any pending login replies */
-    if (c.stage == ConnStage::UserWait || c.stage == ConnStage::PassWait) {
-        char line[512];
-        size_t llen = 0;
-        int lr = pumpRxLine(c, line, sizeof(line), &llen);
-        if (lr == -1 || lr == -2 || lr == -3) {
-            failConn(c, lr == -3 ? TPLC_FTP_E_IO : (errno ? errno : TPLC_FTP_E_IO));
-        } else if (lr == 1) {
-            uint32_t code = reply_code(line);
-            c.resp_code = code;
-            bool fin = reply_final(line);
-            if (c.stage == ConnStage::UserWait && !c.user_sent) {
-                /* this is the greeting (220) — now send USER */
-                if (fin && code >= 200 && code < 400) {
-                    char cmd[160];
-                    snprintf(cmd, sizeof(cmd), "USER %s",
-                             c.req.user[0] ? c.req.user : "anonymous");
-                    sendLine(c, cmd);
-                    c.user_sent = true;
-                    /* stay in UserWait: next reply is USER's */
-                } else if (fin) {
-                    failConn(c, TPLC_FTP_E_IO);
-                }
-            } else if (c.user_sent && c.stage == ConnStage::UserWait) {
-                /* USER reply: expect 230 (logged in, no PASS)
-                   or 331 (need password) */
-                if (fin && code == 230) {
-                    c.stage = ConnStage::Ready;
-                } else if (fin && code == 331) {
-                    char cmd[160];
-                    snprintf(cmd, sizeof(cmd), "PASS %s",
-                             c.req.pass[0] ? c.req.pass : "");
-                    sendLine(c, cmd);
-                    c.stage = ConnStage::PassWait;
-                } else if (fin) {
-                    failConn(c, TPLC_FTP_E_IO);
-                }
-            } else if (c.stage == ConnStage::PassWait) {
-                /* PASS reply: expect 230 */
-                if (fin && code == 230) {
-                    c.stage = ConnStage::Ready;
-                } else if (fin) {
-                    failConn(c, TPLC_FTP_E_IO);
-                }
-            }
-        }
-    }
-
-    if (info) {
-        info->status = c.stage == ConnStage::Ready ? TPLC_FTP_CONN_READY
-                    : c.stage == ConnStage::Failed ? TPLC_FTP_CONN_ERROR
-                    : TPLC_FTP_CONN_PENDING;
-        info->err = c.err;
-        info->resp_code = c.resp_code;
-    }
+    out.resp_code = c.resp_code;
+    if (info) *info = out;
     return TPLC_FTP_OK;
+#else
+    (void)ch; (void)info;
+    return TPLC_FTP_E_STATE;
+#endif
+}
+
+/* shared transfer-launch helper: the easy handle is per-conn and
+   reconfigured per transaction; exactly one txn per conn at a time */
+int32_t FtpService::beginTxn(Conn& c, uint32_t ch, Txn t,
+                             TplcFtpTxnHandle* out) {
+#ifdef TPLC_FTP_CURL
+    (void)ch;
+    uint32_t h = next_txn_++;
+    if (h == 0) h = next_txn_++;
+    t.conn = ch;
+    t.info.status = TPLC_FTP_ST_PENDING;
+    auto res = txns_.emplace(h, std::move(t));
+    Txn& stored = res.first->second;
+    CURL* easy = static_cast<CURL*>(c.easy);
+
+    curl_easy_setopt(easy, CURLOPT_DEBUGDATA, &stored.reply);
+    /* both streaming callbacks bind to the stable map node before
+       the handle enters the multi; the wrong-direction callback
+       never fires */
+    if (stored.is_xfer) {
+        curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, writeCb);
+        curl_easy_setopt(easy, CURLOPT_WRITEDATA, &stored);
+        curl_easy_setopt(easy, CURLOPT_READDATA, &stored);
+    } else {
+        curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, nullptr);
+        curl_easy_setopt(easy, CURLOPT_WRITEDATA, nullptr);
+    }
+
+    if (curl_multi_add_handle(static_cast<CURLM*>(multi_), easy) != CURLM_OK) {
+        dropTxn(stored);
+        txns_.erase(res.first);
+        return TPLC_FTP_E_IO;
+    }
+    c.active_txn = h;
+    *out = h;
+    pump();
+    return TPLC_FTP_OK;
+#else
+    (void)c; (void)ch; (void)out;
+    return TPLC_FTP_E_STATE;
+#endif
 }
 
 int32_t FtpService::cmd(void*, TplcFtpConnHandle ch,
-                        const TplcFtpCmdReq* req,
-                        TplcFtpTxnHandle* out) {
-    if (!req || !out) return TPLC_FTP_E_PARAM;
-    if (!req->cmd[0]) return TPLC_FTP_E_PARAM;
-    /* forbid CR/LF injection in the command line */
-    for (const char* p = req->cmd; *p; p++)
-        if (*p == '\r' || *p == '\n') return TPLC_FTP_E_PARAM;
+                        const TplcFtpCmdReq* req, TplcFtpTxnHandle* out) {
+#ifdef TPLC_FTP_CURL
+    if (!multi_) return TPLC_FTP_E_STATE;
+    if (!req || !out || !req->cmd[0]) return TPLC_FTP_E_PARAM;
+    auto it = conns_.find(ch);
+    if (it == conns_.end()) return TPLC_FTP_E_STATE;
+    Conn& c = it->second;
+    if (!c.ready) return TPLC_FTP_E_STATE;
+    if (c.active_txn != 0) return TPLC_FTP_E_BUSY;
 
-    auto ci = conns_.find(ch);
-    if (ci == conns_.end()) return TPLC_FTP_E_STATE;
-    Conn& c = ci->second;
-    if (c.stage != ConnStage::Ready) return TPLC_FTP_E_STATE;
-    if (c.active_txn) return TPLC_FTP_E_BUSY;
-    if (!sendLine(c, req->cmd)) return TPLC_FTP_E_RANGE;
+    char raw[TPLC_FTP_MAX_STR];
+    clean_str(req->cmd, raw, sizeof(raw));
+    if (!raw[0]) return TPLC_FTP_E_PARAM;
+    const uint32_t timeout_ms =
+        req->timeout_ms ? req->timeout_ms : 10000;
 
-    uint32_t h = next_txn_++;
-    if (h == 0) h = next_txn_++;
     Txn t;
-    t.conn = ch;
-    t.is_xfer = false;
-    uint32_t to = req->timeout_ms ? req->timeout_ms : 10000;
-    if (to > 120000) to = 120000;
-    t.deadline_ns = clock_(clock_ctx_) + uint64_t(to) * NS_PER_MS;
-    t.info.status = TPLC_FTP_ST_PENDING;
-    txns_.emplace(h, std::move(t));
-    c.active_txn = h;
-    *out = h;
-    return TPLC_FTP_OK;
+    t.quote = curl_slist_append(nullptr, raw);
+    if (!t.quote) return TPLC_FTP_E_IO;
+    uint64_t to_ns = uint64_t(timeout_ms) * NS_PER_MS;
+    t.deadline_ns = clock_ ? clock_(clock_ctx_) + to_ns : 0;
+
+    CURL* easy = static_cast<CURL*>(c.easy);
+    /* root URL + NOBODY: no data transfer; the command rides as a
+       post-transfer quote which libcurl sends verbatim */
+    curl_easy_setopt(easy, CURLOPT_URL, c.base_url.c_str());
+    curl_easy_setopt(easy, CURLOPT_NOBODY, 1L);
+    curl_easy_setopt(easy, CURLOPT_UPLOAD, 0L);
+    curl_easy_setopt(easy, CURLOPT_CUSTOMREQUEST, nullptr);
+    curl_easy_setopt(easy, CURLOPT_POSTQUOTE,
+                     static_cast<curl_slist*>(t.quote));
+    curl_easy_setopt(easy, CURLOPT_READFUNCTION, nullptr);
+    curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, long(timeout_ms));
+    return beginTxn(c, ch, std::move(t), out);
+#else
+    (void)ch; (void)req; (void)out;
+    return TPLC_FTP_E_STATE;
+#endif
+}
+
+void FtpService::finishTxn(Txn& t) {
+#ifdef TPLC_FTP_CURL
+    parse_reply(t.reply, &t.info.resp_code, t.text, sizeof(t.text));
+    switch (t.result) {
+    case CURLE_OK:
+        t.info.status = t.info.resp_code >= 400 ? TPLC_FTP_ST_FAIL
+                                                : TPLC_FTP_ST_OK;
+        break;
+    case CURLE_OPERATION_TIMEDOUT:
+        t.info.status = TPLC_FTP_ST_TIMEOUT;
+        break;
+    case CURLE_QUOTE_ERROR:
+        /* the server rejected the command with 4xx/5xx — that is a
+           protocol-level failure, not a transport error */
+        if (t.info.resp_code >= 400) {
+            t.info.status = TPLC_FTP_ST_FAIL;
+        } else {
+            t.info.status = TPLC_FTP_ST_ERROR;
+            t.info.err = t.result;
+        }
+        break;
+    default:
+        /* transfer-level FTP rejections surface the reply code */
+        if (t.info.resp_code >= 400) {
+            t.info.status = TPLC_FTP_ST_FAIL;
+        } else {
+            t.info.status = TPLC_FTP_ST_ERROR;
+            t.info.err = t.result;
+        }
+        break;
+    }
+#else
+    (void)t;
+#endif
 }
 
 int32_t FtpService::txnPoll(void*, TplcFtpTxnHandle h,
-                            TplcFtpTxnInfo* info, char* textbuf,
-                            uint32_t text_cap) {
+                            TplcFtpTxnInfo* info,
+                            char* textbuf, uint32_t text_cap) {
+#ifdef TPLC_FTP_CURL
     auto it = txns_.find(h);
     if (it == txns_.end()) return TPLC_FTP_E_STATE;
     Txn& t = it->second;
-    auto ci = conns_.find(t.conn);
-    if (ci == conns_.end()) {
-        txns_.erase(it);
-        return TPLC_FTP_E_STATE;
-    }
-    Conn& c = ci->second;
+
     if (!t.finished) {
-        if (clock_(clock_ctx_) >= t.deadline_ns) {
-            failTxn(t, TPLC_FTP_ST_TIMEOUT, 0);
-            c.active_txn = 0;
-        } else if (!pumpTx(c)) {
-            failTxn(t, TPLC_FTP_ST_ERROR, errno ? errno : TPLC_FTP_E_IO);
-            c.active_txn = 0;
-        } else {
-            char line[512];
-            size_t llen = 0;
-            int lr = pumpRxLine(c, line, sizeof(line), &llen);
-            if (lr == -1 || lr == -2 || lr == -3) {
-                failTxn(t, TPLC_FTP_ST_ERROR,
-                        lr == -3 ? TPLC_FTP_E_IO
-                                 : (errno ? errno : TPLC_FTP_E_IO));
-                c.active_txn = 0;
-            } else if (lr == 1) {
-                uint32_t code = reply_code(line);
-                if (code) {
-                    t.info.resp_code = code;
-                    c.resp_code = code;
-                    reply_text(line, t.text, sizeof(t.text));
-                    if (reply_final(line)) {
-                        t.info.status = code >= 200 && code < 300
-                                            ? TPLC_FTP_ST_OK
-                                            : TPLC_FTP_ST_FAIL;
-                        t.finished = true;
-                        c.active_txn = 0;
-                    }
-                }
-            }
+        pump();
+        if (t.result_ready) {
+            finishTxn(t);
+            t.finished = true;
+        } else if (t.deadline_ns && clock_ &&
+                   clock_(clock_ctx_) >= t.deadline_ns) {
+            t.info.status = TPLC_FTP_ST_TIMEOUT;
+            t.finished = true;
         }
     }
+
     if (info) *info = t.info;
-    if (textbuf && text_cap) {
-        size_t n = strlen(t.text);
-        if (n >= text_cap) n = text_cap - 1;
+    if (textbuf && text_cap > 0) {
+        const size_t n = strlen(t.text) < size_t(text_cap - 1)
+                             ? strlen(t.text) : size_t(text_cap - 1);
         memcpy(textbuf, t.text, n);
         textbuf[n] = 0;
     }
-    if (t.finished) txns_.erase(it);
+    if (t.finished) {
+        auto cit = conns_.find(t.conn);
+        if (cit != conns_.end()) cit->second.active_txn = 0;
+        dropTxn(t);
+        txns_.erase(it);
+    }
     return TPLC_FTP_OK;
+#else
+    (void)h; (void)info; (void)textbuf; (void)text_cap;
+    return TPLC_FTP_E_STATE;
+#endif
 }
 
 int32_t FtpService::xferBegin(void*, TplcFtpConnHandle ch,
                               const TplcFtpXferReq* req,
                               TplcFtpTxnHandle* out) {
-    if (!req || !out) return TPLC_FTP_E_PARAM;
+#ifdef TPLC_FTP_CURL
+    if (!multi_) return TPLC_FTP_E_STATE;
+    if (!req || !out || !req->path[0]) return TPLC_FTP_E_PARAM;
     if (req->op > TPLC_FTP_XFER_LIST) return TPLC_FTP_E_PARAM;
-    if (!req->path[0]) return TPLC_FTP_E_PARAM;
-    for (const char* p = req->path; *p; p++)
-        if (*p == '\r' || *p == '\n') return TPLC_FTP_E_PARAM;
+    auto it = conns_.find(ch);
+    if (it == conns_.end()) return TPLC_FTP_E_STATE;
+    Conn& c = it->second;
+    if (!c.ready) return TPLC_FTP_E_STATE;
+    if (c.active_txn != 0) return TPLC_FTP_E_BUSY;
 
-    auto ci = conns_.find(ch);
-    if (ci == conns_.end()) return TPLC_FTP_E_STATE;
-    Conn& c = ci->second;
-    if (c.stage != ConnStage::Ready) return TPLC_FTP_E_STATE;
-    if (c.active_txn) return TPLC_FTP_E_BUSY;
+    char path[TPLC_FTP_MAX_STR];
+    clean_str(req->path, path, sizeof(path));
+    if (!path[0]) return TPLC_FTP_E_PARAM;
+    const uint32_t timeout_ms =
+        req->timeout_ms ? req->timeout_ms : 30000;
 
-    uint32_t h = next_txn_++;
-    if (h == 0) h = next_txn_++;
     Txn t;
-    t.conn = ch;
     t.is_xfer = true;
-    t.op = req->op;
-    memcpy(t.path, req->path, TPLC_FTP_MAX_STR - 1);
-    uint32_t to = req->timeout_ms ? req->timeout_ms : 30000;
-    if (to > 300000) to = 300000;
-    t.deadline_ns = clock_(clock_ctx_) + uint64_t(to) * NS_PER_MS;
-    t.info.status = TPLC_FTP_ST_PENDING;
-    /* kick off: TYPE I */
-    if (!sendLine(c, "TYPE I")) return TPLC_FTP_E_RANGE;
-    t.xs = XferStage::TypeCmd;
-    txns_.emplace(h, std::move(t));
-    c.active_txn = h;
-    *out = h;
-    return TPLC_FTP_OK;
+    uint64_t to_ns = uint64_t(timeout_ms) * NS_PER_MS;
+    t.deadline_ns = clock_ ? clock_(clock_ctx_) + to_ns : 0;
+
+    CURL* easy = static_cast<CURL*>(c.easy);
+    std::string url = c.base_url;
+    /* strip trailing slash from base, append escaped path */
+    if (!url.empty() && url.back() == '/') url.pop_back();
+    std::string esc = url_escape(path);
+    if (req->op == TPLC_FTP_XFER_LIST) {
+        if (esc.empty() || esc.back() != '/') esc += '/';
+        url += esc;
+    } else {
+        url += esc;
+    }
+    curl_easy_setopt(easy, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(easy, CURLOPT_POSTQUOTE, nullptr);
+    curl_easy_setopt(easy, CURLOPT_CUSTOMREQUEST, nullptr);
+    curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, long(timeout_ms));
+    if (req->op == TPLC_FTP_XFER_STOR) {
+        curl_easy_setopt(easy, CURLOPT_NOBODY, 0L);
+        curl_easy_setopt(easy, CURLOPT_UPLOAD, 1L);
+        curl_easy_setopt(easy, CURLOPT_READFUNCTION, readCb);
+    } else {
+        curl_easy_setopt(easy, CURLOPT_NOBODY, 0L);
+        curl_easy_setopt(easy, CURLOPT_UPLOAD, 0L);
+        curl_easy_setopt(easy, CURLOPT_READFUNCTION, nullptr);
+    }
+    return beginTxn(c, ch, std::move(t), out);
+#else
+    (void)ch; (void)req; (void)out;
+    return TPLC_FTP_E_STATE;
+#endif
 }
 
 int32_t FtpService::xferPoll(void*, TplcFtpTxnHandle h,
-                             TplcFtpTxnInfo* info, uint8_t* val,
-                             uint32_t val_cap) {
+                             TplcFtpTxnInfo* info,
+                             uint8_t* val, uint32_t val_cap) {
+#ifdef TPLC_FTP_CURL
     auto it = txns_.find(h);
     if (it == txns_.end()) return TPLC_FTP_E_STATE;
     Txn& t = it->second;
-    if (!t.is_xfer) return TPLC_FTP_E_STATE;
-    auto ci = conns_.find(t.conn);
-    if (ci == conns_.end()) {
-        dropTxn(t);
-        txns_.erase(it);
-        return TPLC_FTP_E_STATE;
-    }
-    Conn& c = ci->second;
-    uint32_t chunk = 0;
+    auto cit = conns_.find(t.conn);
+    if (cit == conns_.end()) return TPLC_FTP_E_STATE;
+    Conn& c = cit->second;
 
     if (!t.finished) {
-        if (clock_(clock_ctx_) >= t.deadline_ns) {
-            failTxn(t, TPLC_FTP_ST_TIMEOUT, 0);
+        pump();
+        if (t.result_ready) {
+            finishTxn(t);
+            /* a download that ended in error still drains whatever
+               arrived, but the terminal status stands */
+            t.finished = true;
+        } else if (t.deadline_ns && clock_ &&
+                   clock_(clock_ctx_) >= t.deadline_ns) {
+            t.info.status = TPLC_FTP_ST_TIMEOUT;
+            t.finished = true;
         } else {
-            bool yield = false;
-            while (!yield && !t.finished) {
-                switch (t.xs) {
-                case XferStage::TypeCmd:
-                case XferStage::PasvCmd:
-                case XferStage::XferCmd: {
-                    /* awaiting a final control reply */
-                    if (!pumpTx(c)) {
-                        failTxn(t, TPLC_FTP_ST_ERROR,
-                                errno ? errno : TPLC_FTP_E_IO);
-                        break;
-                    }
-                    char line[512];
-                    size_t llen = 0;
-                    int lr = pumpRxLine(c, line, sizeof(line), &llen);
-                    if (lr < 0) {
-                        failTxn(t, TPLC_FTP_ST_ERROR,
-                                lr == -3 ? TPLC_FTP_E_IO
-                                         : (errno ? errno : TPLC_FTP_E_IO));
-                        break;
-                    }
-                    if (lr == 0) { yield = true; break; }
-                    uint32_t code = reply_code(line);
-                    if (!code || !reply_final(line)) continue;
-                    t.info.resp_code = code;
-                    c.resp_code = code;
-                    reply_text(line, t.text, sizeof(t.text));
-                    if (t.xs == XferStage::TypeCmd) {
-                        if (code >= 200 && code < 300) {
-                            t.xs = XferStage::PasvCmd;
-                            if (!sendLine(c, "PASV")) {
-                                failTxn(t, TPLC_FTP_ST_ERROR,
-                                        TPLC_FTP_E_IO);
-                            }
-                        } else {
-                            failTxn(t, TPLC_FTP_ST_FAIL, 0);
-                        }
-                    } else if (t.xs == XferStage::PasvCmd) {
-                        if (code != 227) {
-                            failTxn(t, TPLC_FTP_ST_FAIL, 0);
-                            break;
-                        }
-                        /* parse "(h1,h2,h3,h4,p1,p2)" */
-                        uint8_t host[4];
-                        uint16_t port = 0;
-                        if (!ftpc::parsePasvTuple(t.text, host, &port)) {
-                            failTxn(t, TPLC_FTP_ST_BADRESP, 0);
-                            break;
-                        }
-                        t.pasv_addr.s_addr = htonl(
-                            (uint32_t(host[0]) << 24) | (uint32_t(host[1]) << 16) |
-                            (uint32_t(host[2]) << 8) | host[3]);
-                        t.pasv_port = port;
-                        t.xs = XferStage::DataConnect;
-                    } else { /* XferCmd */
-                        if (code >= 100 && code < 200) {
-                            t.xs = XferStage::Transfer;
-                        } else if (code >= 200 && code < 300) {
-                            /* completed without a data phase */
-                            if (t.data_fd >= 0) {
-                                close(t.data_fd);
-                                t.data_fd = -1;
-                            }
-                            t.info.status = TPLC_FTP_ST_OK;
-                            t.finished = true;
-                        } else {
-                            failTxn(t, TPLC_FTP_ST_FAIL, 0);
-                        }
-                    }
-                    break;
-                }
-                case XferStage::DataConnect: {
-                    if (t.data_fd < 0) {
-                        int fd = socket(AF_INET, SOCK_STREAM, 0);
-                        if (fd < 0) {
-                            failTxn(t, TPLC_FTP_ST_ERROR, TPLC_FTP_E_IO);
-                            break;
-                        }
-                        nonblock(fd);
-                        sockaddr_in dst{};
-                        dst.sin_family = AF_INET;
-                        dst.sin_addr = t.pasv_addr;
-                        dst.sin_port = htons(t.pasv_port);
-                        if (connect(fd, reinterpret_cast<sockaddr*>(&dst),
-                                    sizeof(dst)) < 0 &&
-                            errno != EINPROGRESS) {
-                            close(fd);
-                            failTxn(t, TPLC_FTP_ST_ERROR, errno);
-                            break;
-                        }
-                        t.data_fd = fd;
-                    }
-                    int err = 0;
-                    socklen_t l = sizeof(err);
-                    if (getsockopt(t.data_fd, SOL_SOCKET, SO_ERROR, &err,
-                                   &l) != 0 || err == EINPROGRESS ||
-                        err == EALREADY || err == EWOULDBLOCK) {
-                        yield = true;
-                        break;
-                    }
-                    if (err != 0) {
-                        failTxn(t, TPLC_FTP_ST_ERROR,
-                                err ? err : TPLC_FTP_E_IO);
-                        break;
-                    }
-                    /* connected — issue the transfer command */
-                    char cmd[200];
-                    const char* verb = t.op == TPLC_FTP_XFER_RETR
-                                           ? "RETR "
-                                           : t.op == TPLC_FTP_XFER_STOR
-                                                 ? "STOR "
-                                                 : "LIST ";
-                    snprintf(cmd, sizeof(cmd), "%s%s", verb, t.path);
-                    if (!sendLine(c, cmd)) {
-                        failTxn(t, TPLC_FTP_ST_ERROR, TPLC_FTP_E_IO);
-                        break;
-                    }
-                    t.xs = XferStage::XferCmd;
-                    break;
-                }
-                case XferStage::Transfer: {
-                    if (t.op == TPLC_FTP_XFER_STOR) {
-                        /* drain pending upload bytes */
-                        while (t.up_off < t.up_len && t.data_fd >= 0) {
-                            ssize_t w = send(t.data_fd,
-                                             t.up_pending + t.up_off,
-                                             t.up_len - t.up_off,
-                                             MSG_DONTWAIT);
-                            if (w > 0) {
-                                t.up_off += size_t(w);
-                                t.data_total += uint64_t(w);
-                                t.info.total = t.data_total;
-                            } else if (w < 0 && errno != EAGAIN &&
-                                       errno != EWOULDBLOCK &&
-                                       errno != EINTR) {
-                                failTxn(t, TPLC_FTP_ST_ERROR, errno);
-                                break;
-                            } else {
-                                break;
-                            }
-                        }
-                        if (t.finished) break;
-                        if (t.up_off >= t.up_len) {
-                            t.up_len = t.up_off = 0;
-                        }
-                        if (t.feed_done) {
-                            if (t.data_fd >= 0) {
-                                shutdown(t.data_fd, SHUT_WR);
-                                close(t.data_fd);
-                                t.data_fd = -1;
-                            }
-                            t.xs = XferStage::FinishWait;
-                        } else {
-                            yield = true;
-                        }
-                    } else {
-                        /* RETR/LIST: one recv per poll yields a
-                           chunk to the caller */
-                        if (t.data_fd >= 0 && val && val_cap) {
-                            ssize_t r = recv(t.data_fd, val, val_cap,
-                                             MSG_DONTWAIT);
-                            if (r > 0) {
-                                chunk = uint32_t(r);
-                                t.data_total += uint64_t(r);
-                                t.info.total = t.data_total;
-                                yield = true;
-                            } else if (r == 0) {
-                                close(t.data_fd);
-                                t.data_fd = -1;
-                                t.xs = XferStage::FinishWait;
-                            } else if (errno != EAGAIN &&
-                                       errno != EWOULDBLOCK &&
-                                       errno != EINTR) {
-                                failTxn(t, TPLC_FTP_ST_ERROR, errno);
-                            } else {
-                                yield = true;
-                            }
-                        } else {
-                            yield = true;
-                        }
-                    }
-                    break;
-                }
-                case XferStage::FinishWait: {
-                    char line[512];
-                    size_t llen = 0;
-                    int lr = pumpRxLine(c, line, sizeof(line), &llen);
-                    if (lr < 0) {
-                        failTxn(t, TPLC_FTP_ST_ERROR,
-                                lr == -3 ? TPLC_FTP_E_IO
-                                         : (errno ? errno : TPLC_FTP_E_IO));
-                        break;
-                    }
-                    if (lr == 0) { yield = true; break; }
-                    uint32_t code = reply_code(line);
-                    if (!code || !reply_final(line)) continue;
-                    t.info.resp_code = code;
-                    c.resp_code = code;
-                    reply_text(line, t.text, sizeof(t.text));
-                    t.info.status = code >= 200 && code < 300
-                                        ? TPLC_FTP_ST_OK
-                                        : TPLC_FTP_ST_FAIL;
-                    t.finished = true;
-                    break;
-                }
-                case XferStage::PasvParse:
-                default:
-                    yield = true;
-                    break;
-                }
-            }
+            t.info.status = TPLC_FTP_ST_MORE;
         }
     }
 
-    /* while streaming data the txn reports MORE (6) so the FB
-       layer keeps BUSY without treating it as terminal */
-    if (!t.finished && t.xs == XferStage::Transfer)
-        t.info.status = TPLC_FTP_ST_MORE;
-    if (t.finished) {
-        c.active_txn = 0;
-        if (t.data_fd >= 0) {
-            close(t.data_fd);
-            t.data_fd = -1;
-        }
+    /* drain the download ring */
+    uint32_t chunk = 0;
+    if (val && val_cap > 0 && t.dl_len > 0) {
+        const size_t n = t.dl_len < size_t(val_cap) ? t.dl_len
+                                                    : size_t(val_cap);
+        memcpy(val, t.dl, n);
+        t.dl_len -= n;
+        if (t.dl_len > 0) memmove(t.dl, t.dl + n, t.dl_len);
+        chunk = uint32_t(n);
+        unpauseWrite(t, c);
     }
     t.info.chunk = chunk;
-    t.info.total = t.data_total;
-    if (info) *info = t.info;
-    if (t.finished) txns_.erase(it);
-    return TPLC_FTP_OK;
-}
+    if (!t.finished) pump();
 
+    if (info) *info = t.info;
+    if (t.finished && t.dl_len == 0) {
+        /* fully drained: retire the txn */
+        c.active_txn = 0;
+        dropTxn(t);
+        txns_.erase(it);
+    } else if (t.finished) {
+        /* keep the txn until the remaining bytes are drained, but
+           present the terminal status */
+    }
+    return TPLC_FTP_OK;
+#else
+    (void)h; (void)info; (void)val; (void)val_cap;
+    return TPLC_FTP_E_STATE;
+#endif
+}
 
 int32_t FtpService::xferFeed(void*, TplcFtpTxnHandle h,
                              const uint8_t* buf, uint32_t len) {
+#ifdef TPLC_FTP_CURL
     auto it = txns_.find(h);
     if (it == txns_.end()) return TPLC_FTP_E_STATE;
     Txn& t = it->second;
-    if (!t.is_xfer || t.op != TPLC_FTP_XFER_STOR) return TPLC_FTP_E_STATE;
-    if (t.finished || t.xs != XferStage::Transfer) return TPLC_FTP_E_STATE;
+    if (t.finished || t.feed_done) return TPLC_FTP_E_STATE;
     if (!buf || len == 0) return 0;
-    /* compact pending buffer then append what fits */
-    if (t.up_off >= t.up_len) t.up_len = t.up_off = 0;
-    size_t space = sizeof(t.up_pending) - t.up_len;
-    size_t n = len < space ? len : space;
+    const size_t space = sizeof(t.up) - t.up_len;
+    const size_t n = len < space ? len : space;
     if (n == 0) return 0;
-    memcpy(t.up_pending + t.up_len, buf, n);
+    memcpy(t.up + t.up_len, buf, n);
     t.up_len += n;
+    auto cit = conns_.find(t.conn);
+    if (cit != conns_.end()) unpauseRead(t, cit->second);
+    pump();
     return int32_t(n);
+#else
+    (void)h; (void)buf; (void)len;
+    return TPLC_FTP_E_STATE;
+#endif
 }
 
 int32_t FtpService::xferFinish(void*, TplcFtpTxnHandle h) {
+#ifdef TPLC_FTP_CURL
     auto it = txns_.find(h);
     if (it == txns_.end()) return TPLC_FTP_E_STATE;
     Txn& t = it->second;
-    if (!t.is_xfer || t.op != TPLC_FTP_XFER_STOR) return TPLC_FTP_E_STATE;
     t.feed_done = true;
+    auto cit = conns_.find(t.conn);
+    if (cit != conns_.end()) unpauseRead(t, cit->second);
+    pump();
     return TPLC_FTP_OK;
-}
-
-void FtpService::dropTxn(Txn& t) {
-    if (t.data_fd >= 0) close(t.data_fd);
-    t.data_fd = -1;
+#else
+    (void)h;
+    return TPLC_FTP_E_STATE;
+#endif
 }
 
 int32_t FtpService::abort(void*, TplcFtpTxnHandle h) {
+#ifdef TPLC_FTP_CURL
     auto it = txns_.find(h);
     if (it == txns_.end()) return TPLC_FTP_E_STATE;
     Txn& t = it->second;
-    TplcFtpConnHandle ch = t.conn;
+    auto cit = conns_.find(t.conn);
+    if (cit != conns_.end()) {
+        Conn& c = cit->second;
+        if (c.easy)
+            curl_multi_remove_handle(static_cast<CURLM*>(multi_),
+                                     static_cast<CURL*>(c.easy));
+        c.active_txn = 0;
+    }
     dropTxn(t);
     txns_.erase(it);
-    auto ci = conns_.find(ch);
-    if (ci != conns_.end()) ci->second.active_txn = 0;
     return TPLC_FTP_OK;
+#else
+    (void)h;
+    return TPLC_FTP_E_STATE;
+#endif
 }
 
 int32_t FtpService::connClose(void*, TplcFtpConnHandle ch) {
+#ifdef TPLC_FTP_CURL
     auto it = conns_.find(ch);
     if (it == conns_.end()) return TPLC_FTP_E_STATE;
-    if (it->second.fd >= 0) close(it->second.fd);
-    uint32_t at = it->second.active_txn;
-    conns_.erase(it);
-    if (at) {
-        auto ti = txns_.find(at);
-        if (ti != txns_.end()) {
-            dropTxn(ti->second);
-            txns_.erase(ti);
+    /* abort any outstanding txn on this connection */
+    if (it->second.active_txn != 0) {
+        auto tit = txns_.find(it->second.active_txn);
+        if (tit != txns_.end()) {
+            dropTxn(tit->second);
+            txns_.erase(tit);
         }
     }
+    dropConn(it->second);
+    conns_.erase(it);
     return TPLC_FTP_OK;
+#else
+    (void)ch;
+    return TPLC_FTP_E_STATE;
+#endif
 }
 
 } /* namespace tplc */
