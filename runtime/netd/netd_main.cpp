@@ -295,7 +295,11 @@ void handle_submit(uint32_t id, const uint8_t* p, uint32_t len) {
     }
 
     if (s.body_mode == 1) {
-        /* streamed request body: chunked transfer encoding */
+        /* streamed request body: chunked transfer encoding. suppress
+           Expect: 100-continue — scan-fed bodies are small and the
+           one-second continue wait dominates transaction latency */
+        j.hdrs = curl_slist_append(j.hdrs, "Expect:");
+        curl_easy_setopt(j.easy, CURLOPT_HTTPHEADER, j.hdrs);
         curl_easy_setopt(j.easy, CURLOPT_UPLOAD, 1L);
         curl_easy_setopt(j.easy, CURLOPT_READFUNCTION, read_cb);
         curl_easy_setopt(j.easy, CURLOPT_HTTP_VERSION,
@@ -392,10 +396,15 @@ int main(int argc, char** argv) {
     flush_txq();
 
     for (;;) {
-        int timeout_ms = 100;
+        /* with live jobs poll tightly: a paused upload resumed by a
+           feed has no socket event to wake us, and a 100ms floor
+           multiplies into seconds of scan-visible latency */
+        int timeout_ms = jobs.empty() ? 100 : 2;
         long ct = 0;
-        if (curl_multi_timeout(multi, &ct) == CURLM_OK && ct >= 0)
-            timeout_ms = ct > 100 ? 100 : int(ct) + 1;
+        if (curl_multi_timeout(multi, &ct) == CURLM_OK && ct >= 0) {
+            int cap = jobs.empty() ? 100 : 2;
+            timeout_ms = ct > cap ? cap : int(ct) + 1;
+        }
         if (!txq.empty()) timeout_ms = 0;
 
         /* poll the control fd AND curl's transfer sockets — without

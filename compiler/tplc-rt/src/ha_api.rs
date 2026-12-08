@@ -776,17 +776,102 @@ pub unsafe extern "C" fn __tplc_rt_FB_HaApi(this: *mut u8, ctx: *mut u8) -> i32 
         }
         return ha_ws(this, net5, now);
     }
+    ha_rest(this, ctx, now, op, exec, last)
+}
 
+/* ------------------------------------------------------------------ */
+/* OP1-4 — REST over the tplc-http service (libcurl via tplc-netd)     */
+/* ------------------------------------------------------------------ */
+
+/// service-flavoured terminal helpers — no raw net handle involved
+unsafe fn svc_fail(this: *mut u8, code: u32) {
+    wb(this.add(HA_BUSY), false);
+    wb(this.add(HA_DONE), true);
+    wu32(this.add(HA_HANDLE), 0);
+    wu32(this.add(HA_ERRID), code);
+    wi32(this.add(HA_PHASE), 0);
+}
+
+unsafe fn svc_succeed(this: *mut u8, now: i64) {
+    wb(this.add(HA_BUSY), false);
+    wb(this.add(HA_DONE), true);
+    wu32(this.add(HA_HANDLE), 0);
+    wi32(this.add(HA_PHASE), 0);
+    if ri32(this.add(HA_OP)) == 1 {
+        let cyc = ri(this.add(HA_CYCLE));
+        let period = if cyc > 0 { cyc } else { 1_000_000_000 };
+        wb(this.add(HA_STARTED), true);
+        wi(this.add(HA_NEXT), now.saturating_add(period));
+    }
+}
+
+/// compose the JSON request body for ops 2-4 into `out`; returns len
+unsafe fn ha_body(this: *mut u8, op: i32, out: *mut u8, cap: usize) -> usize {
+    let mut len = 0usize;
+    let cat = |out: *mut u8, len: &mut usize, cap: usize, s: &[u8]| {
+        if *len + s.len() <= cap {
+            core::ptr::copy_nonoverlapping(s.as_ptr(), out.add(*len), s.len());
+            *len += s.len();
+        }
+    };
+    match op {
+        2 => {
+            cat(out, &mut len, cap, b"{\"entity_id\":\"");
+            let n = slen(this, HA_ENTITY, 63);
+            if n > 0 {
+                let mut t = [0u8; 64];
+                core::ptr::copy_nonoverlapping(this.add(HA_ENTITY + 1), t.as_mut_ptr(), n);
+                let slice = core::slice::from_raw_parts(t.as_ptr(), n);
+                cat(out, &mut len, cap, slice);
+            }
+            cat(out, &mut len, cap, b"\"}");
+        }
+        3 => {
+            cat(out, &mut len, cap, b"{\"state\":");
+            let n = slen(this, HA_VALJSON, 63);
+            if n > 0 {
+                let mut t = [0u8; 64];
+                core::ptr::copy_nonoverlapping(this.add(HA_VALJSON + 1), t.as_mut_ptr(), n);
+                let slice = core::slice::from_raw_parts(t.as_ptr(), n);
+                cat(out, &mut len, cap, slice);
+            } else {
+                cat(out, &mut len, cap, b"\"\"");
+            }
+            cat(out, &mut len, cap, b",\"attributes\":{");
+            let an = slen(this, HA_ATTRS, 255);
+            if an > 0 {
+                let mut t = [0u8; 256];
+                core::ptr::copy_nonoverlapping(this.add(HA_ATTRS + 1), t.as_mut_ptr(), an);
+                let slice = core::slice::from_raw_parts(t.as_ptr(), an);
+                cat(out, &mut len, cap, slice);
+            }
+            cat(out, &mut len, cap, b"}}");
+        }
+        4 => {
+            let an = slen(this, HA_ATTRS, 255);
+            if an > 0 {
+                let mut t = [0u8; 256];
+                core::ptr::copy_nonoverlapping(this.add(HA_ATTRS + 1), t.as_mut_ptr(), an);
+                let slice = core::slice::from_raw_parts(t.as_ptr(), an);
+                cat(out, &mut len, cap, slice);
+            } else {
+                cat(out, &mut len, cap, b"{}");
+            }
+        }
+        _ => {}
+    }
+    len
+}
+
+/// REST path for ops 1-4 — tplc-http service transactions.
+unsafe fn ha_rest(this: *mut u8, ctx: *mut u8, now: i64, op: i32, exec: bool, last: bool) -> i32 {
     if !rb(this.add(HA_BUSY)) {
         let mut start = false;
         if op >= 2 && op <= 4 {
-            // one-shot ops: rising EXEC edge
             if exec && !last {
                 start = true;
             }
         } else if op == 1 {
-            // polling read: self-rearming. EXEC is only a force-now
-            // pulse — the wrapper holds it low for ordinary polls.
             let started = rb(this.add(HA_STARTED));
             let next = ri(this.add(HA_NEXT));
             if exec && !last {
@@ -800,180 +885,220 @@ pub unsafe extern "C" fn __tplc_rt_FB_HaApi(this: *mut u8, ctx: *mut u8) -> i32 
         if !start {
             return 0;
         }
-        // validate
-        if op < 1 || op > 5 {
+        if op < 1 || op > 4 {
             wu32(this.add(HA_ERRID), ERR_PARAM);
             wb(this.add(HA_DONE), true);
             return 0;
         }
-        // arm
-        wb(this.add(HA_DONE), false);
-        wu32(this.add(HA_ERRID), 0);
-        wi32(this.add(HA_HTTPCODE), 0);
-        wu32(this.add(HA_SENT), 0);
-        wu32(this.add(HA_RECVD), 0);
-        wi32(this.add(HA_HREND), 0);
-        wi32(this.add(HA_CLEN), -1);
-        wb(this.add(HA_CHUNKED), false);
-        wb(this.add(HA_BUSY), true);
-        let to = ri(this.add(HA_TIMEOUT));
-        wi(
-            this.add(HA_DEADLINE),
-            if to > 0 {
-                now.saturating_add(to)
-            } else {
-                now.saturating_add(5_000_000_000)
-            },
-        );
-        let reqlen = build_request(this);
-        if reqlen == 0 {
-            wb(this.add(HA_BUSY), false);
-            wb(this.add(HA_DONE), true);
-            wu32(this.add(HA_ERRID), ERR_BUFFER);
-            return 0;
-        }
-        wu32(this.add(HA_RLEN), reqlen as u32);
-        wi32(this.add(HA_PHASE), PH_CONNECT);
-    }
-
-    let net = net_service(ctx);
-    if net.is_null() {
-        if op == 5 {
+        let svc = http_service(ctx);
+        if svc.is_null() {
             wu32(this.add(HA_ERRID), ERR_NOSERVICE);
+            wb(this.add(HA_DONE), true);
             return 0;
         }
-        fail(net, this, ERR_NOSERVICE);
-        return 0;
-    }
-    // timeout — but not while idle
-    if rb(this.add(HA_BUSY)) && now > ri(this.add(HA_DEADLINE)) {
-        fail(net, this, ERR_TIMEOUT);
+
+        /* ---- compose URL: HOST may carry a scheme (https://…)
+           for TLS endpoints; otherwise http://HOST:PORT ---- */
+        let mut url = [0u8; 256];
+        let mut ul = 0usize;
+        let hn = slen(this, HA_HOST, 63);
+        let mut hbuf = [0u8; 64];
+        core::ptr::copy_nonoverlapping(this.add(HA_HOST + 1), hbuf.as_mut_ptr(), hn);
+        let has_scheme = hn >= 3 && {
+            let hs = core::slice::from_raw_parts(hbuf.as_ptr(), hn);
+            hs.windows(3).any(|w| w == b"://")
+        };
+        if hn == 0 {
+            wu32(this.add(HA_ERRID), ERR_PARAM);
+            wb(this.add(HA_DONE), true);
+            return 0;
+        }
+        let ucat = |url: &mut [u8; 256], ul: &mut usize, s: &[u8]| {
+            if *ul + s.len() < url.len() {
+                core::ptr::copy_nonoverlapping(s.as_ptr(), url.as_mut_ptr().add(*ul), s.len());
+                *ul += s.len();
+            }
+        };
+        if has_scheme {
+            ucat(&mut url, &mut ul, &hbuf[..hn]);
+        } else {
+            ucat(&mut url, &mut ul, b"http://");
+            ucat(&mut url, &mut ul, &hbuf[..hn]);
+            ucat(&mut url, &mut ul, b":");
+            let mut pb = [0u8; 8];
+            let mut port = ru32(this.add(HA_PORT));
+            if port == 0 {
+                port = 8123;
+            }
+            let mut pl = 0usize;
+            let mut digits = [0u8; 8];
+            let mut v = port;
+            let mut nd = 0usize;
+            while v > 0 && nd < 8 {
+                digits[nd] = b'0' + (v % 10) as u8;
+                v /= 10;
+                nd += 1;
+            }
+            while nd > 0 {
+                nd -= 1;
+                pb[pl] = digits[nd];
+                pl += 1;
+            }
+            ucat(&mut url, &mut ul, &pb[..pl]);
+        }
+        match op {
+            1 => {
+                ucat(&mut url, &mut ul, b"/api/states/");
+                let n = slen(this, HA_ENTITY, 63);
+                let mut t = [0u8; 64];
+                core::ptr::copy_nonoverlapping(this.add(HA_ENTITY + 1), t.as_mut_ptr(), n);
+                ucat(&mut url, &mut ul, &t[..n]);
+            }
+            2 => {
+                ucat(&mut url, &mut ul, b"/api/services/");
+                let n = slen(this, HA_DOMAIN, 31);
+                let mut t = [0u8; 32];
+                core::ptr::copy_nonoverlapping(this.add(HA_DOMAIN + 1), t.as_mut_ptr(), n);
+                ucat(&mut url, &mut ul, &t[..n]);
+                ucat(&mut url, &mut ul, b"/");
+                let n2 = slen(this, HA_SERVICE, 31);
+                core::ptr::copy_nonoverlapping(this.add(HA_SERVICE + 1), t.as_mut_ptr(), n2);
+                ucat(&mut url, &mut ul, &t[..n2]);
+            }
+            3 => {
+                ucat(&mut url, &mut ul, b"/api/states/");
+                let n = slen(this, HA_ENTITY, 63);
+                let mut t = [0u8; 64];
+                core::ptr::copy_nonoverlapping(this.add(HA_ENTITY + 1), t.as_mut_ptr(), n);
+                ucat(&mut url, &mut ul, &t[..n]);
+            }
+            4 => {
+                ucat(&mut url, &mut ul, b"/api/events/");
+                let n = slen(this, HA_DOMAIN, 31);
+                let mut t = [0u8; 32];
+                core::ptr::copy_nonoverlapping(this.add(HA_DOMAIN + 1), t.as_mut_ptr(), n);
+                ucat(&mut url, &mut ul, &t[..n]);
+            }
+            _ => {}
+        }
+
+        /* ---- headers: auth + accept (+ content-type on posts) ---- */
+        let mut hdrs = [0u8; 1024];
+        let mut hl = 0usize;
+        let hcat = |hdrs: &mut [u8; 1024], hl: &mut usize, s: &[u8]| {
+            if *hl + s.len() < hdrs.len() {
+                core::ptr::copy_nonoverlapping(s.as_ptr(), hdrs.as_mut_ptr().add(*hl), s.len());
+                *hl += s.len();
+            }
+        };
+        hcat(&mut hdrs, &mut hl, b"Authorization: Bearer ");
+        let tn = slen(this, HA_TOKEN, 255);
+        if tn > 0 {
+            let mut t = [0u8; 256];
+            core::ptr::copy_nonoverlapping(this.add(HA_TOKEN + 1), t.as_mut_ptr(), tn);
+            hcat(&mut hdrs, &mut hl, &t[..tn]);
+        }
+        hcat(&mut hdrs, &mut hl, b"\r\nAccept: application/json\r\n");
+        if op >= 2 {
+            hcat(&mut hdrs, &mut hl, b"Content-Type: application/json\r\n");
+        }
+
+        /* ---- marshal TplcHttpReq (ABI v1, 1336 bytes) ---- */
+        let mut req = [0u8; 1336];
+        let verb: &[u8] = if op == 1 { b"GET" } else { b"POST" };
+        core::ptr::copy_nonoverlapping(verb.as_ptr(), req.as_mut_ptr(), verb.len());
+        core::ptr::copy_nonoverlapping(url.as_ptr(), req.as_mut_ptr().add(8), ul);
+        core::ptr::copy_nonoverlapping(hdrs.as_ptr(), req.as_mut_ptr().add(264), hl);
+        let body_len = if op >= 2 { ha_body(this, op, this.add(HA_REQ), REQ_CAP) } else { 0 };
+        core::ptr::copy_nonoverlapping(
+            if body_len > 0 { 1u32 } else { 0u32 }.to_le_bytes().as_ptr(),
+            req.as_mut_ptr().add(1288),
+            4,
+        );
+        let tns = ri(this.add(HA_TIMEOUT));
+        let tms = if tns > 0 { (tns / 1_000_000) as u32 } else { 5000 };
+        core::ptr::copy_nonoverlapping(tms.to_le_bytes().as_ptr(), req.as_mut_ptr().add(1292), 4);
+
+        let mut h: u32 = 0;
+        let f: FHttpBegin = core::mem::transmute(httpfn(svc, HTTP_SVC_BEGIN));
+        if f(svc, req.as_ptr(), &mut h) != 0 {
+            wu32(this.add(HA_ERRID), ERR_IO);
+            wb(this.add(HA_DONE), true);
+            return 0;
+        }
+        wu32(this.add(HA_HANDLE), h);
+        wu32(this.add(HA_RLEN), body_len as u32);
+        wu32(this.add(HA_RECVD), 0);
+        wi32(this.add(HA_HTTPCODE), 0);
+        wu32(this.add(HA_ERRID), 0);
+        wb(this.add(HA_DONE), false);
+        wb(this.add(HA_BUSY), true);
+        wi32(this.add(HA_PHASE), 1);
+
+        /* small bodies go out in one feed immediately */
+        if body_len > 0 {
+            let ff: FHttpFeed = core::mem::transmute(httpfn(svc, HTTP_SVC_FEED));
+            ff(svc, h, this.add(HA_REQ), body_len as u32);
+        }
+        let fg: FHttpFeedFinish = core::mem::transmute(httpfn(svc, HTTP_SVC_FEED_FINISH));
+        fg(svc, h);
         return 0;
     }
 
-    match ri32(this.add(HA_PHASE)) {
-        PH_CONNECT => {
-            if ru32(this.add(HA_HANDLE)) == 0 {
-                // initiate nonblocking connect
-                let mut hostbuf = [0u8; 64];
-                let hn = scopy(this, HA_HOST, 63, hostbuf.as_mut_ptr());
-                if hn == 0 {
-                    fail(net, this, ERR_PARAM);
-                    return 0;
-                }
-                *hostbuf.as_mut_ptr().add(hn) = 0;
-                let port = ru32(this.add(HA_PORT)) as u16;
-                let mut out: u32 = 0;
-                let f: FNetConnect = core::mem::transmute(netfn(net, NET_TCP_CONNECT));
-                let rc = f(net, hostbuf.as_ptr(), port, &mut out);
-                if rc < 0 {
-                    fail(net, this, ERR_CONNECT);
-                    return 0;
-                }
-                wu32(this.add(HA_HANDLE), out);
-            }
-            let f: FNetConnectPoll = core::mem::transmute(netfn(net, NET_TCP_CONNECT_POLL));
-            match f(net, ru32(this.add(HA_HANDLE))) {
-                0 => wi32(this.add(HA_PHASE), PH_SEND),
-                -7 => {}
-                _e => fail(net, this, ERR_CONNECT),
-            }
-        }
-        PH_SEND => {
-            let total = ru32(this.add(HA_RLEN)) as usize;
-            let mut sent = ru32(this.add(HA_SENT)) as usize;
-            let f: FNetSend = core::mem::transmute(netfn(net, NET_TCP_SEND));
-            let mut it = 0;
-            while it < 8 && sent < total {
-                let mut done: u32 = 0;
-                match f(
-                    net,
-                    ru32(this.add(HA_HANDLE)),
-                    this.add(HA_REQ).add(sent),
-                    (total - sent) as u32,
-                    &mut done,
-                ) {
-                    0 => {
-                        sent += done as usize;
-                        if done == 0 {
-                            break;
-                        }
-                    }
-                    -7 => break,
-                    _e => {
-                        fail(net, this, ERR_IO);
-                        return 0;
-                    }
-                }
-                it += 1;
-            }
-            wu32(this.add(HA_SENT), sent as u32);
-            if sent >= total {
-                wi32(this.add(HA_PHASE), PH_RECV);
-            }
-        }
-        PH_RECV => {
-            let mut recvd = ru32(this.add(HA_RECVD)) as usize;
-            if recvd >= RESP_CAP {
-                fail(net, this, ERR_BUFFER);
-                return 0;
-            }
-            let mut done: u32 = 0;
-            let f: FNetRecv = core::mem::transmute(netfn(net, NET_TCP_RECV));
-            let rc = f(
-                net,
-                ru32(this.add(HA_HANDLE)),
-                this.add(HA_RESP).add(recvd),
-                (RESP_CAP - recvd) as u32,
-                &mut done,
-            );
-            match rc {
-                0 => {
-                    recvd += done as usize;
-                    wu32(this.add(HA_RECVD), recvd as u32);
-                    if done == 0 {
-                        // orderly close / no progress this scan: check
-                        // whether the body is already complete
-                    }
-                }
-                -7 => {}
-                _e => {
-                    fail(net, this, ERR_IO);
-                    return 0;
-                }
-            }
-            // header parse (once)
-            if ri32(this.add(HA_HREND)) == 0 {
-                let he = header_end(this.add(HA_RESP), recvd);
-                if he > 0 {
-                    wi32(this.add(HA_HREND), he);
-                    parse_headers(this, he as usize);
-                }
-            }
-            if ri32(this.add(HA_HREND)) > 0 {
-                let bc = body_complete(this);
-                if bc == -2 {
-                    // no length information: complete only on close —
-                    // treat any quiet scan after data as complete once
-                    // the server uses Connection: close; the net layer
-                    // reports close as rc 0/done 0 after data. Fall
-                    // back to waiting for the deadline; simplest correct
-                    // behaviour for HA (which always sends a length).
-                } else if bc >= 0 {
-                    finish(this);
-                    let code = ri32(this.add(HA_HTTPCODE));
-                    if code < 200 || code >= 300 {
-                        wu32(this.add(HA_ERRID), ERR_HTTP);
-                    }
-                    succeed(net, this, now);
-                    return 0;
-                }
-            }
-        }
-        _ => {
-            wi32(this.add(HA_PHASE), PH_CONNECT);
-        }
+    /* ---- busy: poll the transaction, accumulate body into __resp ---- */
+    let svc = http_service(ctx);
+    if svc.is_null() {
+        svc_fail(this, ERR_NOSERVICE);
+        return 0;
     }
+    let h = ru32(this.add(HA_HANDLE));
+    let recvd = ru32(this.add(HA_RECVD)) as usize;
+    let mut info = [0u8; 64];
+    let mut hdrsink = [0u8; 16];
+    let room = RESP_CAP.saturating_sub(recvd);
+    let fp: FHttpPoll = core::mem::transmute(httpfn(svc, HTTP_SVC_POLL));
+    let rc = fp(
+        svc,
+        h,
+        info.as_mut_ptr(),
+        hdrsink.as_mut_ptr(),
+        16,
+        this.add(HA_RESP).add(recvd),
+        room as u32,
+    );
+    if rc != 0 {
+        svc_fail(this, ERR_IO);
+        return 0;
+    }
+    let chunk = ru32(info.as_ptr().add(24)) as usize;
+    if chunk > 0 {
+        wu32(this.add(HA_RECVD), (recvd + chunk) as u32);
+    }
+    let status = ri32(info.as_ptr());
+    if status == 0 || status == 5 {
+        /* PENDING or MORE (body still streaming) — not terminal */
+        return 0;
+    }
+    /* terminal */
+    let code = ri32(info.as_ptr().add(8));
+    wi32(this.add(HA_HTTPCODE), code);
+    if status == 3 {
+        svc_fail(this, ERR_TIMEOUT);
+        return 0;
+    }
+    if status == 4 {
+        svc_fail(this, ERR_CONNECT);
+        return 0;
+    }
+    /* status 1/2: response arrived — parse body for reads */
+    if code < 200 || code >= 300 {
+        wu32(this.add(HA_ERRID), ERR_HTTP);
+    }
+    if op == 1 && code >= 200 && code < 300 {
+        let len = ru32(this.add(HA_RECVD)) as usize;
+        extract_state(this, 0, len);
+    }
+    svc_succeed(this, now);
     0
 }
 

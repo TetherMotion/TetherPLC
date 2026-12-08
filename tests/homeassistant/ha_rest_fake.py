@@ -87,7 +87,22 @@ class H(BaseHTTPRequestHandler):
             return
         path = self.path.split("?")[0]
         n = int(self.headers.get("Content-Length", "0") or 0)
-        raw = self.rfile.read(n) if n else b""
+        if n == 0 and "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+            chunks = []
+            while True:
+                line = self.rfile.readline().strip()
+                try:
+                    size = int(line.split(b";")[0], 16)
+                except ValueError:
+                    break
+                if size == 0:
+                    self.rfile.readline()
+                    break
+                chunks.append(self.rfile.read(size))
+                self.rfile.readline()
+            raw = b"".join(chunks)
+        else:
+            raw = self.rfile.read(n) if n else b""
         try:
             body = json.loads(raw.decode() or "{}")
         except Exception:
