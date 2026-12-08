@@ -20,12 +20,13 @@ static uint64_t host_steady_ns(void* p) {
     return self(p)->steadyNs();
 }
 
-HostServices::HostServices(uint32_t caps)
+HostServices::HostServices(uint32_t caps, int netd_fd)
     : rtmon_(&host_steady_ns, this), modbus_(&host_steady_ns, this),
       sacn_(&host_steady_ns, this), bacnet_(&host_steady_ns, this),
       pjlink_(&host_steady_ns, this), s7_(&host_steady_ns, this),
       s5_(&host_steady_ns, this),
-      ftp_(&host_steady_ns, this), smtp_(&host_steady_ns, this),
+      ftp_(&host_steady_ns, this), http_(netd_fd, &host_steady_ns, this),
+      smtp_(&host_steady_ns, this),
       iec870_(&host_steady_ns, this), motion_(&host_steady_ns, this),
       motion_io_(&host_steady_ns, this), nci_io_(&host_steady_ns, this),
       fifo_io_(&host_steady_ns, this), fifo_(&host_steady_ns, this),
@@ -110,6 +111,12 @@ void* HostServices::getService(const char* name, uint32_t len) {
         /* FTP client: only when built with libcurl. */
         if (ftp_.active())
             return const_cast<TplcFtpService*>(&ftp_.table());
+        return nullptr;
+    }
+    if (len == 9 && memcmp(name, "tplc-http", 9) == 0) {
+        /* generic HTTP(S) client: only with a live netd helper. */
+        if (http_.active())
+            return const_cast<TplcHttpService*>(&http_.table());
         return nullptr;
     }
     if (len == 9 && memcmp(name, "tplc-smtp", 9) == 0) {

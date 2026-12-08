@@ -25,6 +25,8 @@ struct ProgramConfig {
     uint64_t wcet_hard_ns = 0;
     /* fault policy (doc 04 §6): 0=hold, 1=auto_restart, 2=safe_unload */
     uint8_t  fault_policy = 0;
+    /* tplc-netd control fd (spawned pre-sandbox); -1 = no helper    */
+    int      netd_fd = -1;
     /* auto_restart bound: at most N restarts inside the window       */
     uint32_t restart_max = 3;
     uint64_t restart_window_ns = 60ull * 1000 * 1000 * 1000;

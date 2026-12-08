@@ -22,6 +22,7 @@
 #include <tplc/host/McGroupService.hpp>
 #include <tplc/host/CamService.hpp>
 #include <tplc/host/CanopenService.hpp>
+#include <tplc/host/HttpService.hpp>
 #include <tplc/host/IoLinkService.hpp>
 #include <tplc/host/ProfinetService.hpp>
 #include <tplc/host/PathService.hpp>
@@ -65,7 +66,7 @@ public:
     using LogFn = std::function<void(uint8_t level, uint32_t code,
                                      const void* args, uint32_t len)>;
 
-    explicit HostServices(uint32_t caps);
+    explicit HostServices(uint32_t caps, int netd_fd = -1);
 
     TplcServices& table() { return svc_; }
     /* by-name symbol access: the loaded program attaches its
@@ -119,6 +120,7 @@ private:
     S7Service    s7_;
     S5Service    s5_;
     FtpService   ftp_;
+    HttpService http_;
     SmtpService  smtp_;
     Iec870Service iec870_;
     MotionService motion_;

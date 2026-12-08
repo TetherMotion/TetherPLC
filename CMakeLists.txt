@@ -51,6 +51,7 @@ add_library(tplc_host STATIC
   runtime/host/src/S7Service.cpp
   runtime/host/src/S5Service.cpp
   runtime/host/src/FtpService.cpp
+  runtime/host/src/HttpService.cpp
   runtime/host/src/SmtpService.cpp
   runtime/host/src/Iec870Service.cpp
   runtime/host/src/MotionService.cpp
@@ -314,7 +315,19 @@ if(TETHER_DIR AND IS_DIRECTORY "${TETHER_DIR}/examples/common" AND
   set(_ec_pump_ok TRUE)
 endif()
 
-add_executable(tether-plc runtime/tether-plc/main.cpp runtime/tether-plc/support.cpp)
+# tplc-netd — out-of-sandbox network helper process (libcurl).
+# Spawned by tether-plc/-sim before installSandbox; speaks the
+# framed netd_proto.h ABI over a socketpair.  Built whenever
+# libcurl is available; the runtime degrades gracefully without it.
+if(TPLC_ENABLE_SMTP AND CURL_FOUND)
+  add_executable(tplc-netd runtime/netd/netd_main.cpp)
+  target_include_directories(tplc-netd PRIVATE ${CMAKE_SOURCE_DIR}/runtime/netd)
+  target_link_libraries(tplc-netd PRIVATE CURL::libcurl)
+  target_compile_features(tplc-netd PRIVATE cxx_std_20)
+endif()
+
+add_executable(tether-plc runtime/tether-plc/main.cpp runtime/tether-plc/support.cpp
+  runtime/netd/netd_spawn.cpp)
 target_link_libraries(tether-plc PRIVATE tplc_host tplc_image tplc_pkg)
 # In-process EtherCAT master (scan-aligned pump thread).  The whole
 # Tether-facing surface is confined to runtime/ecmaster — main.cpp only
