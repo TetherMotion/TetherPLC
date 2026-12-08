@@ -51,6 +51,10 @@ public:
     bool running() const;
     uint64_t cycles() const;
     uint64_t errors() const;
+    bool link() const;              /**< last exchange verdict */
+    uint32_t endpointCount() const;
+    uint32_t slaveCount() const;
+    uint64_t lastCycleUnixMs() const;
     std::string describe() const;   /**< slave summary for ctl/bus surfacing */
     std::string error() const;
 

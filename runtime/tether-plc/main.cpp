@@ -27,6 +27,7 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <map>
 #include <thread>
 #include <sys/prctl.h>
 #include <sys/stat.h>
@@ -883,6 +884,7 @@ int main(int argc, char** argv) {
                                           PLC restart                  */
     std::mutex ec_mtx;
     std::vector<std::pair<std::string, std::unique_ptr<tplc::ec::EcPumpThread>>> ec_pumps;
+    std::map<std::string, std::string> ec_start_errors;
 
     auto ec_state_path = [&](const std::string& bus) -> std::string {
         /* .state artifact next to the deploy map — same convention the
@@ -903,10 +905,12 @@ int main(int argc, char** argv) {
         auto pump = std::make_unique<tplc::ec::EcPumpThread>();
         const std::string rootbus = (bus == "default") ? std::string() : bus;
         if (!pump->start(iface, ec_map, rootbus, &img, ec_state_path(bus))) {
+            ec_start_errors[bus] = pump->error();
             fprintf(stderr, "tether-plc: EtherCAT bring-up on '%s' failed: %s\n",
                     iface.c_str(), pump->error().c_str());
             return;
         }
+        ec_start_errors.erase(bus);
         fprintf(stderr, "tether-plc: EtherCAT bus '%s' in OP on %s: %s\n",
                 bus.empty() ? "<root>" : bus.c_str(),
                 iface.c_str(), pump->describe().c_str());
@@ -969,7 +973,18 @@ int main(int argc, char** argv) {
                 fprintf(stderr, "tether-plc: EtherCAT bus '%s' stopped (config removed)\n",
                         b.empty() ? "<root>" : b.c_str());
                 ec_pumps.erase(ec_pumps.begin() + i);
+                ec_start_errors.erase(b);
             }
+        }
+        /* failed starts never entered ec_pumps, so prune their status
+           rows explicitly when the bus config disappears            */
+        for (auto it = ec_start_errors.begin(); it != ec_start_errors.end();) {
+            const std::string& b = it->first;
+            if (!ec_iface.empty() && b == ec_bus) { ++it; continue; }
+            bool still = false;
+            for (const auto& [wb, wi] : want) if (wb == b) still = true;
+            if (!still) it = ec_start_errors.erase(it);
+            else ++it;
         }
     };
     ec_sync_buses_file();
@@ -4802,7 +4817,49 @@ int main(int argc, char** argv) {
         rs.master_hb_ns = tplc_image_master_hb_ns(&img);
         rs.plc_hb_ns = tplc_image_plc_hb_ns(&img);
         memcpy(rs.version, "tether-plc 0.1", 14);
+#ifdef TPLC_ENABLE_ECMASTER
+        std::vector<TplcCtlEcBusStatus> rows;
+        {
+            std::lock_guard lk(ec_mtx);
+            for (const auto& [bus, pump] : ec_pumps) {
+                TplcCtlEcBusStatus es{};
+                const std::string label = bus.empty() ? "<root>" : bus;
+                memcpy(es.name, label.c_str(),
+                       std::min(label.size(), sizeof es.name - 1));
+                es.running = pump->running() ? 1 : 0;
+                es.link = pump->link() ? 1 : 0;
+                es.inprocess = 1;
+                es.endpoint_count = pump->endpointCount();
+                es.slave_count = pump->slaveCount();
+                es.cycles = pump->cycles();
+                es.errors = pump->errors();
+                es.last_cycle_unix_ms = pump->lastCycleUnixMs();
+                rs.ec_running_count += es.running;
+                rs.ec_cycles += es.cycles;
+                rs.ec_errors += es.errors;
+                rows.push_back(es);
+            }
+            /* a configured bus whose bring-up failed must not vanish
+               from health surfacing just because no pump object exists —
+               report it as stopped/never-exchanged; stderr carries why */
+            for (const auto& [bus, err] : ec_start_errors) {
+                (void)err;
+                TplcCtlEcBusStatus es{};
+                const std::string label = bus.empty() ? "<root>" : bus;
+                memcpy(es.name, label.c_str(),
+                       std::min(label.size(), sizeof es.name - 1));
+                es.inprocess = 1;
+                rows.push_back(es);
+            }
+        }
+        rs.ec_bus_count = (uint32_t)rows.size();
+        tplc::CtlServer::W w;
+        w.bytes(&rs, sizeof rs);
+        for (const auto& es : rows) w.bytes(&es, sizeof es);
+        ctl.reply(fd, t, w.data(), w.size(), req);
+#else
         ctl.reply(fd, t, &rs, sizeof rs, req);
+#endif
     });
     ctl.on(TPLC_OP_RT_SHUTDOWN, [&](int fd, uint16_t t,
                                     const uint8_t*, uint32_t,
@@ -4985,7 +5042,6 @@ int main(int argc, char** argv) {
                 std::lock_guard lk(ec_mtx);
                 for (auto& [b, p] : ec_pumps) p->scanIterationDone();
             }
-#ifdef TPLC_ENABLE_ECMASTER
             /* serve-managed bus config: re-read every ~2 s — bus_start/
                stop/delete propagate without a PLC restart           */
             {
@@ -4996,7 +5052,6 @@ int main(int argc, char** argv) {
                     ec_sync_buses_file();
                 }
             }
-#endif
 #endif
             /* re-assert overrides at the boundary: internals and
                shadows hold the forced value for observers too      */
@@ -5158,6 +5213,33 @@ int main(int argc, char** argv) {
         if (stall_fault_ev.exchange(false))
             emit_transition((uint8_t)PS_RUNNING, (uint8_t)PS_FAULT, 1);
 
+#ifdef TPLC_ENABLE_ECMASTER
+        /* With the pump in-process, the runtime itself is the image
+           master.  Pump threads write master heartbeats after exchange
+           attempts return; here only aggregate their wire verdicts.
+           A wedged pump therefore goes heartbeat-stale instead of being
+           masked by the scan thread.  Per-bus detail is on RT_STATUS. */
+        {
+            std::lock_guard lk(ec_mtx);
+            bool anyActive = false;
+            bool degraded = false;
+            const uint64_t nowMs = realtime_ns() / 1000000ull;
+            for (const auto& [bus, pump] : ec_pumps) {
+                (void)bus;
+                const uint64_t lastMs = pump->lastCycleUnixMs();
+                if (!pump->running() || lastMs == 0)
+                    continue;
+                anyActive = true;
+                /* free-wheeling keeps exchanges at ~20 ms even when no
+                   scan runs; 2 s of silence means the pump is wedged */
+                if (!pump->link() || lastMs + 2000ull < nowMs)
+                    degraded = true;
+            }
+            if (anyActive)
+                tplc_image_set_master_status(&img,
+                    degraded ? TPLC_IMG_MASTER_DEGRADED : TPLC_IMG_MASTER_RUN);
+        }
+#endif
         tplc_image_plc_heartbeat(&img, now);
 
         /* wait: min(next task due, poll cap); a task already due

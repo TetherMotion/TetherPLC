@@ -76,6 +76,8 @@ int main(void) {
         CHECK_EQ(rs->prog_count, 1u);
         CHECK_EQ(rs->running_count, 1u);
         CHECK_EQ(rs->plc_status, TPLC_IMG_PLC_RUN);
+        CHECK_EQ(rs->ec_bus_count, 0u);   /* no in-process EtherCAT buses */
+        CHECK_EQ(rs->ec_running_count, 0u);
     }
 
     /* prog status: running, correct name */

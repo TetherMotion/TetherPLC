@@ -13,6 +13,7 @@
 #include <fstream>
 #include <mutex>
 #include <sstream>
+#include <time.h>
 #include <vector>
 
 namespace tplc::ec {
@@ -90,6 +91,12 @@ std::vector<Piece> parseMap(const std::string& path,
     return out;
 }
 
+uint64_t monoNs() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
 } // namespace
 
 struct EcPumpThread::Impl {
@@ -99,6 +106,12 @@ struct EcPumpThread::Impl {
     std::atomic<bool> quit{false};
     std::atomic<bool> running{false};
     std::atomic<uint64_t> scanSeq{0};
+    std::atomic<bool> link{false};
+    std::atomic<uint64_t> statCycles{0};
+    std::atomic<uint64_t> statErrors{0};
+    std::atomic<uint64_t> lastCycleUnixMs{0};
+    std::atomic<uint32_t> endpointCount{0};
+    std::atomic<uint32_t> slaveCount{0};
     std::mutex mtx;
     std::condition_variable cv;
     std::string error;
@@ -120,6 +133,8 @@ bool EcPumpThread::start(const std::string& iface,
         return false;
     }
     impl_->pieces = parseMap(map_path, bus, impl_->ec->endpoints());
+    impl_->endpointCount.store((uint32_t)impl_->pieces.size());
+    impl_->slaveCount.store((uint32_t)impl_->ec->slaveCount());
 
     /* pre-render the static endpoint list for the .state artifact —
        same v1 schema tplc-ec-pump writes so tplc bus / serve / WebUI
@@ -182,6 +197,16 @@ bool EcPumpThread::start(const std::string& iface,
 
             /* 2. one whole-bus exchange — a single logical frame */
             const bool xok = impl_->ec->exchange();
+            impl_->link.store(xok, std::memory_order_relaxed);
+            impl_->statCycles.store(impl_->ec->cycles(), std::memory_order_relaxed);
+            impl_->statErrors.store(impl_->ec->errors(), std::memory_order_relaxed);
+            impl_->lastCycleUnixMs.store((uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count(),
+                std::memory_order_relaxed);
+            /* the pump itself is the image master — heartbeat only
+               after an exchange attempt returns, so a wedged exchange
+               goes stale instead of being masked by the scan thread */
+            tplc_image_master_heartbeat(img, monoNs());
 
             /* 3. gather inputs into a full %I image copy, then write
                   the whole region in one seqlock-bracketed block write —
@@ -247,8 +272,12 @@ void EcPumpThread::scanIterationDone() {
 }
 
 bool EcPumpThread::running() const { return impl_->running.load(); }
-uint64_t EcPumpThread::cycles() const { return impl_->ec ? impl_->ec->cycles() : 0; }
-uint64_t EcPumpThread::errors() const { return impl_->ec ? impl_->ec->errors() : 0; }
+uint64_t EcPumpThread::cycles() const { return impl_->statCycles.load(); }
+uint64_t EcPumpThread::errors() const { return impl_->statErrors.load(); }
+bool EcPumpThread::link() const { return impl_->link.load(); }
+uint32_t EcPumpThread::endpointCount() const { return impl_->endpointCount.load(); }
+uint32_t EcPumpThread::slaveCount() const { return impl_->slaveCount.load(); }
+uint64_t EcPumpThread::lastCycleUnixMs() const { return impl_->lastCycleUnixMs.load(); }
 std::string EcPumpThread::describe() const {
     return impl_->ec ? impl_->ec->describeSlaves() : std::string();
 }

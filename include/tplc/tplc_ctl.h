@@ -364,7 +364,30 @@ typedef struct TplcCtlRtStatus {
     uint64_t master_hb_ns;
     uint64_t plc_hb_ns;
     uint8_t  version[TPLC_PROG_NAME_MAX];
+    /* proto v3 tail: aggregate in-process EtherCAT pump health.
+       TplcCtlEcBusStatus rows[ec_bus_count] follow the fixed struct. */
+    uint32_t ec_bus_count;
+    uint32_t ec_running_count;
+    uint64_t ec_cycles;
+    uint64_t ec_errors;
 } TplcCtlRtStatus;
+
+typedef struct TplcCtlEcBusStatus {
+    uint8_t  name[TPLC_PROG_NAME_MAX];
+    uint8_t  running;
+    uint8_t  link;                     /* last exchange verdict       */
+    uint8_t  inprocess;                /* 1 for tether-plc pump rows  */
+    uint8_t  _pad;
+    uint32_t endpoint_count;
+    uint32_t slave_count;
+    uint64_t cycles;
+    uint64_t errors;
+    uint64_t last_cycle_unix_ms;       /* wall-clock, .state units    */
+    uint32_t _pad2;
+} TplcCtlEcBusStatus;
+
+_Static_assert(sizeof(TplcCtlRtStatus) == 128, "TplcCtlRtStatus layout");
+_Static_assert(sizeof(TplcCtlEcBusStatus) == 104, "TplcCtlEcBusStatus layout");
 
 typedef struct TplcCtlProgStateChange {
     uint8_t prev_state;

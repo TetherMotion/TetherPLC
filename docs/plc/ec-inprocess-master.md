@@ -146,5 +146,35 @@ the same event as the pump dying.
   the external-pump file path (`spawn_bus_pump` short-circuits for
   kind=raw only).
 
-Still open: **ctl status surfacing** of pump stats (cycles/errors/
-slave states) through the runtime ctl channel.
+## ctl status surfacing (implemented)
+
+`TPLC_OP_RT_STATUS` is append-only extended with aggregate in-process
+EtherCAT counters plus one packed `TplcCtlEcBusStatus` row per pump
+thread. Each row carries the bus name, running flag, last exchange
+verdict (`link`), endpoint/slave counts, `cycles`/`errors`, and the
+last exchange time in the same wall-clock-milliseconds units as the
+`.state` artifact. The ctl CLI prints the aggregate and per-bus rows:
+
+```
+ethercat   1 bus(es) (1 running)  cycles 207  errors 0
+  ec EtherCAT     running  link up   endpoints 1 slaves 3 cycles 207 errors 0 last 6 ms ago
+```
+
+The rows describe only in-process pump threads owned by the runtime.
+Each pump thread re-asserts the legacy image-master heartbeat after an
+exchange attempt returns, and the scan loop aggregates the per-bus
+exchange verdicts into `master_status`: `RUN` when active buses are
+exchanging, `DEGRADED` when at least one is failing or silent for more
+than two seconds. A wedged pump therefore goes heartbeat-stale instead
+of being masked by the scan
+thread, so the pre-existing `master_st`/`master_hb` fields remain
+truthful even though no bridge process exists.
+
+External legacy pumps remain file/artifact-based and are surfaced by
+`tplc bus` / serve bus health instead. A configured bus whose bring-up
+fails remains visible as a stopped row with `last never` rather than
+vanishing (the precise reason stays on runtime stderr/the serve deploy
+log). After startup the meaningful liveness signal is the `last ...
+ago` exchange timestamp — in this architecture a truly dead pump
+thread almost always means the PLC process itself is gone, in which
+case ctl is unreachable anyway.

@@ -11,6 +11,8 @@ use std::io::Write;
 const PROG_NAME_MAX: usize = 64;
 const PROG_STATUS_SIZE: usize = 336;
 const TASK_STAT_SIZE: usize = 136; /* TplcCtlTaskStat: name[64]+…  */
+const RT_STATUS_SIZE: usize = 128;
+const EC_BUS_STATUS_SIZE: usize = 104;
 
 
 mod ops;

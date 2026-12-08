@@ -110,7 +110,7 @@ pub(crate) fn print_reply(op_code: u16, pl: &[u8], csv_mode: bool) {
     match op_code {
         o if o == op::PROG_STATUS || o == op::TASK_STATS => print_prog_status(pl),
         o if o == op::RT_STATUS => {
-            if pl.len() >= 88 {
+            if pl.len() >= 104 {
                 let mut r = Rd::new(pl);
                 let proto = r.u32();
                 let uptime = r.u32();
@@ -128,6 +128,52 @@ pub(crate) fn print_reply(op_code: u16, pl: &[u8], csv_mode: bool) {
                 println!("programs   {} ({} running)", prog_count, running);
                 println!("master_st  {}  hb {}", master_st, master_hb);
                 println!("plc_st     {}  hb {}", plc_st, plc_hb);
+                if pl.len() >= RT_STATUS_SIZE {
+                    let u32at = |o: usize| u32::from_le_bytes(pl[o..o + 4].try_into().unwrap());
+                    let u64at = |o: usize| u64::from_le_bytes(pl[o..o + 8].try_into().unwrap());
+                    let ec_count = u32at(104) as usize;
+                    let ec_running = u32at(108);
+                    let ec_cycles = u64at(112);
+                    let ec_errors = u64at(120);
+                    if ec_count > 0 {
+                        println!(
+                            "ethercat   {} bus(es) ({} running)  cycles {}  errors {}",
+                            ec_count, ec_running, ec_cycles, ec_errors
+                        );
+                    }
+                    let rowcap = (pl.len() - RT_STATUS_SIZE) / EC_BUS_STATUS_SIZE;
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    for i in 0..ec_count.min(rowcap) {
+                        let b = RT_STATUS_SIZE + i * EC_BUS_STATUS_SIZE;
+                        let name = cstr_name(&pl[b..b + PROG_NAME_MAX], PROG_NAME_MAX);
+                        let running = pl[b + 64] != 0;
+                        let link = pl[b + 65] != 0;
+                        let endpoints = u32::from_le_bytes(pl[b + 68..b + 72].try_into().unwrap());
+                        let slaves = u32::from_le_bytes(pl[b + 72..b + 76].try_into().unwrap());
+                        let cycles = u64::from_le_bytes(pl[b + 76..b + 84].try_into().unwrap());
+                        let errors = u64::from_le_bytes(pl[b + 84..b + 92].try_into().unwrap());
+                        let last = u64::from_le_bytes(pl[b + 92..b + 100].try_into().unwrap());
+                        let age = if last == 0 {
+                            "never".to_string()
+                        } else {
+                            format!("{} ms ago", now_ms.saturating_sub(last))
+                        };
+                        println!(
+                            "  ec {:<12} {:<8} link {:<4} endpoints {} slaves {} cycles {} errors {} last {}",
+                            name,
+                            if running { "running" } else { "stopped" },
+                            if link { "up" } else { "down" },
+                            endpoints,
+                            slaves,
+                            cycles,
+                            errors,
+                            age
+                        );
+                    }
+                }
             } else {
                 println!("(short payload)");
             }
