@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: Apache-2.0 OR MPL-2.0 */
 
 #include <tplc/host/S5Service.hpp>
+#include "tether/automation/s5/Rk512.hpp"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -18,53 +19,19 @@ namespace tplc {
 namespace {
 constexpr uint64_t NS_PER_MS = 1000000ull;
 
-constexpr uint8_t RK_STX = 0x02;
-constexpr uint8_t RK_ETX = 0x03;
-constexpr uint8_t RK_TYPE_FETCH = 'E';   /* 0x45 */
-constexpr uint8_t RK_TYPE_SEND = 'A';    /* 0x41 */
-constexpr uint8_t RK_AREA_DB = 'D';      /* 0x44 */
-constexpr uint8_t RK_FLAG_NONE = 0xFF;
+namespace s5c = tether::automation::s5;
+using s5c::RK_STX;
+using s5c::RK_ETX;
+using s5c::RK_TYPE_FETCH;
+using s5c::RK_TYPE_SEND;
 
-/* wrap an RK512 message in a 3964 frame: STX <msg> BCC ETX,
-   BCC = XOR of msg bytes plus the ETX byte. */
-size_t wrap_3964(uint8_t* out, size_t cap, const uint8_t* msg,
-                 size_t n) {
-    if (n + 4 > cap) return 0;
-    out[0] = RK_STX;
-    memcpy(out + 1, msg, n);
-    uint8_t bcc = RK_ETX;
-    for (size_t i = 0; i < n; ++i) bcc ^= msg[i];
-    out[1 + n] = bcc;
-    out[2 + n] = RK_ETX;
-    return n + 3;
+inline size_t wrap_3964(uint8_t* out, size_t cap, const uint8_t* msg, size_t n) {
+    return s5c::wrap3964(out, cap, msg, n);
 }
-
-/* RK512 FETCH/SEND command telegram (10-byte header + optional
-   SEND payload). addr fields are already validated to the
-   one-byte wire ranges. */
-size_t build_rk512(uint8_t* out, size_t cap, bool is_write,
-                   const TplcS5Addr& a, const uint8_t* data,
-                   uint32_t dlen) {
-    uint32_t woff = a.byte_off / 2;
-    uint32_t nwords = (a.len + 1) / 2;
-    size_t payload = is_write ? size_t(nwords * 2) : 0;
-    if (10 + payload > cap) return 0;
-    out[0] = 0x00; out[1] = 0x00;             /* telegram id     */
-    out[2] = is_write ? RK_TYPE_SEND : RK_TYPE_FETCH;
-    out[3] = RK_AREA_DB;
-    out[4] = uint8_t(a.db);
-    out[5] = uint8_t(woff);
-    out[6] = uint8_t(nwords >> 8);
-    out[7] = uint8_t(nwords);
-    out[8] = RK_FLAG_NONE;
-    out[9] = RK_FLAG_NONE;
-    if (is_write) {
-        /* payload = nwords*2 bytes; copy dlen, zero-pad the rest
-           (an odd byte tail occupies the high byte of its word) */
-        memset(out + 10, 0, payload);
-        memcpy(out + 10, data, dlen);
-    }
-    return 10 + payload;
+inline size_t build_rk512(uint8_t* out, size_t cap, bool is_write,
+                          const TplcS5Addr& a, const uint8_t* data, uint32_t dlen) {
+    s5c::Rk512Addr ra{a.byte_off, a.len, a.db};
+    return s5c::buildRk512(out, cap, is_write, ra, data, dlen);
 }
 
 static bool parse_v4(const char* host, struct in_addr* out) {

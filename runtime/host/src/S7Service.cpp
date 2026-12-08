@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: Apache-2.0 OR MPL-2.0 */
 
 #include <tplc/host/S7Service.hpp>
+#include "tether/automation/s7/S7comm.hpp"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -18,78 +19,28 @@ namespace tplc {
 namespace {
 constexpr uint64_t NS_PER_MS = 1000000ull;
 
-/* TPKT + COTP + S7 codec helpers (all big-endian on the wire) */
-
-void put16(uint8_t* p, uint16_t v) { p[0] = uint8_t(v >> 8); p[1] = uint8_t(v); }
-void put24(uint8_t* p, uint32_t v) { p[0] = uint8_t(v >> 16); p[1] = uint8_t(v >> 8); p[2] = uint8_t(v); }
-uint16_t get16(const uint8_t* p) { return uint16_t(p[0]) << 8 | p[1]; }
-
-/* wrap payload in TPKT: `03 00 <len16>` */
-size_t wrap_tpkt(uint8_t* out, size_t cap, const uint8_t* payload, size_t n) {
-    if (n + 4 > cap) return 0;
-    out[0] = 0x03; out[1] = 0x00;
-    put16(out + 2, uint16_t(n + 4));
-    memcpy(out + 4, payload, n);
-    return n + 4;
+namespace s7c = tether::automation::s7;
+using s7c::put16;
+using s7c::put24;
+using s7c::get16;
+inline size_t wrap_tpkt(uint8_t* out, size_t cap, const uint8_t* payload, size_t n) {
+    return s7c::tpktWrap(out, cap, payload, n);
+}
+inline size_t build_cotp_cr(uint8_t* out, size_t cap, uint16_t rack, uint16_t slot) {
+    return s7c::cotpCr(out, cap, rack, slot);
+}
+inline size_t build_cotp_dt(uint8_t* out, size_t cap, const uint8_t* payload, size_t n) {
+    return s7c::cotpDt(out, cap, payload, n);
+}
+inline size_t build_s7_job(uint8_t* out, size_t cap, uint16_t ref,
+                           const uint8_t* param, size_t plen,
+                           const uint8_t* data, size_t dlen) {
+    return s7c::s7Job(out, cap, ref, param, plen, data, dlen);
 }
 
-/* COTP Connection Request for S7 rack/slot.
-   called TSAP = 0x0100 | (rack<<5) | slot  (snap7 convention) */
-size_t build_cotp_cr(uint8_t* out, size_t cap, uint16_t rack, uint16_t slot) {
-    if (cap < 23) return 0;
-    uint16_t tsa = uint16_t(0x0100 | ((rack & 0x0F) << 5) | (slot & 0x1F));
-    static const uint8_t pre[] = {
-        0x06, 0xE0, 0x00, 0x00, 0x00, 0x01, 0x00,
-        0xC1, 0x02, 0x01, 0x00,             /* calling TSAP 0x0100 */
-        0xC2, 0x02, 0x00, 0x00,             /* called TSAP          */
-        0xC0, 0x01, 0x0A};                  /* PDU size 2^10=1024   */
-    memcpy(out, pre, sizeof(pre));
-    out[13] = uint8_t(tsa >> 8);
-    out[14] = uint8_t(tsa);
-    return sizeof(pre);
-}
-
-/* COTP Data Transfer: `02 F0 80` + payload */
-size_t build_cotp_dt(uint8_t* out, size_t cap, const uint8_t* payload, size_t n) {
-    if (n + 3 > cap) return 0;
-    out[0] = 0x02; out[1] = 0xF0; out[2] = 0x80;
-    memcpy(out + 3, payload, n);
-    return n + 3;
-}
-
-/* S7 Job PDU: 10-byte header `32 01 0000 ref plen dlen` +
-   param + optional data section */
-size_t build_s7_job(uint8_t* out, size_t cap, uint16_t ref,
-                    const uint8_t* param, size_t plen,
-                    const uint8_t* data, size_t dlen) {
-    if (plen + dlen + 10 > cap) return 0;
-    out[0] = 0x32; out[1] = 0x01;
-    out[2] = 0; out[3] = 0;
-    put16(out + 4, ref);
-    put16(out + 6, uint16_t(plen));
-    put16(out + 8, uint16_t(dlen));
-    memcpy(out + 10, param, plen);
-    if (dlen) memcpy(out + 10 + plen, data, dlen);
-    return 10 + plen + dlen;
-}
-
-/* S7-ANY address spec item: `12 0A 10 ts count16 db16 area addr3`
-   (12 bytes). The transport byte is the S7WordLen type code:
-   0x01=BIT 0x02=BYTE 0x04=WORD ... — byte access uses BYTE so
-   count is a byte count. bit access: ts=0x01 count=1
-   addr=byte*8+bit; word access: ts=0x02 count=len addr=byte*8 */
-size_t build_addr_item(uint8_t* out, const TplcS7Addr& a) {
-    bool bit = a.bit_off != 0xFFFFFFFFu;
-    uint8_t ts = bit ? 0x01 : 0x02;
-    uint16_t count = bit ? 1 : uint16_t(a.len);
-    uint32_t addr = a.byte_off * 8 + (bit ? a.bit_off : 0);
-    out[0] = 0x12; out[1] = 0x0A; out[2] = 0x10;
-    out[3] = ts;
-    put16(out + 4, count);
-    put16(out + 6, uint16_t(a.db));
-    out[8] = uint8_t(a.area);
-    put24(out + 9, addr & 0xFFFFFFu);
-    return 12;
+inline size_t build_addr_item(uint8_t* out, const TplcS7Addr& a) {
+    s7c::S7AnyAddr aa{a.byte_off, a.bit_off, a.len, a.db, a.area};
+    return s7c::s7AddrItem(out, aa);
 }
 
 static bool parse_v4(const char* host, struct in_addr* out) {
