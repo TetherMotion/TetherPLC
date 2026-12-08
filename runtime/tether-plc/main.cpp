@@ -59,7 +59,7 @@ int main(int argc, char** argv) {
        ~1 ms; release timing needs precise wakes */
     prctl(PR_SET_TIMERSLACK, 1UL);
     std::string image_path, module_path, package_path, ctl_path;
-    std::string ec_iface, ec_map, ec_bus;
+    std::string ec_iface, ec_map, ec_bus, ec_buses;
     std::string retain_dir, runbook_dir, instance_name, packages_dir;
     std::string sig_policy = "open";               /* doc 15 §4.1 */
     std::string update_auth = "open";              /* plan 20: strict = updates need trusted sigs */
@@ -93,6 +93,7 @@ int main(int argc, char** argv) {
         else if (a == "--ec") ec_iface = next();
         else if (a == "--ec-map") ec_map = next();
         else if (a == "--ec-bus") ec_bus = next();
+        else if (a == "--ec-buses") ec_buses = next();
         else if (a == "--module") module_path = next();
         else if (a == "--package") package_path = next();
         else if (a == "--ctl") ctl_path = next();
@@ -867,40 +868,111 @@ int main(int argc, char** argv) {
        never re-reads the image. The commit is a no-op: img_out_ is
        a private per-program buffer, i.e. the shadow output region —
        nothing in this path can steer the real image.             */
-#ifdef TPLC_ENABLE_ECMASTER
-    /* In-process EtherCAT master: one scan-aligned pump thread per bus.
+#ifdef TPLC_ENABLE_ECMASTER    /* In-process EtherCAT master: one scan-aligned pump thread per bus.
        The pump owns the NIC for its lifetime — no orphan pumps, no
        split-brain.  Wire exchange is scan-paced: scanIterationDone()
        wakes it once per PLC iteration, and both the host copies and
        the wire frame are whole-block tear-free.  Falls back to a slow
-       free-wheel when the scan stalls so slaves hold OP.            */
-    std::unique_ptr<tplc::ec::EcPumpThread> ec_pump;
-    if (!ec_iface.empty()) {
-        ec_pump = std::make_unique<tplc::ec::EcPumpThread>();
+       free-wheel when the scan stalls so slaves hold OP.
+
+       Buses come from two sources:
+         --ec <iface> [--ec-bus <name>]   manual single bus (direct use)
+         --ec-buses <buses.json>          serve-managed config, re-read
+                                          every 2 s so bus_start/stop/
+                                          delete propagate without a
+                                          PLC restart                  */
+    std::mutex ec_mtx;
+    std::vector<std::pair<std::string, std::unique_ptr<tplc::ec::EcPumpThread>>> ec_pumps;
+
+    auto ec_state_path = [&](const std::string& bus) -> std::string {
         /* .state artifact next to the deploy map — same convention the
            standalone pump uses (<simdir>/<bus>/.state, root bus at the
-           simdir root) so tplc bus / serve / WebUI health reads work
-           unchanged for in-process buses */
-        std::string ec_state;
-        {
-            const auto slash = ec_map.find_last_of('/');
-            const std::string dir = slash == std::string::npos ? "." : ec_map.substr(0, slash);
-            ec_state = ec_bus.empty() ? dir + "/.state" : dir + "/" + ec_bus + "/.state";
-            if (!ec_bus.empty()) {
-                const std::string sub = dir + "/" + ec_bus;
-                mkdir(sub.c_str(), 0755);   /* best effort — artifact write fails silently otherwise */
+           simdir root; the serve "default" bus IS the root bus) so
+           tplc bus / serve / WebUI health reads work unchanged      */
+        const auto slash = ec_map.find_last_of('/');
+        const std::string dir = slash == std::string::npos ? "." : ec_map.substr(0, slash);
+        const bool root = bus.empty() || bus == "default";
+        if (!root) {
+            const std::string sub = dir + "/" + bus;
+            mkdir(sub.c_str(), 0755);   /* best effort */
+        }
+        return root ? dir + "/.state" : dir + "/" + bus + "/.state";
+    };
+
+    auto ec_spawn = [&](const std::string& bus, const std::string& iface) {
+        auto pump = std::make_unique<tplc::ec::EcPumpThread>();
+        const std::string rootbus = (bus == "default") ? std::string() : bus;
+        if (!pump->start(iface, ec_map, rootbus, &img, ec_state_path(bus))) {
+            fprintf(stderr, "tether-plc: EtherCAT bring-up on '%s' failed: %s\n",
+                    iface.c_str(), pump->error().c_str());
+            return;
+        }
+        fprintf(stderr, "tether-plc: EtherCAT bus '%s' in OP on %s: %s\n",
+                bus.empty() ? "<root>" : bus.c_str(),
+                iface.c_str(), pump->describe().c_str());
+        ec_pumps.emplace_back(bus, std::move(pump));
+    };
+
+    if (!ec_iface.empty()) {
+        std::lock_guard lk(ec_mtx);
+        ec_spawn(ec_bus, ec_iface);
+    }
+
+    /* lenient extractor for serve's buses.json — flat schema, only
+       name/kind/iface string fields matter here.  NOT a general JSON
+       parser; suffices because serve is the only writer.           */
+    auto ec_sync_buses_file = [&]() {
+        if (ec_buses.empty()) return;
+        std::ifstream bf(ec_buses);
+        if (!bf) return;
+        std::string text((std::istreambuf_iterator<char>(bf)),
+                         std::istreambuf_iterator<char>());
+        std::vector<std::pair<std::string, std::string>> want;  /* bus, iface */
+        for (size_t pos = 0; (pos = text.find('{', pos)) != std::string::npos;) {
+            const size_t end = text.find('}', pos);
+            if (end == std::string::npos) break;
+            const std::string obj = text.substr(pos, end - pos);
+            pos = end + 1;
+            auto field = [&](const char* key) -> std::string {
+                const std::string pat = std::string("\"") + key + "\"";
+                size_t k = obj.find(pat);
+                if (k == std::string::npos) return {};
+                k = obj.find('"', k + pat.size());
+                if (k == std::string::npos) return {};
+                const size_t e = obj.find('"', k + 1);
+                if (e == std::string::npos) return {};
+                return obj.substr(k + 1, e - k - 1);
+            };
+            const std::string name = field("name");
+            const std::string kind = field("kind");
+            const std::string iface = field("iface");
+            /* in-process pumping is raw-NIC only — udp slave chains
+               (emulation) keep the external-pump file path          */
+            if (!name.empty() && kind == "raw" && !iface.empty())
+                want.emplace_back(name, iface);
+        }
+        std::lock_guard lk(ec_mtx);
+        /* start new buses */
+        for (const auto& [bus, iface] : want) {
+            bool have = false;
+            for (const auto& [b, p] : ec_pumps) if (b == bus) have = true;
+            if (!have) ec_spawn(bus, iface);
+        }
+        /* stop buses whose config disappeared or turned non-raw —
+           but never the manual --ec bus                             */
+        for (size_t i = ec_pumps.size(); i-- > 0;) {
+            const std::string& b = ec_pumps[i].first;
+            if (!ec_iface.empty() && b == ec_bus) continue;   /* manual */
+            bool still = false;
+            for (const auto& [wb, wi] : want) if (wb == b) still = true;
+            if (!still) {
+                fprintf(stderr, "tether-plc: EtherCAT bus '%s' stopped (config removed)\n",
+                        b.empty() ? "<root>" : b.c_str());
+                ec_pumps.erase(ec_pumps.begin() + i);
             }
         }
-        if (!ec_pump->start(ec_iface, ec_map, ec_bus, &img, ec_state)) {
-            fprintf(stderr, "tether-plc: EtherCAT bring-up on '%s' failed: %s\n",
-                    ec_iface.c_str(), ec_pump->error().c_str());
-            ec_pump.reset();
-        } else {
-            fprintf(stderr, "tether-plc: EtherCAT bus '%s' in OP on %s: %s\n",
-                    ec_bus.empty() ? "<root>" : ec_bus.c_str(),
-                    ec_iface.c_str(), ec_pump->describe().c_str());
-        }
-    }
+    };
+    ec_sync_buses_file();
 #endif
 
     tplc::TickHooks shooks;
@@ -4909,7 +4981,22 @@ int main(int argc, char** argv) {
                iteration that actually ran work, so outputs committed
                this scan leave on the wire before the next release —
                exactly one exchange per PLC iteration              */
-            if (ran > 0 && ec_pump) ec_pump->scanIterationDone();
+            if (ran > 0) {
+                std::lock_guard lk(ec_mtx);
+                for (auto& [b, p] : ec_pumps) p->scanIterationDone();
+            }
+#ifdef TPLC_ENABLE_ECMASTER
+            /* serve-managed bus config: re-read every ~2 s — bus_start/
+               stop/delete propagate without a PLC restart           */
+            {
+                static auto lastSync = std::chrono::steady_clock::now();
+                const auto now = std::chrono::steady_clock::now();
+                if (now - lastSync >= std::chrono::seconds(2)) {
+                    lastSync = now;
+                    ec_sync_buses_file();
+                }
+            }
+#endif
 #endif
             /* re-assert overrides at the boundary: internals and
                shadows hold the forced value for observers too      */

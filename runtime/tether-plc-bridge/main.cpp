@@ -93,6 +93,7 @@ static int do_validate(const std::string& map_path,
         return 1;
     }
     tplc::IoMap map = std::move(mres.value);
+
     tplc::BusCatalog bus;
     const tplc::BusCatalog* busp = nullptr;
     if (!bus_path.empty()) {
@@ -533,6 +534,7 @@ static int do_catalog(const std::string& pkg_path,
 
 int main(int argc, char** argv) {
     std::string image_path, map_path, sim_dir = "/tmp/tplc_sim";
+    std::string skip_pdo;   /* comma-sep buses owned in-process by the PLC */
     std::string catalog_pkg, map_hash_path, out_path;
     std::string validate_map_path, gen_map_pkg, bus_path;
     uint64_t hz = 1000;
@@ -552,6 +554,7 @@ int main(int argc, char** argv) {
         else if (a == "--validate") validate_map_path = argv[++i];
         else if (a == "--gen-map")  gen_map_pkg = argv[++i];
         else if (a == "--bus")      bus_path   = argv[++i];
+        else if (a == "--skip-pdo") skip_pdo   = argv[++i];
         else if (a == "--out" || a == "-o") out_path = argv[++i];
         else if (a == "--no-plc")   { /* marker */ }
         else if (a == "--help" || a == "-h") { usage(argv[0]); return 0; }
@@ -582,6 +585,39 @@ int main(int argc, char** argv) {
         return 1;
     }
     tplc::IoMap map = std::move(mres.value);
+
+    /* In-process EtherCAT: channels whose pdo bus is owned by the
+       PLC's internal master must NOT be copied through files here —
+       there is no external pump writing them, and copying would fight
+       the pump thread for the %I/%Q regions.  --skip-pdo carries a
+       comma-separated bus list ("default" = root bus, unprefixed
+       endpoints; "all" = every pdo channel).  Validation below still
+       runs so broken endpoint claims surface as before.            */
+    if (!skip_pdo.empty()) {
+        std::vector<std::string> skip;
+        for (size_t s = 0, e; s <= skip_pdo.size(); s = e + 1) {
+            e = skip_pdo.find(',', s);
+            if (e == std::string::npos) e = skip_pdo.size();
+            if (e > s) skip.push_back(skip_pdo.substr(s, e - s));
+            if (e == skip_pdo.size()) break;
+        }
+        const bool all = std::find(skip.begin(), skip.end(), "all") != skip.end();
+        auto owned = [&](const std::string& pdo) {
+            if (all) return true;
+            const auto slash = pdo.find('/');
+            const std::string bus = slash == std::string::npos ? "default" : pdo.substr(0, slash);
+            return std::find(skip.begin(), skip.end(), bus) != skip.end();
+        };
+        auto& ch = map.channels;
+        const size_t before = ch.size();
+        ch.erase(std::remove_if(ch.begin(), ch.end(),
+                 [&](const tplc::MapChannel& c) { return !c.pdo.empty() && owned(c.pdo); }),
+                 ch.end());
+        if (ch.size() != before)
+            TETHER_LOGI(TAG, "in-process buses '{}': {} pdo channel(s) owned by the PLC, skipped",
+                        skip_pdo, before - ch.size());
+    }
+
 
     /* pdo= channels validate against the live bus catalogs the pumps
        publish as <simdir>/.bus (default bus) and
