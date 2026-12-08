@@ -11,7 +11,11 @@
 #          <sandbox_probe> <stub_v1.so>
 set -u
 
-PLC="$1"; IMG="$2"; CTL="$3"; PROBE="$4"; GOOD="$5"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+PLC="${1:-$ROOT/build/tether-plc}"; IMG="${2:-$ROOT/build/tplc-image}"
+CTL="${3:-$ROOT/build/tplc-ctl}"; PROBE="${4:-$ROOT/build/sandbox_probe}"
+GOOD="${5:-$ROOT/build/stub_v1.so}"
+for b in "$PLC" "$IMG" "$PROBE"; do [ -x "$b" ] || { echo "SKIP: $b missing"; exit 77; }; done
 NAME="sbx_$$"
 CTL_SOCK="/tmp/${NAME}.ctl"
 PID=

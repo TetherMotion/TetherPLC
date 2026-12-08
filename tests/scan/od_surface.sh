@@ -11,7 +11,12 @@
 # Usage: od_surface.sh <tether-plc> <tplc-image> <tplc-ctl> <stub.so>
 set -u
 
-PLC="$1"; IMG="$2"; CTL="$3"; STUB="$4"
+# args optional: ctest passes them, the e2e sweep does not — default
+# to the build tree and skip cleanly when binaries are absent.
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+PLC="${1:-$ROOT/build/tether-plc}"; IMG="${2:-$ROOT/build/tplc-image}"
+CTL="${3:-$ROOT/build/tplc-ctl}"; STUB="${4:-$ROOT/build/stub_v1.so}"
+for b in "$PLC" "$IMG"; do [ -x "$b" ] || { echo "SKIP: $b missing"; exit 77; }; done
 NAME="od_$$"
 WORK="/tmp/${NAME}"
 SOCK="$WORK/ctl"
