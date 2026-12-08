@@ -120,7 +120,16 @@ bool EcPumpThread::start(const std::string& iface,
     impl_->pieces = parseMap(map_path, bus, impl_->ec->endpoints());
 
     impl_->quit.store(false);
-    impl_->thread = std::thread([this, img]() {
+    impl_->thread = std::thread([this, img]() mutable {
+        /* in-process master: no bridge exists, so the pump IS the IO
+           master — the role guard on read_outputs/write_inputs would
+           otherwise reject every call with TPLC_E_IMG_STATE and the
+           wire would see nothing but zeros (the failure mode observed
+           during bring-up).  Copy the public handle and assert the
+           master role on the copy — same shm, same seqlocks.       */
+        TplcImage mimg = *img;
+        mimg.is_creator = 1;
+        img = &mimg;
         impl_->running.store(true);
         const uint64_t in_size  = tplc_image_in_size(img);
         const uint64_t out_size = tplc_image_out_size(img);
