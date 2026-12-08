@@ -16,6 +16,8 @@
 
 #include <curl/curl.h>
 
+#include <tether/automation/ocpp/WsFrame.hpp>
+
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -25,7 +27,9 @@
 #include <vector>
 #include <unordered_map>
 
+#include <fcntl.h>
 #include <poll.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 namespace {
@@ -73,6 +77,92 @@ ssize_t flush_txq() {
 
 /* ---------------- jobs ---------------- */
 
+/* ---- minimal SHA1 (RFC 3174) for the RFC6455 accept digest ---- */
+struct Sha1 {
+    uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
+    uint64_t len = 0;
+    uint8_t buf[64]{};
+    size_t n = 0;
+    static uint32_t rol(uint32_t v, int b) { return (v << b) | (v >> (32 - b)); }
+    void block(const uint8_t* p) {
+        uint32_t w[80];
+        for (int i = 0; i < 16; i++)
+            w[i] = uint32_t(p[i*4]) << 24 | uint32_t(p[i*4+1]) << 16 |
+                   uint32_t(p[i*4+2]) << 8 | p[i*4+3];
+        for (int i = 16; i < 80; i++)
+            w[i] = rol(w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16], 1);
+        uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+        for (int i = 0; i < 80; i++) {
+            uint32_t f, k;
+            if (i < 20)      { f = (b & c) | (~b & d);          k = 0x5A827999; }
+            else if (i < 40) { f = b ^ c ^ d;                   k = 0x6ED9EBA1; }
+            else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDC; }
+            else             { f = b ^ c ^ d;                   k = 0xCA62C1D6; }
+            uint32_t t = rol(a, 5) + f + e + k + w[i];
+            e = d; d = c; c = rol(b, 30); b = a; a = t;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+    }
+    void add(const uint8_t* p, size_t nbytes) {
+        len += nbytes;
+        while (nbytes) {
+            size_t take = 64 - n < nbytes ? 64 - n : nbytes;
+            memcpy(buf + n, p, take);
+            n += take; p += take; nbytes -= take;
+            if (n == 64) { block(buf); n = 0; }
+        }
+    }
+    void finish(uint8_t out[20]) {
+        uint64_t bits = len * 8;
+        uint8_t one = 0x80;
+        add(&one, 1);
+        uint8_t zero = 0;
+        while (n != 56) add(&zero, 1);
+        uint8_t lb[8];
+        for (int i = 0; i < 8; i++) lb[i] = uint8_t(bits >> (56 - i * 8));
+        add(lb, 8);
+        for (int i = 0; i < 5; i++) {
+            out[i*4]   = uint8_t(h[i] >> 24);
+            out[i*4+1] = uint8_t(h[i] >> 16);
+            out[i*4+2] = uint8_t(h[i] >> 8);
+            out[i*4+3] = uint8_t(h[i]);
+        }
+    }
+};
+
+std::string b64encode(const uint8_t* d, size_t n) {
+    static const char* T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    for (size_t i = 0; i < n; i += 3) {
+        uint32_t v = uint32_t(d[i]) << 16;
+        if (i + 1 < n) v |= uint32_t(d[i+1]) << 8;
+        if (i + 2 < n) v |= d[i+2];
+        out += T[(v >> 18) & 63];
+        out += T[(v >> 12) & 63];
+        out += i + 1 < n ? T[(v >> 6) & 63] : '=';
+        out += i + 2 < n ? T[v & 63] : '=';
+    }
+    return out;
+}
+
+std::string ws_accept_key(const std::string& key) {
+    Sha1 s;
+    std::string cat = key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    s.add(reinterpret_cast<const uint8_t*>(cat.data()), cat.size());
+    uint8_t dig[20];
+    s.finish(dig);
+    return b64encode(dig, 20);
+}
+
+/* websocket job states */
+enum WsState {
+    WS_CONNECTING = 1,   /* curl connect-only in flight        */
+    WS_HS_SEND    = 2,   /* writing the upgrade request        */
+    WS_HS_RECV    = 3,   /* reading the 101 response           */
+    WS_STREAM     = 4,   /* framed websocket traffic           */
+    WS_DRAIN      = 5,   /* close handshake — flush then die   */
+};
+
 struct Job {
     CURL* easy = nullptr;
     curl_slist* hdrs = nullptr;
@@ -93,6 +183,20 @@ struct Job {
     bool feed_end = false;
     bool read_paused = false;
     bool streaming_body = false;
+
+    /* websocket extension — kind 1 jobs live here after the
+       connect-only curl phase completes */
+    int kind = 0;              /* 0 = http transfer, 1 = websocket */
+    int ws_state = 0;
+    curl_socket_t ws_sock = CURL_SOCKET_BAD;
+    std::string ws_outq;       /* outbound bytes (handshake, frames) */
+    std::vector<uint8_t> ws_inbuf;   /* unparsed inbound bytes  */
+    std::vector<uint8_t> ws_msgbuf;  /* fragmentation reassembly */
+    uint8_t ws_msg_opcode = 0;
+    std::string ws_hsbuf;      /* upgrade response capture      */
+    std::string ws_key;        /* Sec-WebSocket-Key we sent     */
+    uint64_t ws_deadline_ms = 0;
+    bool ws_ready_sent = false;
 };
 
 std::unordered_map<uint32_t, Job> jobs;
@@ -317,6 +421,10 @@ void handle_submit(uint32_t id, const uint8_t* p, uint32_t len) {
     }
 }
 
+void handle_ws_connect(uint32_t id, const uint8_t* p, uint32_t len);
+void handle_ws_send(uint32_t id, const uint8_t* p, uint32_t len);
+void handle_ws_close(uint32_t id);
+
 void handle_frame(uint16_t type, uint32_t id, const uint8_t* p,
                   uint32_t len) {
     switch (type) {
@@ -343,6 +451,15 @@ void handle_frame(uint16_t type, uint32_t id, const uint8_t* p,
         }
         break;
     }
+    case NETD_MSG_WS_CONNECT:
+        handle_ws_connect(id, p, len);
+        break;
+    case NETD_MSG_WS_SEND:
+        handle_ws_send(id, p, len);
+        break;
+    case NETD_MSG_WS_CLOSE:
+        handle_ws_close(id);
+        break;
     case NETD_MSG_ABORT:
         drop_job(id);
         break;
@@ -377,6 +494,277 @@ void process_rx() {
     }
 }
 
+/* ---------------------------------------------------------------- */
+/* websocket machinery                                               */
+/* ---------------------------------------------------------------- */
+
+uint64_t now_ms() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return uint64_t(ts.tv_sec) * 1000 + uint64_t(ts.tv_nsec) / 1000000;
+}
+
+void ws_close_job(Job& j, uint32_t id, int32_t reason) {
+    /* drop the socket, queue WS_CLOSED, mark for retirement */
+    if (j.ws_sock != CURL_SOCKET_BAD) {
+        close(int(j.ws_sock));
+        j.ws_sock = CURL_SOCKET_BAD;
+    }
+    int32_t r = reason;
+    queue_frame(NETD_MSG_WS_CLOSED, id, &r, sizeof(r));
+    j.done_sent = true;  /* reuse the retirement path */
+    j.ws_state = 0;
+}
+
+/* reassemble/parse inbound frames; emit WS_DATA per complete
+   message; answer pings; handle close. */
+void ws_parse(Job& j, uint32_t id) {
+    namespace ws = tether::automation::ws;
+    for (;;) {
+        if (j.ws_inbuf.size() > 256 * 1024) {
+            ws_close_job(j, id, -3);   /* buffer cap overflow */
+            return;
+        }
+        ws::FrameHeader h;
+        if (!ws::parseFrameHeader(j.ws_inbuf.data(), j.ws_inbuf.size(), h))
+            return;   /* incomplete header */
+        if (j.ws_inbuf.size() < h.headerLen + h.payloadLen)
+            return;   /* incomplete payload */
+        const uint8_t* pl = j.ws_inbuf.data() + h.headerLen;
+        std::vector<uint8_t> payload(pl, pl + h.payloadLen);
+        /* extract mask key if present (server frames must not be
+           masked, but tolerate) */
+        if (h.masked) {
+            uint8_t mk[4];
+            memcpy(mk, j.ws_inbuf.data() + h.headerLen - 4, 4);
+            ws::applyMask(payload.data(), payload.size(), mk);
+        }
+        j.ws_inbuf.erase(j.ws_inbuf.begin(),
+                         j.ws_inbuf.begin() + ptrdiff_t(h.headerLen + h.payloadLen));
+
+        switch (h.opcode) {
+        case ws::OP_PING: {
+            uint8_t mk[4];
+            int ur = open("/dev/urandom", 0);
+            if (ur >= 0) { read(ur, mk, 4); close(ur); }
+            auto pong = ws::encodeFrame(ws::OP_PONG, payload.data(),
+                                        payload.size(), mk);
+            j.ws_outq.append((const char*)pong.data(), pong.size());
+            break;
+        }
+        case ws::OP_PONG:
+            break;
+        case ws::OP_CLOSE: {
+            /* echo the close and tear down */
+            uint8_t mk[4] = {0x42, 0x42, 0x42, 0x42};
+            auto cc = ws::encodeFrame(ws::OP_CLOSE, payload.data(),
+                                      payload.size(), mk);
+            j.ws_outq.append((const char*)cc.data(), cc.size());
+            ws_close_job(j, id, 0);
+            return;
+        }
+        case ws::OP_TEXT:
+        case ws::OP_BIN:
+        case ws::OP_CONT: {
+            if (h.opcode != ws::OP_CONT) {
+                j.ws_msg_opcode = h.opcode;
+                j.ws_msgbuf.clear();
+            }
+            j.ws_msgbuf.insert(j.ws_msgbuf.end(), payload.begin(), payload.end());
+            if (j.ws_msgbuf.size() > 64 * 1024) {
+                ws_close_job(j, id, -3);
+                return;
+            }
+            if (h.fin) {
+                /* complete message: u8 opcode + payload */
+                std::vector<uint8_t> out;
+                out.push_back(j.ws_msg_opcode);
+                out.insert(out.end(), j.ws_msgbuf.begin(), j.ws_msgbuf.end());
+                queue_frame(NETD_MSG_WS_DATA, id, out.data(), (uint32_t)out.size());
+                j.ws_msgbuf.clear();
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+}
+
+/* drive one ws job's socket io — called every loop iteration */
+void ws_pump(Job& j, uint32_t id) {
+    if (j.ws_sock == CURL_SOCKET_BAD) return;
+    /* handshake/write path: flush outq nonblocking */
+    while (!j.ws_outq.empty()) {
+        ssize_t n = send(int(j.ws_sock), j.ws_outq.data(), j.ws_outq.size(), MSG_DONTWAIT);
+        if (n < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+            ws_close_job(j, id, -4);
+            return;
+        }
+        j.ws_outq.erase(0, size_t(n));
+    }
+    /* read path */
+    uint8_t buf[8192];
+    for (int it = 0; it < 8; it++) {
+        ssize_t n = recv(int(j.ws_sock), buf, sizeof(buf), MSG_DONTWAIT);
+        if (n == 0) {
+            ws_close_job(j, id, -5);   /* peer EOF */
+            return;
+        }
+        if (n < 0) {
+            if (errno != EAGAIN && errno != EWOULDBLOCK)
+                ws_close_job(j, id, -4);
+            break;
+        }
+        if (j.ws_state == WS_HS_RECV) {
+            j.ws_hsbuf.append((const char*)buf, size_t(n));
+            if (j.ws_hsbuf.size() > 16384) {
+                ws_close_job(j, id, -6);
+                return;
+            }
+            auto eoh = j.ws_hsbuf.find("\r\n\r\n");
+            if (eoh != std::string::npos) {
+                /* validate 101 + accept digest */
+                bool ok = j.ws_hsbuf.rfind("HTTP/1.1 101", 0) == 0 ||
+                          j.ws_hsbuf.find(" 101") != std::string::npos;
+                std::string expect = ws_accept_key(j.ws_key);
+                bool accept_ok = j.ws_hsbuf.find(expect) != std::string::npos;
+                if (!ok || !accept_ok) {
+                    ws_close_job(j, id, -7);
+                    return;
+                }
+                /* WS_READY: rc 0 + header blob */
+                std::vector<uint8_t> out(4);
+                int32_t rc = 0;
+                memcpy(out.data(), &rc, 4);
+                uint32_t hl = uint32_t(eoh + 4);
+                uint8_t lenb[4];
+                memcpy(lenb, &hl, 4);
+                out.insert(out.end(), lenb, lenb + 4);
+                out.insert(out.end(), j.ws_hsbuf.begin(),
+                           j.ws_hsbuf.begin() + ptrdiff_t(eoh + 4));
+                queue_frame(NETD_MSG_WS_READY, id, out.data(), (uint32_t)out.size());
+                j.ws_ready_sent = true;
+                j.ws_state = WS_STREAM;
+                /* leftover bytes after the upgrade response are
+                   already frame data */
+                j.ws_inbuf.insert(j.ws_inbuf.end(),
+                                  j.ws_hsbuf.begin() + ptrdiff_t(eoh + 4),
+                                  j.ws_hsbuf.end());
+                j.ws_hsbuf.clear();
+                ws_parse(j, id);
+            }
+        } else if (j.ws_state == WS_STREAM) {
+            j.ws_inbuf.insert(j.ws_inbuf.end(), buf, buf + n);
+            ws_parse(j, id);
+        }
+    }
+    /* handshake timeout */
+    if (j.ws_state == WS_HS_RECV && j.ws_deadline_ms && now_ms() > j.ws_deadline_ms) {
+        ws_close_job(j, id, -8);
+    }
+}
+
+/* handle WS_CONNECT: start a connect-only curl transfer */
+void handle_ws_connect(uint32_t id, const uint8_t* p, uint32_t len) {
+    Job& j = jobs[id];
+    j = Job{};
+    j.kind = 1;
+    if (len < 6) {
+        int32_t r = -1;
+        queue_frame(NETD_MSG_WS_READY, id, &r, sizeof(r));
+        j.done_sent = true;
+        return;
+    }
+    uint32_t timeout_ms;
+    memcpy(&timeout_ms, p, 4);
+    uint16_t ulen;
+    memcpy(&ulen, p + 4, 2);
+    if (size_t(len) < 6 + ulen + 4) {
+        int32_t r = -1;
+        queue_frame(NETD_MSG_WS_READY, id, &r, sizeof(r));
+        j.done_sent = true;
+        return;
+    }
+    std::string url((const char*)p + 6, ulen);
+    uint32_t hlen;
+    memcpy(&hlen, p + 6 + ulen, 4);
+    std::string hdrs;
+    if (size_t(len) >= 6 + ulen + 4 + hlen)
+        hdrs.assign((const char*)p + 6 + ulen + 4, hlen);
+
+    /* rewrite scheme for the connect-only transfer */
+    std::string curl_url = url;
+    if (curl_url.rfind("ws://", 0) == 0) curl_url = "http://" + curl_url.substr(5);
+    else if (curl_url.rfind("wss://", 0) == 0) curl_url = "https://" + curl_url.substr(6);
+
+    /* parse host/path for the upgrade request */
+    std::string rest = url;
+    auto scheme = rest.find("://");
+    if (scheme != std::string::npos) rest = rest.substr(scheme + 3);
+    std::string hostport = rest;
+    std::string path = "/";
+    auto slash = rest.find('/');
+    if (slash != std::string::npos) {
+        hostport = rest.substr(0, slash);
+        path = rest.substr(slash);
+    }
+
+    /* random client key */
+    uint8_t keyb[16];
+    int ur = open("/dev/urandom", 0);
+    if (ur >= 0) { read(ur, keyb, 16); close(ur); }
+    j.ws_key = b64encode(keyb, 16);
+
+    /* compose the upgrade request */
+    std::string hs = "GET " + path + " HTTP/1.1\r\nHost: " + hostport +
+        "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " +
+        j.ws_key + "\r\nSec-WebSocket-Version: 13\r\n";
+    if (!hdrs.empty()) {
+        hs += hdrs;
+        if (hs.back() != '\n') hs += "\r\n";
+    }
+    hs += "\r\n";
+    j.ws_outq = hs;
+    j.ws_state = WS_CONNECTING;
+    j.ws_deadline_ms = now_ms() + (timeout_ms ? timeout_ms : 10000);
+
+    j.easy = curl_easy_init();
+    curl_easy_setopt(j.easy, CURLOPT_URL, curl_url.c_str());
+    curl_easy_setopt(j.easy, CURLOPT_CONNECT_ONLY, 1L);
+    curl_easy_setopt(j.easy, CURLOPT_CONNECTTIMEOUT_MS,
+                     long(timeout_ms ? timeout_ms : 10000));
+    curl_easy_setopt(j.easy, CURLOPT_NOSIGNAL, 1L);
+    curl_multi_add_handle(multi, j.easy);
+}
+
+/* handle WS_SEND: u8 opcode + payload — mask and enqueue */
+void handle_ws_send(uint32_t id, const uint8_t* p, uint32_t len) {
+    auto it = jobs.find(id);
+    if (it == jobs.end() || it->second.ws_state != WS_STREAM || len < 1) return;
+    Job& j = it->second;
+    uint8_t mk[4];
+    int ur = open("/dev/urandom", 0);
+    if (ur >= 0) { read(ur, mk, 4); close(ur); }
+    namespace ws = tether::automation::ws;
+    auto f = ws::encodeFrame(p[0], p + 1, len - 1, mk);
+    j.ws_outq.append((const char*)f.data(), f.size());
+}
+
+void handle_ws_close(uint32_t id) {
+    auto it = jobs.find(id);
+    if (it == jobs.end()) return;
+    Job& j = it->second;
+    namespace ws = tether::automation::ws;
+    uint8_t mk[4] = {0x11, 0x22, 0x33, 0x44};
+    auto f = ws::encodeFrame(ws::OP_CLOSE, nullptr, 0, mk);
+    j.ws_outq.append((const char*)f.data(), f.size());
+    /* flush happens in pump; close after send — mark draining via
+       immediate close since our outq is small */
+    ws_close_job(j, id, 0);
+}
+
 } /* namespace */
 
 int main(int argc, char** argv) {
@@ -400,6 +788,8 @@ int main(int argc, char** argv) {
            feed has no socket event to wake us, and a 100ms floor
            multiplies into seconds of scan-visible latency */
         int timeout_ms = jobs.empty() ? 100 : 2;
+        for (auto& kv : jobs)
+            if (kv.second.kind == 1 && !kv.second.ws_outq.empty()) timeout_ms = 0;
         long ct = 0;
         if (curl_multi_timeout(multi, &ct) == CURLM_OK && ct >= 0) {
             int cap = jobs.empty() ? 100 : 2;
@@ -422,6 +812,13 @@ int main(int argc, char** argv) {
             if (FD_ISSET(f, &cr)) ev |= POLLIN;
             if (FD_ISSET(f, &cw)) ev |= POLLOUT;
             if (ev) pfds[np++] = { f, ev, 0 };
+        }
+        for (auto& kv : jobs) {
+            if (kv.second.kind == 1 && kv.second.ws_sock != CURL_SOCKET_BAD && np < 64) {
+                short ev = POLLIN;
+                if (!kv.second.ws_outq.empty()) ev |= POLLOUT;
+                pfds[np++] = { int(kv.second.ws_sock), ev, 0 };
+            }
         }
         int pr = poll(pfds, np, timeout_ms);
         if (pr < 0 && errno != EINTR) break;
@@ -448,6 +845,36 @@ int main(int argc, char** argv) {
             if (msg->msg != CURLMSG_DONE) continue;
             for (auto& kv : jobs) {
                 if (kv.second.easy != msg->easy_handle) continue;
+                if (kv.second.kind == 1) {
+                    /* websocket: the connect-only transfer finished —
+                       extract the socket and leave curl entirely */
+                    kv.second.result = int(msg->data.result);
+                    curl_socket_t sk = CURL_SOCKET_BAD;
+                    curl_easy_getinfo(kv.second.easy, CURLINFO_ACTIVESOCKET, &sk);
+                    /* curl_easy_cleanup closes the active socket
+                       even after CONNECT_ONLY — dup it first so the
+                       ws side owns its fd outright */
+                    curl_socket_t owned = CURL_SOCKET_BAD;
+                    if (sk != CURL_SOCKET_BAD) {
+                        int d = dup(int(sk));
+                        if (d >= 0) owned = curl_socket_t(d);
+                    }
+                    curl_multi_remove_handle(multi, kv.second.easy);
+                    curl_easy_cleanup(kv.second.easy);
+                    sk = owned;
+                    kv.second.easy = nullptr;
+                    if (kv.second.result != 0 || sk == CURL_SOCKET_BAD) {
+                        int32_t r = kv.second.result ? -kv.second.result : -2;
+                        queue_frame(NETD_MSG_WS_READY, kv.first, &r, sizeof(r));
+                        kv.second.done_sent = true;
+                        kv.second.ws_state = 0;
+                    } else {
+                        kv.second.ws_sock = sk;
+                        kv.second.ws_state = WS_HS_RECV;  /* outq flush is in pump */
+                        kv.second.ws_deadline_ms = now_ms() + 10000;
+                    }
+                    continue;
+                }
                 kv.second.finishing = true;
                 kv.second.result = int(msg->data.result);
                 curl_multi_remove_handle(multi, kv.second.easy);
@@ -455,6 +882,10 @@ int main(int argc, char** argv) {
             }
         }
         for (auto& kv : jobs) {
+            if (kv.second.kind == 1) {
+                ws_pump(kv.second, kv.first);
+                continue;
+            }
             emit_meta(kv.second, kv.first);
             drain_job(kv.second, kv.first);
         }
@@ -463,6 +894,10 @@ int main(int argc, char** argv) {
             if (it->second.done_sent) {
                 uint32_t id = it->first;
                 (void)id;
+                if (it->second.ws_sock != CURL_SOCKET_BAD) {
+                    close(int(it->second.ws_sock));
+                    it->second.ws_sock = CURL_SOCKET_BAD;
+                }
                 if (it->second.easy) {
                     curl_easy_cleanup(it->second.easy);
                     it->second.easy = nullptr;

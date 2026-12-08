@@ -322,7 +322,8 @@ endif()
 # libcurl is available; the runtime degrades gracefully without it.
 if(TPLC_ENABLE_SMTP AND CURL_FOUND)
   add_executable(tplc-netd runtime/netd/netd_main.cpp)
-  target_include_directories(tplc-netd PRIVATE ${CMAKE_SOURCE_DIR}/runtime/netd)
+  target_include_directories(tplc-netd PRIVATE ${CMAKE_SOURCE_DIR}/runtime/netd
+    ${TETHER_DIR}/include)
   target_link_libraries(tplc-netd PRIVATE CURL::libcurl)
   target_compile_features(tplc-netd PRIVATE cxx_std_20)
 endif()

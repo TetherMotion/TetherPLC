@@ -35,12 +35,28 @@ enum netd_msg {
     NETD_MSG_ABORT     = 5,   /* no payload                         */
     NETD_MSG_CREDIT    = 6,   /* u32 additional download bytes      */
 
+    NETD_MSG_WS_CONNECT = 7,  /* u32 timeout + u16 ulen + url + u32 hlen + hdrs */
+    NETD_MSG_WS_SEND    = 8,  /* u8 opcode + payload bytes            */
+    NETD_MSG_WS_CLOSE   = 9,  /* u16 code (optional)                  */
+
     NETD_MSG_HELLO_ACK = 16,  /* u32 abi_version                    */
     NETD_MSG_META      = 17,  /* u32 http_code + u32 hlen + hdrs    */
     NETD_MSG_DATA      = 18,  /* raw response-body bytes            */
     NETD_MSG_DONE      = 19,  /* i32 result + i32 err + u32 code    */
     NETD_MSG_REJECT    = 20,  /* i32 reason (job never started)     */
+    NETD_MSG_WS_READY  = 21,  /* i32 rc + u32 hlen + upgrade headers */
+    NETD_MSG_WS_DATA   = 22,  /* u8 opcode + payload bytes          */
+    NETD_MSG_WS_CLOSED = 23,  /* i32 reason: 0 peer-close, <0 error */
 };
+
+/* Websocket jobs share the http job id space.  Lifecycle:
+ * WS_CONNECT -> WS_READY(rc) -> WS_DATA both ways -> WS_CLOSED.
+ * netd answers ping control frames itself, reassembles fragmented
+ * messages (WS_DATA carries complete messages), masks outbound
+ * client frames per RFC6455, and enforces a 64KiB per-message /
+ * 256KiB per-connection inbound buffer cap (overflow closes the
+ * connection with reason -3).  ws:// and wss:// both supported —
+ * TLS terminates inside the helper. */
 
 /* SUBMIT payload (all integers little-endian):
  *   u32 timeout_ms
