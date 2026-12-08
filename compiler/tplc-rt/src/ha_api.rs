@@ -774,7 +774,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_HaApi(this: *mut u8, ctx: *mut u8) -> i32 
             wu32(this.add(HA_ERRID), ERR_NOSERVICE);
             return 0;
         }
-        return ha_ws(this, net5, now);
+        return ha_ws(this, ctx, now);
     }
     ha_rest(this, ctx, now, op, exec, last)
 }
@@ -1124,6 +1124,55 @@ unsafe fn finish(this: *mut u8) {
 /* OP5 — persistent /api/websocket subscription                        */
 /* ------------------------------------------------------------------ */
 
+/* tplc-ws service access — the vtable is the out-of-sandbox
+   transport; layout mirrors include/tplc/tplc_ws.h */
+pub(crate) const WS_SVC_CONNECT: usize = 16;
+pub(crate) const WS_SVC_INFO: usize = 24;
+pub(crate) const WS_SVC_SEND: usize = 32;
+pub(crate) const WS_SVC_RECV: usize = 40;
+#[allow(dead_code)]
+pub(crate) const WS_SVC_CLOSE: usize = 48;
+pub(crate) const WS_SVC_ABORT: usize = 56;
+
+pub(crate) unsafe fn ws_service(ctx: *const u8) -> *const u8 {
+    let svcs = (ctx.add(CTX_SVC) as *const *const u8).read();
+    if svcs.is_null() {
+        return core::ptr::null();
+    }
+    let host = (svcs.add(SVC_HOST) as *const *mut u8).read();
+    let gs = core::mem::transmute::<usize, unsafe extern "C" fn(*mut u8, *const u8, u32) -> *mut u8>(
+        (svcs.add(SVC_GET_SERVICE) as *const usize).read(),
+    );
+    gs(host, c"tplc-ws".as_ptr() as *const u8, 7) as *const u8
+}
+
+#[inline]
+pub(crate) unsafe fn wsfn(svc: *const u8, off: usize) -> usize {
+    (svc.add(off) as *const usize).read()
+}
+
+pub(crate) type FWsConnect = unsafe extern "C" fn(*const u8, *const u8, *const u8, u32, *mut u32) -> i32;
+pub(crate) type FWsInfo = unsafe extern "C" fn(*const u8, u32, *mut u8) -> i32;
+pub(crate) type FWsSend = unsafe extern "C" fn(*const u8, u32, u32, *const u8, u32) -> i32;
+pub(crate) type FWsRecv = unsafe extern "C" fn(*const u8, u32, *mut u32, *mut u8, u32, *mut u32) -> i32;
+pub(crate) type FWsAbort = unsafe extern "C" fn(*const u8, u32) -> i32;
+
+/// ws teardown through the service — mirrors ws_fail but drops the
+/// tplc-ws handle instead of a raw net handle.
+unsafe fn ws_fail_svc(this: *mut u8, svc: *const u8, now: i64, code: u32) {
+    let h = ru32(this.add(HA_HANDLE));
+    if h != 0 && !svc.is_null() {
+        let f: FWsAbort = core::mem::transmute(wsfn(svc, WS_SVC_ABORT));
+        f(svc, h);
+        wu32(this.add(HA_HANDLE), 0);
+    }
+    wi32(this.add(HA_WSSTATE), WS_IDLE);
+    wb(this.add(HA_BUSY), false);
+    wu32(this.add(HA_ERRID), code);
+    /* reconnect backoff: idle for a cycle before re-arming */
+    wi(this.add(HA_NEXT), now.saturating_add(2_000_000_000));
+}
+
 /* ws states */
 const WS_IDLE: i32 = 0;
 const WS_CONNECT: i32 = 1;
@@ -1398,13 +1447,30 @@ unsafe fn ws_fail(this: *mut u8, net: *const u8, now: i64, code: u32) {
 }
 
 /// OP5 driver — level-triggered: EXEC high maintains the subscription.
-unsafe fn ha_ws(this: *mut u8, net: *const u8, now: i64) -> i32 {
+unsafe fn ha_ws(this: *mut u8, ctx: *mut u8, now: i64) -> i32 {
+    /* out-of-sandbox websocket transport: the whole RFC6455 layer
+       (upgrade, framing, ping/pong, TLS) lives in tplc-netd — this
+       state machine carries only the HA protocol: auth, subscribe,
+       event extraction.  `net` is unused now (kept for the shared
+       signature). */
     wb(this.add(HA_EVENT), false);
     let exec = rb(this.add(HA_EXEC));
     let wsst = ri32(this.add(HA_WSSTATE));
+
+    let svc = ws_service(ctx);
+    if svc.is_null() {
+        wu32(this.add(HA_ERRID), ERR_NOSERVICE);
+        return 0;
+    }
+
     if !exec {
         if wsst != WS_IDLE {
-            close_handle(net, this);
+            let h = ru32(this.add(HA_HANDLE));
+            if h != 0 {
+                let f: FWsAbort = core::mem::transmute(wsfn(svc, WS_SVC_ABORT));
+                f(svc, h);
+                wu32(this.add(HA_HANDLE), 0);
+            }
             wi32(this.add(HA_WSSTATE), WS_IDLE);
             wb(this.add(HA_BUSY), false);
         }
@@ -1415,28 +1481,71 @@ unsafe fn ha_ws(this: *mut u8, net: *const u8, now: i64) -> i32 {
         if now < ri(this.add(HA_NEXT)) {
             return 0; // backoff
         }
-        // arm a new connection
         wu32(this.add(HA_ERRID), 0);
-        wu32(this.add(HA_SENT), 0);
-        wu32(this.add(HA_RECVD), 0);
-        wu32(this.add(HA_CONSUMED), 0);
-        wi32(this.add(HA_HREND), 0);
-        let mut hostbuf = [0u8; 64];
-        let hn = scopy(this, HA_HOST, 63, hostbuf.as_mut_ptr());
+        /* compose the ws url: PATH overrides the suffix, HOST may
+           carry a scheme for wss endpoints */
+        let mut url = [0u8; 256];
+        let mut ul = 0usize;
+        let hn = slen(this, HA_HOST, 63);
         if hn == 0 {
             wu32(this.add(HA_ERRID), ERR_PARAM);
             wi(this.add(HA_NEXT), now.saturating_add(5_000_000_000));
             return 0;
         }
-        *hostbuf.as_mut_ptr().add(hn) = 0;
-        let mut port = ru32(this.add(HA_PORT)) as u16;
-        if port == 0 {
-            port = 8123;
+        let mut hbuf = [0u8; 64];
+        core::ptr::copy_nonoverlapping(this.add(HA_HOST + 1), hbuf.as_mut_ptr(), hn);
+        let has_scheme = hn >= 3 && {
+            let hs = core::slice::from_raw_parts(hbuf.as_ptr(), hn);
+            hs.windows(3).any(|w| w == b"://")
+        };
+        let ucat = |url: &mut [u8; 256], ul: &mut usize, s: &[u8]| {
+            if *ul + s.len() < url.len() {
+                core::ptr::copy_nonoverlapping(s.as_ptr(), url.as_mut_ptr().add(*ul), s.len());
+                *ul += s.len();
+            }
+        };
+        if has_scheme {
+            ucat(&mut url, &mut ul, &hbuf[..hn]);
+        } else {
+            ucat(&mut url, &mut ul, b"ws://");
+            ucat(&mut url, &mut ul, &hbuf[..hn]);
+            ucat(&mut url, &mut ul, b":");
+            let mut port = ru32(this.add(HA_PORT));
+            if port == 0 {
+                port = 8123;
+            }
+            let mut digits = [0u8; 8];
+            let mut nd = 0usize;
+            let mut v = port;
+            while v > 0 && nd < 8 {
+                digits[nd] = b'0' + (v % 10) as u8;
+                v /= 10;
+                nd += 1;
+            }
+            let mut pb = [0u8; 8];
+            let mut pl2 = 0usize;
+            while nd > 0 {
+                nd -= 1;
+                pb[pl2] = digits[nd];
+                pl2 += 1;
+            }
+            ucat(&mut url, &mut ul, &pb[..pl2]);
         }
+        let pln = slen(this, HA_PATH, 63);
+        if pln > 0 {
+            let mut t = [0u8; 64];
+            core::ptr::copy_nonoverlapping(this.add(HA_PATH + 1), t.as_mut_ptr(), pln);
+            ucat(&mut url, &mut ul, &t[..pln]);
+        } else {
+            ucat(&mut url, &mut ul, b"/api/websocket");
+        }
+
+        let tns = ri(this.add(HA_TIMEOUT));
+        let tms = if tns > 0 { (tns / 1_000_000) as u32 } else { 5000 };
         let mut out: u32 = 0;
-        let f: FNetConnect = core::mem::transmute(netfn(net, NET_TCP_CONNECT));
-        let rc = f(net, hostbuf.as_ptr(), port, &mut out);
-        if rc < 0 {
+        let f: FWsConnect = core::mem::transmute(wsfn(svc, WS_SVC_CONNECT));
+        let rc = f(svc, url.as_ptr(), core::ptr::null(), tms, &mut out);
+        if rc != 0 {
             wu32(this.add(HA_ERRID), ERR_CONNECT);
             wi(this.add(HA_NEXT), now.saturating_add(2_000_000_000));
             return 0;
@@ -1444,107 +1553,51 @@ unsafe fn ha_ws(this: *mut u8, net: *const u8, now: i64) -> i32 {
         wu32(this.add(HA_HANDLE), out);
         wi32(this.add(HA_WSSTATE), WS_CONNECT);
         wb(this.add(HA_BUSY), true);
-        let to = ri(this.add(HA_TIMEOUT));
         wi(
             this.add(HA_DEADLINE),
-            now.saturating_add(if to > 0 { to } else { 5_000_000_000 }),
+            now.saturating_add(if tns > 0 { tns } else { 5_000_000_000 }),
         );
         return 0;
     }
 
-    // setup-phase deadline
+    /* setup-phase deadline */
     if wsst != WS_STREAM && now > ri(this.add(HA_DEADLINE)) {
-        ws_fail(this, net, now, ERR_TIMEOUT);
+        ws_fail_svc(this, svc, now, ERR_TIMEOUT);
         return 0;
     }
 
+    /* poll transport state */
+    let h = ru32(this.add(HA_HANDLE));
+    let mut info = [0u8; 32];
+    let fi: FWsInfo = core::mem::transmute(wsfn(svc, WS_SVC_INFO));
+    if fi(svc, h, info.as_mut_ptr()) != 0 {
+        ws_fail_svc(this, svc, now, ERR_IO);
+        return 0;
+    }
+    let st = ri32(info.as_ptr());
+    if st == 3 {
+        /* transport error */
+        ws_fail_svc(this, svc, now, ERR_CONNECT);
+        return 0;
+    }
+    if st == 2 {
+        /* closed underneath us */
+        ws_fail_svc(this, svc, now, ERR_IO);
+        return 0;
+    }
+
+    /* helper: drain one inbound message into scratch; returns the
+       service rc and writes the true message length to lenout */
+    let recv_one = |this: *mut u8, buf: *mut u8, cap: usize, lenout: &mut u32| -> i32 {
+        let mut op: u32 = 0;
+        let fr: FWsRecv = core::mem::transmute(wsfn(svc, WS_SVC_RECV));
+        fr(svc, ru32(this.add(HA_HANDLE)), &mut op, buf, cap as u32, lenout)
+    };
+
     match wsst {
         WS_CONNECT => {
-            let f: FNetConnectPoll = core::mem::transmute(netfn(net, NET_TCP_CONNECT_POLL));
-            match f(net, ru32(this.add(HA_HANDLE))) {
-                0 => {
-                    // build the upgrade request into __req
-                    let mut w = ReqW {
-                        buf: this.add(HA_REQ),
-                        len: 0,
-                        ok: true,
-                    };
-                    w.raw(b"GET ");
-                    let pl = slen(this, HA_PATH, 63);
-                    if pl > 0 {
-                        w.ststr(this, HA_PATH, 63);
-                    } else {
-                        w.raw(b"/api/websocket");
-                    }
-                    w.raw(b" HTTP/1.1\r\nHost: ");
-                    w.ststr(this, HA_HOST, 63);
-                    w.raw(b"\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n");
-                    if !w.ok {
-                        ws_fail(this, net, now, ERR_BUFFER);
-                        return 0;
-                    }
-                    wu32(this.add(HA_RLEN), w.len as u32);
-                    wu32(this.add(HA_SENT), 0);
-                    wi32(this.add(HA_WSSTATE), WS_UPGRADE_SEND);
-                }
-                -7 => {}
-                _e => ws_fail(this, net, now, ERR_CONNECT),
-            }
-        }
-        WS_UPGRADE_SEND | WS_AUTH_SEND | WS_SUB_SEND => {
-            match ws_flush(this, net) {
-                0 => {
-                    wu32(this.add(HA_SENT), 0);
-                    wu32(this.add(HA_RECVD), 0);
-                    wu32(this.add(HA_CONSUMED), 0);
-                    wi32(
-                        this.add(HA_WSSTATE),
-                        if wsst == WS_UPGRADE_SEND {
-                            WS_UPGRADE_RECV
-                        } else if wsst == WS_AUTH_SEND {
-                            WS_AUTH_RECV
-                        } else {
-                            WS_SUB_RECV
-                        },
-                    );
-                }
-                -7 => {}
-                _e => ws_fail(this, net, now, ERR_IO),
-            }
-        }
-        WS_UPGRADE_RECV => {
-            match ws_fill(this, net) {
-                -1 => {
-                    ws_fail(this, net, now, ERR_IO);
-                    return 0;
-                }
-                -2 => {
-                    ws_fail(this, net, now, ERR_BUFFER);
-                    return 0;
-                }
-                _ => {}
-            }
-            let recvd = ru32(this.add(HA_RECVD)) as usize;
-            let he = header_end(this.add(HA_RESP), recvd);
-            if he > 0 {
-                // expect 101 in the status line
-                let ok = find_bytes(this.add(HA_RESP), (he as usize).min(64), b"101", 0) >= 0;
-                if !ok {
-                    ws_fail(this, net, now, ERR_HTTP);
-                    return 0;
-                }
-                // any bytes past the header belong to the frame stream
-                let tail = recvd - he as usize;
-                if tail > 0 {
-                    core::ptr::copy(
-                        this.add(HA_RESP).add(he as usize),
-                        this.add(HA_RESP),
-                        tail,
-                    );
-                }
-                wu32(this.add(HA_RECVD), tail as u32);
-                wu32(this.add(HA_CONSUMED), 0);
-                // send auth frame
+            if st == 1 {
+                /* upgrade complete — send auth */
                 let mut cmd = [0u8; 320];
                 let head = b"{\"type\":\"auth\",\"access_token\":\"";
                 let mut cl = 0usize;
@@ -1562,112 +1615,80 @@ unsafe fn ha_ws(this: *mut u8, net: *const u8, now: i64) -> i32 {
                 cmd[cl] = b'"';
                 cmd[cl + 1] = b'}';
                 cl += 2;
-                let flen = ws_encode_text(this, cmd.as_ptr(), cl);
-                if flen == 0 {
-                    ws_fail(this, net, now, ERR_BUFFER);
+                let fs: FWsSend = core::mem::transmute(wsfn(svc, WS_SVC_SEND));
+                if fs(svc, h, 1, cmd.as_ptr(), cl as u32) != 0 {
+                    ws_fail_svc(this, svc, now, ERR_IO);
                     return 0;
                 }
-                wu32(this.add(HA_RLEN), flen as u32);
-                wi32(this.add(HA_WSSTATE), WS_AUTH_SEND);
+                wi32(this.add(HA_WSSTATE), WS_AUTH_RECV);
             }
         }
         WS_AUTH_RECV | WS_SUB_RECV => {
-            match ws_fill(this, net) {
-                -1 => {
-                    ws_fail(this, net, now, ERR_IO);
-                    return 0;
+            let mut msg = [0u8; 2048];
+            loop {
+                let mut mlen: u32 = 0;
+                let rc = recv_one(this, msg.as_mut_ptr(), msg.len(), &mut mlen);
+                if rc != 0 {
+                    break;
                 }
-                -2 => {
-                    ws_fail(this, net, now, ERR_BUFFER);
-                    return 0;
-                }
-                _ => {}
-            }
-            if let Some((opcode, hlen, plen, flen)) = ws_frame(this) {
-                let base = ru32(this.add(HA_CONSUMED)) as usize;
-                let p = this.add(HA_RESP).add(base + hlen);
-                if opcode == 8 {
-                    ws_fail(this, net, now, ERR_IO);
-                    return 0;
-                }
-                if opcode == 1 || opcode == 0 {
-                    let mut tbuf = [0u8; 16];
-                    let tn = json_field(p, plen, b"type", tbuf.as_mut_ptr(), 15);
-                    if wsst == WS_AUTH_RECV {
-                        let okk = tn == 7 && matches_ci(&tbuf[..7], b"auth_ok");
-                        if !okk {
-                            ws_fail(this, net, now, ERR_HTTP);
-                            return 0;
-                        }
-                        // subscribe to state_changed
-                        let mut cmd = [0u8; 96];
-                        let body = b"{\"id\":1,\"type\":\"subscribe_events\",\"event_type\":\"state_changed\"}";
-                        core::ptr::copy_nonoverlapping(body.as_ptr(), cmd.as_mut_ptr(), body.len());
-                        let flen2 = ws_encode_text(this, cmd.as_ptr(), body.len());
-                        if flen2 == 0 {
-                            ws_fail(this, net, now, ERR_BUFFER);
-                            return 0;
-                        }
-                        wu32(this.add(HA_RLEN), flen2 as u32);
-                        wu32(this.add(HA_SENT), 0);
-                        wi32(this.add(HA_WSSTATE), WS_SUB_SEND);
-                        wi32(this.add(HA_WSID), 1);
-                    } else {
-                        // subscribe result — accept any result frame
-                        wi32(this.add(HA_WSSTATE), WS_STREAM);
-                        wi32(this.add(HA_HTTPCODE), 101);
-                        // streaming liveness timestamp
-                        wi(this.add(HA_DEADLINE), now);
+                let scanlen = (mlen as usize).min(msg.len());
+                let mut tbuf = [0u8; 16];
+                let tn = json_field(msg.as_ptr(), scanlen, b"type", tbuf.as_mut_ptr(), 15);
+                if wsst == WS_AUTH_RECV {
+                    /* HA pushes {"type":"auth_required"} as a greeting
+                       before the verdict — skip anything that is not
+                       the auth reply itself */
+                    let okk = tn == 7 && matches_ci(&tbuf[..7], b"auth_ok");
+                    let bad = tn == 12 && matches_ci(&tbuf[..12], b"auth_invalid");
+                    if bad {
+                        ws_fail_svc(this, svc, now, ERR_HTTP);
+                        return 0;
                     }
+                    if !okk {
+                        break;
+                    }
+                    let body = b"{\"id\":1,\"type\":\"subscribe_events\",\"event_type\":\"state_changed\"}";
+                    let fs: FWsSend = core::mem::transmute(wsfn(svc, WS_SVC_SEND));
+                    if fs(svc, h, 1, body.as_ptr(), body.len() as u32) != 0 {
+                        ws_fail_svc(this, svc, now, ERR_IO);
+                        return 0;
+                    }
+                    wi32(this.add(HA_WSSTATE), WS_SUB_RECV);
+                    wi32(this.add(HA_WSID), 1);
+                } else {
+                    /* subscribe result — accept any result frame */
+                    wi32(this.add(HA_WSSTATE), WS_STREAM);
+                    wi32(this.add(HA_HTTPCODE), 101);
+                    wi(this.add(HA_DEADLINE), now);
                 }
-                wu32(
-                    this.add(HA_CONSUMED),
-                    (ru32(this.add(HA_CONSUMED)) as usize + flen) as u32,
-                );
+                /* one message per scan-phase is plenty — events are
+                   drained in WS_STREAM */
+                break;
             }
         }
         WS_STREAM => {
-            let added = ws_fill(this, net);
-            if added == -1 {
-                ws_fail(this, net, now, ERR_IO);
-                return 0;
-            }
-            if added == -2 {
-                ws_fail(this, net, now, ERR_BUFFER);
-                return 0;
-            }
-            if added > 0 {
-                wi(this.add(HA_DEADLINE), now);
-            }
-            // liveness: reconnect after 180 s of silence
-            if now.saturating_sub(ri(this.add(HA_DEADLINE))) > 180_000_000_000 {
-                ws_fail(this, net, now, ERR_TIMEOUT);
-                return 0;
-            }
-            // drain complete frames, bounded per scan
+            /* liveness: reconnect after 180 s of silence */
+            let mut got = false;
             let mut budget = 0;
             while budget < 4 {
-                match ws_frame(this) {
-                    None => break,
-                    Some((opcode, hlen, plen, flen)) => {
-                        let base = ru32(this.add(HA_CONSUMED)) as usize;
-                        let p = this.add(HA_RESP).add(base + hlen);
-                        match opcode {
-                            1 | 0 => ws_event(this, p, plen),
-                            9 => ws_pong(this, net, p, plen),
-                            8 => {
-                                ws_fail(this, net, now, ERR_IO);
-                                return 0;
-                            }
-                            _ => {}
-                        }
-                        wu32(
-                            this.add(HA_CONSUMED),
-                            (ru32(this.add(HA_CONSUMED)) as usize + flen) as u32,
-                        );
-                        budget += 1;
-                    }
+                let mut msg = [0u8; 2048];
+                let mut mlen: u32 = 0;
+                let rc = recv_one(this, msg.as_mut_ptr(), msg.len(), &mut mlen);
+                if rc != 0 {
+                    break;
                 }
+                got = true;
+                /* lenout truncation is accepted: state_changed events
+                   for PLC entities are small */
+                ws_event(this, msg.as_ptr(), (mlen as usize).min(msg.len()));
+                budget += 1;
+            }
+            if got {
+                wi(this.add(HA_DEADLINE), now);
+            }
+            if now.saturating_sub(ri(this.add(HA_DEADLINE))) > 180_000_000_000 {
+                ws_fail_svc(this, svc, now, ERR_TIMEOUT);
+                return 0;
             }
         }
         _ => {
@@ -1676,3 +1697,4 @@ unsafe fn ha_ws(this: *mut u8, net: *const u8, now: i64) -> i32 {
     }
     0
 }
+

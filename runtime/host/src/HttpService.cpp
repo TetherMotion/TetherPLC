@@ -44,6 +44,11 @@ HttpService* HttpService::self(void* p) {
     return static_cast<HttpService*>(p);
 }
 
+HttpService* HttpService::wsSelf(void* p) {
+    return reinterpret_cast<HttpService*>(
+        static_cast<char*>(p) - offsetof(HttpService, ws_svc_));
+}
+
 HttpService::HttpService(int fd, ClockFn clock, void* clock_ctx)
     : clock_(clock), clock_ctx_(clock_ctx), fd_(fd) {
     svc_.struct_size = sizeof(TplcHttpService);
@@ -66,6 +71,31 @@ HttpService::HttpService(int fd, ClockFn clock, void* clock_ctx)
     };
     svc_.http_abort = [](void* s, TplcHttpHandle h) {
         return self(s)->abort(s, h);
+    };
+
+    ws_svc_.struct_size = sizeof(TplcWsService);
+    ws_svc_.abi_version = TPLC_WS_ABI_VERSION;
+    ws_svc_.host = this;
+    ws_svc_.ws_connect = [](void* s, const char* u, const char* hd,
+                            uint32_t t, TplcWsHandle* o) {
+        return wsSelf(s)->wsConnect(s, u, hd, t, o);
+    };
+    ws_svc_.ws_info = [](void* s, TplcWsHandle h, TplcWsInfo* o) {
+        return wsSelf(s)->wsInfo(s, h, o);
+    };
+    ws_svc_.ws_send = [](void* s, TplcWsHandle h, uint32_t op,
+                         const uint8_t* b, uint32_t l) {
+        return wsSelf(s)->wsSend(s, h, op, b, l);
+    };
+    ws_svc_.ws_recv = [](void* s, TplcWsHandle h, uint32_t* op,
+                         uint8_t* b, uint32_t c, uint32_t* lo) {
+        return wsSelf(s)->wsRecv(s, h, op, b, c, lo);
+    };
+    ws_svc_.ws_close = [](void* s, TplcWsHandle h) {
+        return wsSelf(s)->wsClose(s, h);
+    };
+    ws_svc_.ws_abort = [](void* s, TplcWsHandle h) {
+        return wsSelf(s)->wsAbort(s, h);
     };
     if (fd_ >= 0) {
         int fl = fcntl(fd_, F_GETFL, 0);
@@ -111,6 +141,35 @@ void HttpService::flushTx() {
 
 void HttpService::handleFrame(uint16_t type, uint32_t id,
                               const uint8_t* p, uint32_t len) {
+    /* websocket job frames route by type — they share the id space
+       but never collide since ids come from one counter */
+    if (type == NETD_MSG_WS_READY || type == NETD_MSG_WS_DATA ||
+        type == NETD_MSG_WS_CLOSED) {
+        WsConn& c = ws_conns_[id];
+        if (type == NETD_MSG_WS_READY) {
+            int32_t rc = -1;
+            if (len >= 4) memcpy(&rc, p, 4);
+            if (rc == 0) {
+                c.state = TPLC_WS_ST_READY;
+            } else {
+                c.state = TPLC_WS_ST_ERROR;
+                c.error = rc;
+            }
+        } else if (type == NETD_MSG_WS_DATA) {
+            if (len >= 1 && c.rxq.size() < 256) {
+                uint32_t op = p[0];
+                c.rxq.push_back({op, std::vector<uint8_t>(p + 1, p + len)});
+            }
+        } else {  /* WS_CLOSED */
+            int32_t reason = 0;
+            if (len >= 4) memcpy(&reason, p, 4);
+            if (c.state != TPLC_WS_ST_ERROR) {
+                c.state = reason < 0 ? TPLC_WS_ST_ERROR : TPLC_WS_ST_CLOSED;
+                if (reason < 0) c.error = reason;
+            }
+        }
+        return;
+    }
     auto it = txns_.find(id);
     switch (type) {
     case NETD_MSG_META: {
@@ -355,6 +414,105 @@ int32_t HttpService::abort(void*, TplcHttpHandle h) {
     flushTx();
     txns_.erase(it);
     return TPLC_HTTP_OK;
+}
+
+/* ------------------------------------------------------------------ */
+/* websocket client ops — same netd link, disjoint ids                 */
+/* ------------------------------------------------------------------ */
+
+int32_t HttpService::wsConnect(void*, const char* url, const char* hdrs,
+                               uint32_t timeout_ms, TplcWsHandle* out) {
+    pump();
+    if (dead_ || fd_ < 0 || !url) return TPLC_WS_E_STATE;
+    /* frame: u32 timeout + u16 ulen + url + u32 hlen + hdrs */
+    const uint32_t ulen = (uint32_t)strlen(url);
+    const uint32_t hlen = hdrs ? (uint32_t)strlen(hdrs) : 0;
+    if (ulen > 1024 || hlen > 4096) return TPLC_WS_E_PARAM;
+    std::vector<uint8_t> pl;
+    auto put = [&](const void* d, size_t n) {
+        const uint8_t* b = (const uint8_t*)d;
+        pl.insert(pl.end(), b, b + n);
+    };
+    put(&timeout_ms, 4);
+    uint16_t u16 = (uint16_t)ulen;
+    put(&u16, 2);
+    put(url, ulen);
+    put(&hlen, 4);
+    if (hlen) put(hdrs, hlen);
+    uint32_t id = next_++;
+    WsConn c;
+    c.state = TPLC_WS_ST_CONNECTING;
+    ws_conns_[id] = std::move(c);
+    queueFrame(NETD_MSG_WS_CONNECT, id, pl.data(), (uint32_t)pl.size());
+    flushTx();
+    if (out) *out = id;
+    return TPLC_WS_OK;
+}
+
+int32_t HttpService::wsInfo(void*, TplcWsHandle h, TplcWsInfo* out) {
+    pump();
+    auto it = ws_conns_.find(h);
+    if (it == ws_conns_.end()) return TPLC_WS_E_STATE;
+    if (out) {
+        memset(out, 0, sizeof(*out));
+        out->state = it->second.state;
+        out->error = it->second.error;
+        out->rx_pending = (uint32_t)it->second.rxq.size();
+        out->tx_pending = it->second.tx_pending;
+    }
+    return TPLC_WS_OK;
+}
+
+int32_t HttpService::wsSend(void*, TplcWsHandle h, uint32_t opcode,
+                            const uint8_t* payload, uint32_t len) {
+    pump();
+    auto it = ws_conns_.find(h);
+    if (it == ws_conns_.end()) return TPLC_WS_E_STATE;
+    if (it->second.state != TPLC_WS_ST_READY) return TPLC_WS_E_STATE;
+    if (len > 60 * 1024) return TPLC_WS_E_PARAM;
+    std::vector<uint8_t> pl;
+    pl.push_back((uint8_t)opcode);
+    if (len && payload) pl.insert(pl.end(), payload, payload + len);
+    queueFrame(NETD_MSG_WS_SEND, h, pl.data(), (uint32_t)pl.size());
+    flushTx();
+    return TPLC_WS_OK;
+}
+
+int32_t HttpService::wsRecv(void*, TplcWsHandle h, uint32_t* opcode,
+                            uint8_t* buf, uint32_t cap, uint32_t* lenout) {
+    pump();
+    auto it = ws_conns_.find(h);
+    if (it == ws_conns_.end()) return TPLC_WS_E_STATE;
+    if (it->second.rxq.empty()) return TPLC_WS_E_NONE;
+    auto& front = it->second.rxq.front();
+    if (opcode) *opcode = front.first;
+    const uint32_t full = (uint32_t)front.second.size();
+    if (lenout) *lenout = full;
+    const uint32_t cp = full < cap ? full : cap;
+    if (cp && buf) memcpy(buf, front.second.data(), cp);
+    it->second.rxq.erase(it->second.rxq.begin());
+    return TPLC_WS_OK;
+}
+
+int32_t HttpService::wsClose(void*, TplcWsHandle h) {
+    pump();
+    auto it = ws_conns_.find(h);
+    if (it == ws_conns_.end()) return TPLC_WS_E_STATE;
+    queueFrame(NETD_MSG_WS_CLOSE, h, nullptr, 0);
+    flushTx();
+    return TPLC_WS_OK;
+}
+
+int32_t HttpService::wsAbort(void*, TplcWsHandle h) {
+    auto it = ws_conns_.find(h);
+    if (it == ws_conns_.end()) return TPLC_WS_OK;
+    if (it->second.state == TPLC_WS_ST_READY ||
+        it->second.state == TPLC_WS_ST_CONNECTING) {
+        queueFrame(NETD_MSG_WS_CLOSE, h, nullptr, 0);
+        flushTx();
+    }
+    ws_conns_.erase(it);
+    return TPLC_WS_OK;
 }
 
 } /* namespace tplc */

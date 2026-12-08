@@ -123,6 +123,12 @@ void* HostServices::getService(const char* name, uint32_t len) {
             return const_cast<TplcHttpService*>(&http_.table());
         return nullptr;
     }
+    if (len == 7 && memcmp(name, "tplc-ws", 7) == 0) {
+        /* websocket client: same netd link as tplc-http. */
+        if (http_.active())
+            return const_cast<TplcWsService*>(&http_.wsTable());
+        return nullptr;
+    }
     if (len == 9 && memcmp(name, "tplc-smtp", 9) == 0) {
         /* SMTP client: only when built with libcurl. */
         if (smtp_.active())

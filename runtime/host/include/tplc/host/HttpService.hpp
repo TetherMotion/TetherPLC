@@ -7,6 +7,7 @@
 #define TPLC_HOST_HTTP_SERVICE_HPP
 
 #include <tplc/tplc_http.h>
+#include <tplc/tplc_ws.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -27,6 +28,9 @@ public:
     ~HttpService();
 
     const TplcHttpService& table() const { return svc_; }
+    /* the same netd link also carries websocket jobs — one control
+       channel, one frame pump, disjoint id allocation */
+    const TplcWsService& wsTable() const { return ws_svc_; }
     bool active() const { return fd_ >= 0; }
 
 private:
@@ -43,6 +47,8 @@ private:
     };
 
     static HttpService* self(void* p);
+    /* ws callbacks pass &ws_svc_ — recover this by member offset */
+    static HttpService* wsSelf(void* p);
 
     int32_t begin(void*, const TplcHttpReq*, TplcHttpHandle*);
     int32_t poll(void*, TplcHttpHandle, TplcHttpInfo*,
@@ -59,8 +65,29 @@ private:
     void flushTx();
     void retire(Txn& t, uint32_t h);
 
+    /* websocket client connections */
+    struct WsConn {
+        int32_t state = 0;         /* TPLC_WS_ST_* */
+        int32_t error = 0;
+        /* complete inbound messages: opcode + payload */
+        std::vector<std::pair<uint32_t, std::vector<uint8_t>>> rxq;
+        uint32_t tx_pending = 0;
+    };
+
+    int32_t wsConnect(void*, const char*, const char*, uint32_t,
+                      TplcWsHandle*);
+    int32_t wsInfo(void*, TplcWsHandle, TplcWsInfo*);
+    int32_t wsSend(void*, TplcWsHandle, uint32_t, const uint8_t*,
+                   uint32_t);
+    int32_t wsRecv(void*, TplcWsHandle, uint32_t*, uint8_t*, uint32_t,
+                   uint32_t*);
+    int32_t wsClose(void*, TplcWsHandle);
+    int32_t wsAbort(void*, TplcWsHandle);
+
     /* svc_ must stay the first data member (see FtpService). */
     TplcHttpService svc_{};
+    TplcWsService ws_svc_{};
+    std::unordered_map<uint32_t, WsConn> ws_conns_;
     ClockFn clock_;
     void* clock_ctx_;
     int fd_ = -1;
