@@ -108,8 +108,12 @@ void* HostServices::getService(const char* name, uint32_t len) {
         return const_cast<TplcS5Service*>(&s5_.table());
     if (len == 8 && memcmp(name, "tplc-ftp", 8) == 0)
         return const_cast<TplcFtpService*>(&ftp_.table());
-    if (len == 9 && memcmp(name, "tplc-smtp", 9) == 0)
-        return const_cast<TplcSmtpService*>(&smtp_.table());
+    if (len == 9 && memcmp(name, "tplc-smtp", 9) == 0) {
+        /* SMTP client: only when built with libcurl. */
+        if (smtp_.active())
+            return const_cast<TplcSmtpService*>(&smtp_.table());
+        return nullptr;
+    }
     if (len == 11 && memcmp(name, "tplc-iec870", 11) == 0)
         return const_cast<TplcIec870Service*>(&iec870_.table());
     if (len == 11 && memcmp(name, "tplc-motion", 11) == 0) {

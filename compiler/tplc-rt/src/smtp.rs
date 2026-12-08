@@ -34,6 +34,8 @@ pub(crate) const SMTP_BUSY: usize = 561;
 pub(crate) const SMTP_DONE: usize = 562;
 pub(crate) const SMTP_LAST_EXEC: usize = 563;
 pub(crate) const SMTP_FEED_DONE: usize = 564;
+pub(crate) const SMTP_TLS_MODE: usize = 568;
+pub(crate) const SMTP_TLS_FLAGS: usize = 572;
 
 // TplcSmtpService vtable offsets (struct_size@0, abi@4, host@8)
 pub(crate) const SMTP_SVC_BEGIN: usize = 16;
@@ -96,10 +98,11 @@ pub unsafe extern "C" fn __tplc_rt_FB_SmtpSend(this: *mut u8, ctx: *mut u8) -> i
             smtp_fail(this, 99);
             return 0;
         }
-        /* TplcSmtpReq (344 bytes): host[16] @0, port u16 @16,
-        reserved u16 @18, timeout_ms u32 @20, user[64] @24,
-        pass[64] @88, from[64] @152, to[64] @216, subject[64] @280 */
-        let mut req = [0u8; 344];
+        /* TplcSmtpReq ABI v2 (376 bytes): host[16] @0, port u16 @16,
+        tls_mode u16 @18, timeout_ms u32 @20, user[64] @24,
+        pass[64] @88, from[64] @152, to[64] @216, subject[64] @280,
+        tls_flags u32 @344, reserved2[28] @348 */
+        let mut req = [0u8; 376];
         ftp_str_to_buf(this, SMTP_HOST_LEN, SMTP_HOST, 15, req.as_mut_ptr(), 16);
         core::ptr::copy_nonoverlapping(
             (ru32(this.add(SMTP_PORT)) as u16).to_le_bytes().as_ptr(),
@@ -107,10 +110,20 @@ pub unsafe extern "C" fn __tplc_rt_FB_SmtpSend(this: *mut u8, ctx: *mut u8) -> i
             2,
         );
         core::ptr::copy_nonoverlapping(
+            (ru32(this.add(SMTP_TLS_MODE)) as u16).to_le_bytes().as_ptr(),
+            req.as_mut_ptr().add(18),
+            2,
+        );
+        core::ptr::copy_nonoverlapping(
             ftp_timeout_ms(ri(this.add(SMTP_TIMEOUT)))
                 .to_le_bytes()
                 .as_ptr(),
             req.as_mut_ptr().add(20),
+            4,
+        );
+        core::ptr::copy_nonoverlapping(
+            ru32(this.add(SMTP_TLS_FLAGS)).to_le_bytes().as_ptr(),
+            req.as_mut_ptr().add(344),
             4,
         );
         ftp_str_to_buf(

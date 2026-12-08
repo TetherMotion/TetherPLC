@@ -287,6 +287,23 @@ if(TPLC_ENABLE_MQTT)
   endif()
 endif()
 
+# SMTP client service (tplc-smtp): libcurl-backed.  Without libcurl
+# the service compiles inert and getService("tplc-smtp") returns
+# nullptr — same pattern as tplc-mqtt.  -DTPLC_ENABLE_SMTP=OFF
+# forces it off.
+option(TPLC_ENABLE_SMTP
+  "Enable the tplc-smtp SMTP client service (libcurl)" ON)
+if(TPLC_ENABLE_SMTP)
+  find_package(CURL QUIET)
+  if(CURL_FOUND)
+    target_compile_definitions(tplc_host PRIVATE TPLC_SMTP_CURL)
+    target_link_libraries(tplc_host PUBLIC CURL::libcurl)
+    message(STATUS "tplc_host: SMTP client via libcurl ${CURL_VERSION_STRING}")
+  else()
+    message(STATUS "tplc_host: no libcurl — tplc-smtp inactive")
+  endif()
+endif()
+
 # ------------------------------------------------------------------ #
 # Runtime binary
 # ------------------------------------------------------------------ #
@@ -984,6 +1001,14 @@ if(NOT CMAKE_CROSSCOMPILING)
   add_test(NAME tc2_sms_sms
     COMMAND bash ${CMAKE_SOURCE_DIR}/tests/compat/tc2_sms_sms.sh)
   set_tests_properties(tc2_sms_sms PROPERTIES
+    SKIP_RETURN_CODE 77 TIMEOUT 120 RESOURCE_LOCK plc_scan)
+
+  # SMTP TLS modes (ABI v2): STARTTLS/implicit-TLS through libcurl
+  # against a self-signed python peer — skip-verify delivers, full
+  # verification rejects, verify-fail message never leaks
+  add_test(NAME smtp_tls
+    COMMAND bash ${CMAKE_SOURCE_DIR}/tests/compat/smtp_tls.sh)
+  set_tests_properties(smtp_tls PROPERTIES
     SKIP_RETURN_CODE 77 TIMEOUT 120 RESOURCE_LOCK plc_scan)
 
   # Tc2_IEC60870_5_10x compat (plan 21 C4): tplc-iec870

@@ -165,5 +165,9 @@ pub(super) fn arm_fb_smtp_send(off: u64, m: &mut Members) -> u64 {
             push(&mut off, "DONE", Type::Bool);
             push(&mut off, "__last_exec", Type::Bool);
             push(&mut off, "__feed_done", Type::Bool);
+            /* ABI v2 additions: appended last so every offset
+               above stays stable */
+            push(&mut off, "TLS_MODE", udint());
+            push(&mut off, "TLS_FLAGS", udint());
     off
 }
