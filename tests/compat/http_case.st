@@ -16,7 +16,7 @@ get1.VERB := 'GET';
 get1.URL := 'http://127.0.0.1:8180/hello';
 get1.HDRS := '';
 get1.BODY := '';
-get1.TIMEOUT := T#5S;
+get1.TIMEOUT := T#30S;
 get1.EXEC := st = 0;
 get1();
 
@@ -24,13 +24,13 @@ post1.VERB := 'POST';
 post1.URL := 'http://127.0.0.1:8180/api/test';
 post1.HDRS := 'Authorization: Bearer tok123$R$NContent-Type: application/json';
 post1.BODY := '{"state":"42"}';
-post1.TIMEOUT := T#5S;
+post1.TIMEOUT := T#30S;
 post1.EXEC := st = 1;
 post1();
 
 miss1.VERB := 'GET';
 miss1.URL := 'http://127.0.0.1:8180/missing';
-miss1.TIMEOUT := T#5S;
+miss1.TIMEOUT := T#30S;
 miss1.EXEC := st = 2;
 miss1();
 

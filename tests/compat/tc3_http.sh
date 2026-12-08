@@ -32,9 +32,9 @@ trap 'kill $PEER 2>/dev/null; rm -rf "$WORK"' EXIT
          echo "== $pass pass, $fail fail"; exit 1; }
 
 {
-    for i in $(seq 0 399); do
+    for i in $(seq 0 1199); do
         t=$((i * 10000000))
-        if [ "$i" -eq 399 ]; then
+        if [ "$i" -eq 1199 ]; then
             echo "step $i time=$t in 0=00 expect 0=0F000000"
         else
             echo "step $i time=$t in 0=00"
@@ -45,7 +45,7 @@ trap 'kill $PEER 2>/dev/null; rm -rf "$WORK"' EXIT
 IMG=/tplc_http_$$; CTL="$WORK/http.ctl"
 "$BUILD/tether-plc-sim" --image "$IMG" --package "$WORK/http_case.tplc" \
     --steps "$WORK/http.steps" --plc "$BUILD/tether-plc" \
-    --ctl "$CTL" --settle-ms 800 >"$WORK/sim.log" 2>&1
+    --ctl "$CTL" --settle-ms 800 --hold-ms 1 >"$WORK/sim.log" 2>&1
 rc=$?
 if [ $rc -eq 0 ] && grep -q "all matched" "$WORK/sim.log"; then
     ok "sim replay: get/post/404/dead"

@@ -398,9 +398,25 @@ int main(int argc, char** argv) {
             timeout_ms = ct > 100 ? 100 : int(ct) + 1;
         if (!txq.empty()) timeout_ms = 0;
 
-        struct pollfd pfd{ ctrl_fd, POLLIN, 0 };
-        int pr = poll(&pfd, 1, timeout_ms);
+        /* poll the control fd AND curl's transfer sockets — without
+           the curl fds every network round trip would stall until
+           the poll timeout expired */
+        struct pollfd pfds[64];
+        nfds_t np = 0;
+        pfds[np++] = { ctrl_fd, POLLIN, 0 };
+        fd_set cr, cw, ce;
+        FD_ZERO(&cr); FD_ZERO(&cw); FD_ZERO(&ce);
+        int maxfd = -1;
+        curl_multi_fdset(multi, &cr, &cw, &ce, &maxfd);
+        for (int f = 0; f <= maxfd && np < 64; f++) {
+            short ev = 0;
+            if (FD_ISSET(f, &cr)) ev |= POLLIN;
+            if (FD_ISSET(f, &cw)) ev |= POLLOUT;
+            if (ev) pfds[np++] = { f, ev, 0 };
+        }
+        int pr = poll(pfds, np, timeout_ms);
         if (pr < 0 && errno != EINTR) break;
+        struct pollfd pfd = pfds[0];
 
         if (pfd.revents & POLLIN) {
             if (rx_len + 4096 > sizeof(rxb)) {
