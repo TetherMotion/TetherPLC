@@ -35,8 +35,8 @@
 
 #include "common/BeckhoffFleet.hpp"
 #include "common/EthercatFleetMaster.hpp"
-#include "PumpTopology.hpp"
-#include "SiiProcessTerminal.hpp"
+#include "tether/ethercat/SiiProcessTopology.hpp"
+#include "tether/ethercat/SiiProcessTerminal.hpp"
 
 #include "tether/io/Registry.hpp"
 #include "tether/io/SchemaCatalog.hpp"
@@ -227,7 +227,7 @@ struct TopoSlave {
     unsigned     tx = 0, rx = 0;
     bool         supported = true;
     bool         sii_layout = false;
-    std::vector<tplc::ecpump::PdoEntryMeta> entries;
+    std::vector<tether::ethercat::topology::PdoEntryMeta> entries;
 };
 
 std::string jsonEscape(const std::string& s) {
@@ -256,7 +256,7 @@ std::string jsonEscape(const std::string& s) {
    the SII identity scan (every discovered node, in order).  Nodes the
    catalog can't resolve contribute supported=false rows.             */
 std::vector<TopoSlave> topoSlaves(
-    const std::vector<tplc::ecpump::PumpSlaveInfo>& infos,
+    const std::vector<tether::ethercat::topology::SiiProcessSlaveInfo>& infos,
     const std::vector<EtherCAT::DiscoveredSlave>& found) {
     namespace d = tether::ethercat::beckhoff::detail;
     std::vector<TopoSlave> out;
@@ -286,7 +286,7 @@ std::vector<TopoSlave> topoSlaves(
             t.sii_layout  = inf->siiLayout;
             t.entries     = inf->entries;
             t.part        = inf->part.empty()
-                ? (inf->siiLayout ? tplc::ecpump::partForSlave(s)
+                ? (inf->siiLayout ? tether::ethercat::topology::partForSlave(s)
                                   : inf->isCoupler ? "EK1100"
                                     : inf->name.substr(0, inf->name.find(" (")))
                 : inf->part;
@@ -351,7 +351,7 @@ void writeTopologyArtifact(const std::filesystem::path& simdir,
    from resolved infos so a scan alone can publish it (no bring-up).  */
 void writeBusCatalogArtifact(
     const std::filesystem::path& simdir,
-    const std::vector<tplc::ecpump::PumpSlaveInfo>& infos) {
+    const std::vector<tether::ethercat::topology::SiiProcessSlaveInfo>& infos) {
     std::string cat = "# tplc-ec-pump bus catalog v1\n";
     for (const auto& inf : infos) {
         if (inf.isCoupler) continue;
@@ -497,9 +497,9 @@ int main(int argc, char** argv) {
        not carry category data. */
     namespace d = tether::ethercat::beckhoff::detail;
     std::vector<tether::ethercat::beckhoff::FleetSlaveInfo> legacyInfos;
-    std::vector<tplc::ecpump::PumpSlaveInfo> infos;
+    std::vector<tether::ethercat::topology::SiiProcessSlaveInfo> infos;
     std::vector<EtherCAT::DiscoveredSlave> discovered;
-    std::vector<std::unique_ptr<tplc::ecpump::SiiProcessTerminal>> terminals;
+    std::vector<std::unique_ptr<tether::ethercat::SiiProcessTerminal>> terminals;
     bool useSiiLayout = false;
     int n = 0;
 
@@ -545,14 +545,14 @@ int main(int argc, char** argv) {
             ss.push_back(std::move(e));
         }
         const auto sr = d::fleetTextFromScan(ss);
-        const bool deep = tplc::ecpump::deepSiiUsable(found);
+        const bool deep = tether::ethercat::topology::deepSiiUsable(found);
 
         std::string fleetText;
         if (deep) {
-            infos = tplc::ecpump::pumpTopologyFromSii(found);
+            infos = tether::ethercat::topology::processTopologyFromSii(found);
             size_t nc = 0, nm = 0;
             for (size_t i = 0; i < found.size(); ++i) {
-                const std::string part = tplc::ecpump::partForSlave(found[i]);
+                const std::string part = tether::ethercat::topology::partForSlave(found[i]);
                 fleetText += part + "\n";
                 if (infos[i].isCoupler) ++nc; else ++nm;
                 TETHER_LOGI(TAG,
@@ -570,7 +570,7 @@ int main(int argc, char** argv) {
                 found.size(), nc, nm);
         } else {
             legacyInfos = d::fleetInfosFromText(sr.text);
-            infos = tplc::ecpump::pumpTopologyFromLegacy(legacyInfos);
+            infos = tether::ethercat::topology::processTopologyFromLegacy(legacyInfos);
             fleetText = sr.text;
             TETHER_LOGW(TAG,
                 "deep SII process-data categories are unavailable on at "
@@ -650,7 +650,7 @@ int main(int argc, char** argv) {
                 fm.close();
                 return 1;
             }
-            infos = tplc::ecpump::pumpTopologyFromLegacy(legacyInfos);
+            infos = tether::ethercat::topology::processTopologyFromLegacy(legacyInfos);
         } else {
             useSiiLayout = true;
             discovered = std::move(found);
@@ -659,7 +659,7 @@ int main(int argc, char** argv) {
         std::string ferr;
         legacyInfos = fleetPath.empty()
             ? tether::ethercat::beckhoff::fleetInfos()
-            : tplc::ecpump::fleetInfosFromFileAny(fleetPath, &ferr);
+            : tether::ethercat::topology::fleetInfosFromFileAny(fleetPath, &ferr);
         if (legacyInfos.empty()) {
             TETHER_LOGE(TAG,
                 "cannot use fleet file '{}': {} — expected a line-based "
@@ -672,7 +672,7 @@ int main(int argc, char** argv) {
            even in --fleet FILE mode: the file then acts as an identity/
            ordering constraint, not as the process-image model. */
         auto probe = scanDeep();
-        if (!probe.empty() && tplc::ecpump::deepSiiUsable(probe)) {
+        if (!probe.empty() && tether::ethercat::topology::deepSiiUsable(probe)) {
             int bad = 0;
             if (probe.size() != legacyInfos.size()) {
                 TETHER_LOGE(TAG,
@@ -703,7 +703,7 @@ int main(int argc, char** argv) {
             }
             useSiiLayout = true;
             discovered = std::move(probe);
-            infos = tplc::ecpump::pumpTopologyFromSii(discovered);
+            infos = tether::ethercat::topology::processTopologyFromSii(discovered);
             TETHER_LOGI(TAG,
                 "using SII-derived process images for {} slave(s); the "
                 "legacy catalog layout is only a compatibility fallback",
@@ -721,7 +721,7 @@ int main(int argc, char** argv) {
                     "byte layout");
                 return 1;
             }
-            infos = tplc::ecpump::pumpTopologyFromLegacy(legacyInfos);
+            infos = tether::ethercat::topology::processTopologyFromLegacy(legacyInfos);
         }
     }
 
@@ -756,7 +756,7 @@ int main(int argc, char** argv) {
            then live exchange while SAFE-OP/OP complete. */
         terminals.reserve(discovered.size());
         for (const auto& ds : discovered) {
-            auto t = std::make_unique<tplc::ecpump::SiiProcessTerminal>(fm.master(), ds);
+            auto t = std::make_unique<tether::ethercat::SiiProcessTerminal>(fm.master(), ds);
             if (auto r = t->preparePosition(); !r) {
                 TETHER_LOGE(TAG,
                     "slave {} SII bring-up preparation failed: {} — the "
@@ -933,8 +933,8 @@ int main(int argc, char** argv) {
         const uint16_t ci = static_cast<uint16_t>(inf.chainIndex);
         if (inf.siiLayout) {
             std::vector<uint16_t> diBytes, aiBytes, doBytes, aoBytes;
-            semanticChannelOffsets(inf, true, diBytes, aiBytes);
-            semanticChannelOffsets(inf, false, doBytes, aoBytes);
+            tether::ethercat::topology::semanticChannelOffsets(inf, true, diBytes, aiBytes);
+            tether::ethercat::topology::semanticChannelOffsets(inf, false, doBytes, aoBytes);
             for (uint8_t g = 0; g < diBytes.size(); ++g) {
                 const std::string nm = inf.key + ".di" + std::to_string(g);
                 const uint16_t off = diBytes[g];
