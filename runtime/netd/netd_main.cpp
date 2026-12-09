@@ -199,6 +199,7 @@ struct Job {
     std::string ws_key;        /* Sec-WebSocket-Key we sent     */
     uint64_t ws_deadline_ms = 0;
     bool ws_ready_sent = false;
+    curl_slist* smtp_noexp = nullptr;   /* Expect: suppression list  */
 };
 
 /* connect-only worker state — the single-interface connect runs in
@@ -327,6 +328,7 @@ void drop_job(uint32_t id) {
         curl_easy_cleanup(j.easy);
     }
     if (j.hdrs) curl_slist_free_all(j.hdrs);
+    if (j.smtp_noexp) curl_slist_free_all(j.smtp_noexp);
     jobs.erase(it);
 }
 
@@ -375,6 +377,135 @@ SubmitSpec parse_submit(const uint8_t* p, uint32_t len) {
 
 void reject(uint32_t id, int32_t reason) {
     queue_frame(NETD_MSG_REJECT, id, &reason, sizeof(reason));
+}
+
+/* ---------------- SMTP submit ---------------- */
+
+struct SmtpSpec {
+    uint32_t timeout_ms = 30000;
+    uint16_t tls_mode = 0;
+    uint16_t port = 0;
+    uint32_t tls_flags = 0;
+    std::string host, user, pass, from, to, subject;
+    bool ok = false;
+};
+
+SmtpSpec parse_smtp_submit(const uint8_t* p, uint32_t len) {
+    SmtpSpec s;
+    if (len < 12) return s;
+    memcpy(&s.timeout_ms, p, 4);
+    memcpy(&s.tls_mode, p + 4, 2);
+    memcpy(&s.port, p + 6, 2);
+    memcpy(&s.tls_flags, p + 8, 4);
+    const uint8_t* end = p + len;
+    p += 12;
+    auto take = [&]() -> std::string {
+        if (p + 2 > end) throw 0;
+        uint16_t n = 0;
+        memcpy(&n, p, 2);
+        p += 2;
+        if (p + n > end) throw 0;
+        std::string out(reinterpret_cast<const char*>(p), n);
+        p += n;
+        return out;
+    };
+    try {
+        s.host = take();
+        s.user = take();
+        s.pass = take();
+        s.from = take();
+        s.to = take();
+        s.subject = take();
+        s.ok = !s.host.empty() && !s.from.empty() && !s.to.empty();
+    } catch (...) {
+        s.ok = false;
+    }
+    return s;
+}
+
+void handle_smtp_submit(uint32_t id, const uint8_t* p, uint32_t len) {
+    if (jobs.count(id)) { reject(id, -3); return; }
+    SmtpSpec s = parse_smtp_submit(p, len);
+    if (!s.ok) { reject(id, -1); return; }
+    if (s.timeout_ms == 0 || s.timeout_ms > 300000) s.timeout_ms = 30000;
+
+    Job j;
+    j.easy = curl_easy_init();
+    apply_tls_env(j.easy);
+    if (!j.easy) { reject(id, -2); return; }
+
+    const bool implicit = s.tls_mode == 2;
+    std::string url = std::string(implicit ? "smtps://" : "smtp://") + s.host;
+    if (s.port) url += ":" + std::to_string(s.port);
+    curl_easy_setopt(j.easy, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(j.easy, CURLOPT_MAIL_FROM, s.from.c_str());
+    curl_slist* rcpt = nullptr;
+    rcpt = curl_slist_append(rcpt, s.to.c_str());
+    curl_easy_setopt(j.easy, CURLOPT_MAIL_RCPT, rcpt);
+    j.hdrs = rcpt;   /* reuse the cleanup slot for the rcpt list */
+    if (!s.user.empty()) {
+        curl_easy_setopt(j.easy, CURLOPT_USERNAME, s.user.c_str());
+        curl_easy_setopt(j.easy, CURLOPT_PASSWORD, s.pass.c_str());
+    }
+    if (s.tls_mode == 1)
+        curl_easy_setopt(j.easy, CURLOPT_USE_SSL, CURLUSESSL_ALL);
+    else if (s.tls_mode == 3)
+        curl_easy_setopt(j.easy, CURLOPT_USE_SSL, CURLUSESSL_TRY);
+    if (s.tls_flags & 1u) curl_easy_setopt(j.easy, CURLOPT_SSL_VERIFYPEER, 0L);
+    if (s.tls_flags & 2u) curl_easy_setopt(j.easy, CURLOPT_SSL_VERIFYHOST, 0L);
+    curl_easy_setopt(j.easy, CURLOPT_UPLOAD, 1L);
+    curl_easy_setopt(j.easy, CURLOPT_TIMEOUT_MS, long(s.timeout_ms));
+    curl_easy_setopt(j.easy, CURLOPT_CONNECTTIMEOUT_MS,
+                     long(s.timeout_ms < 10000 ? s.timeout_ms : 10000));
+    curl_easy_setopt(j.easy, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(j.easy, CURLOPT_WRITEFUNCTION, write_cb);
+    curl_easy_setopt(j.easy, CURLOPT_HEADERFUNCTION, header_cb);
+    curl_easy_setopt(j.easy, CURLOPT_READFUNCTION, read_cb);
+    curl_easy_setopt(j.easy, CURLOPT_READDATA, nullptr);  /* patched below */
+    curl_easy_setopt(j.easy, CURLOPT_WRITEDATA, nullptr);
+    curl_easy_setopt(j.easy, CURLOPT_HEADERDATA, nullptr);
+    /* chunked-style upload without a known size: suppress the expect
+       header exactly like http streamed uploads */
+    curl_slist* noexp = nullptr;
+    noexp = curl_slist_append(noexp, "Expect:");
+    /* noexp rides along with rcpt for cleanup — append to same list
+       would break RCPT semantics, so free it locally after setopt */
+    curl_easy_setopt(j.easy, CURLOPT_HTTPHEADER, noexp);
+
+    /* compose the RFC822 header block ahead of the fed body bytes */
+    char hdr[1024];
+    int hn = snprintf(hdr, sizeof(hdr),
+                      "From: <%s>\r\n"
+                      "To: <%s>\r\n"
+                      "Subject: %s\r\n"
+                      "MIME-Version: 1.0\r\n"
+                      "Content-Type: text/plain; charset=us-ascii\r\n"
+                      "\r\n",
+                      s.from.c_str(), s.to.c_str(), s.subject.c_str());
+    size_t use = hn > 0 && size_t(hn) < sizeof(hdr) ? size_t(hn) : sizeof(hdr) - 1;
+    j.up.assign(hdr, hdr + use);
+    j.streaming_body = true;
+
+    uint32_t key = id;
+    auto res = jobs.emplace(key, std::move(j));
+    Job& stored = res.first->second;
+    curl_easy_setopt(stored.easy, CURLOPT_READDATA, &stored);
+    curl_easy_setopt(stored.easy, CURLOPT_WRITEDATA, &stored);
+    curl_easy_setopt(stored.easy, CURLOPT_HEADERDATA, &stored);
+    curl_easy_setopt(stored.easy, CURLOPT_PRIVATE,
+                     reinterpret_cast<void*>(uintptr_t(key)));
+    if (curl_multi_add_handle(multi, stored.easy) != CURLM_OK) {
+        if (noexp) curl_slist_free_all(noexp);
+        if (stored.hdrs) curl_slist_free_all(stored.hdrs);
+        curl_easy_cleanup(stored.easy);
+        jobs.erase(res.first);
+        reject(id, -2);
+        return;
+    }
+    /* noexp must stay alive for the transfer's lifetime — curl does
+       not copy slists.  stash it by chaining onto hdrs' ownership:
+       simplest correct approach: keep it in the job. */
+    stored.smtp_noexp = noexp;
 }
 
 void handle_submit(uint32_t id, const uint8_t* p, uint32_t len) {
@@ -476,6 +607,9 @@ void handle_frame(uint16_t type, uint32_t id, const uint8_t* p,
         }
         break;
     }
+    case NETD_MSG_SMTP_SUBMIT:
+        handle_smtp_submit(id, p, len);
+        break;
     case NETD_MSG_WS_CONNECT:
         handle_ws_connect(id, p, len);
         break;

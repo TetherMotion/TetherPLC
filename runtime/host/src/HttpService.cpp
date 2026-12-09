@@ -17,6 +17,11 @@
 
 namespace tplc {
 
+/* netd reports raw curlcodes in DONE; only the timeout
+   mapping matters scan-side */
+constexpr int CURLE_OPERATION_TIMEDOUT_ = 28;
+
+
 namespace {
 constexpr uint64_t NS_PER_MS = 1000000ull;
 constexpr size_t TXQ_CAP = 256 * 1024;
@@ -47,6 +52,11 @@ HttpService* HttpService::self(void* p) {
 HttpService* HttpService::wsSelf(void* p) {
     return reinterpret_cast<HttpService*>(
         static_cast<char*>(p) - offsetof(HttpService, ws_svc_));
+}
+
+HttpService* HttpService::smtpSelf(void* p) {
+    return reinterpret_cast<HttpService*>(
+        static_cast<char*>(p) - offsetof(HttpService, smtp_svc_));
 }
 
 HttpService::HttpService(int fd, ClockFn clock, void* clock_ctx)
@@ -96,6 +106,27 @@ HttpService::HttpService(int fd, ClockFn clock, void* clock_ctx)
     };
     ws_svc_.ws_abort = [](void* s, TplcWsHandle h) {
         return wsSelf(s)->wsAbort(s, h);
+    };
+
+    smtp_svc_.struct_size = sizeof(TplcSmtpService);
+    smtp_svc_.abi_version = TPLC_SMTP_ABI_VERSION;
+    smtp_svc_.host = this;
+    smtp_svc_.smtp_begin = [](void* s, const TplcSmtpReq* r,
+                              TplcSmtpHandle* o) {
+        return smtpSelf(s)->smtpBegin(s, r, o);
+    };
+    smtp_svc_.smtp_poll = [](void* s, TplcSmtpHandle h, TplcSmtpInfo* i) {
+        return smtpSelf(s)->smtpPoll(s, h, i);
+    };
+    smtp_svc_.smtp_feed = [](void* s, TplcSmtpHandle h, const uint8_t* b,
+                             uint32_t l) {
+        return smtpSelf(s)->smtpFeed(s, h, b, l);
+    };
+    smtp_svc_.smtp_feed_finish = [](void* s, TplcSmtpHandle h) {
+        return smtpSelf(s)->smtpFeedFinish(s, h);
+    };
+    smtp_svc_.smtp_abort = [](void* s, TplcSmtpHandle h) {
+        return smtpSelf(s)->smtpAbort(s, h);
     };
     if (fd_ >= 0) {
         int fl = fcntl(fd_, F_GETFL, 0);
@@ -169,6 +200,34 @@ void HttpService::handleFrame(uint16_t type, uint32_t id,
             }
         }
         return;
+    }
+    /* smtp completions: same DONE frame, disjoint ids — the smtp
+       transaction table is checked before the http one */
+    if (type == NETD_MSG_DONE) {
+        auto st = smtp_txns_.find(id);
+        if (st != smtp_txns_.end()) {
+            if (len >= 12) {
+                int32_t result, err;
+                uint32_t code;
+                memcpy(&result, p, 4);
+                memcpy(&err, p + 4, 4);
+                memcpy(&code, p + 8, 4);
+                if (result == 0) {
+                    st->second.info.status = TPLC_SMTP_ST_OK;
+                } else if (err == CURLE_OPERATION_TIMEDOUT_) {
+                    st->second.info.status = TPLC_SMTP_ST_TIMEOUT;
+                } else if (code >= 400) {
+                    st->second.info.status = TPLC_SMTP_ST_FAIL;
+                    st->second.info.err = err;
+                } else {
+                    st->second.info.status = TPLC_SMTP_ST_ERROR;
+                    st->second.info.err = err;
+                }
+                st->second.info.resp_code = code;
+                st->second.finished = true;
+            }
+            return;
+        }
     }
     auto it = txns_.find(id);
     switch (type) {
@@ -513,6 +572,106 @@ int32_t HttpService::wsAbort(void*, TplcWsHandle h) {
     }
     ws_conns_.erase(it);
     return TPLC_WS_OK;
+}
+
+/* ------------------------------------------------------------------ */
+/* smtp ops — the scan-facing transaction shape mirrors tplc-http     */
+/* ------------------------------------------------------------------ */
+
+int32_t HttpService::smtpBegin(void*, const TplcSmtpReq* req,
+                               TplcSmtpHandle* out) {
+    pump();
+    if (dead_ || fd_ < 0 || !req || !out) return TPLC_SMTP_E_STATE;
+    if (!req->host[0] || !req->from[0] || !req->to[0])
+        return TPLC_SMTP_E_PARAM;
+
+    /* frame: u32 timeout + u16 tls_mode + u16 port + u32 tls_flags,
+       then six u16-length-prefixed strings */
+    std::vector<uint8_t> pl;
+    auto u32v = [&](uint32_t v) {
+        pl.push_back(uint8_t(v));
+        pl.push_back(uint8_t(v >> 8));
+        pl.push_back(uint8_t(v >> 16));
+        pl.push_back(uint8_t(v >> 24));
+    };
+    auto u16v = [&](uint16_t v) {
+        pl.push_back(uint8_t(v));
+        pl.push_back(uint8_t(v >> 8));
+    };
+    auto str16 = [&](const char* str, size_t cap) {
+        size_t n = strnlen(str, cap);
+        u16v((uint16_t)n);
+        pl.insert(pl.end(), str, str + n);
+    };
+    uint32_t tmo = req->timeout_ms ? req->timeout_ms : 30000;
+    u32v(tmo);
+    u16v(req->tls_mode);
+    u16v(req->port);
+    u32v(req->tls_flags);
+    str16(req->host, TPLC_SMTP_MAX_HOST);
+    str16(req->user, TPLC_SMTP_MAX_STR);
+    str16(req->pass, TPLC_SMTP_MAX_STR);
+    str16(req->from, TPLC_SMTP_MAX_STR);
+    str16(req->to, TPLC_SMTP_MAX_STR);
+    str16(req->subject, TPLC_SMTP_MAX_STR);
+
+    uint32_t id = next_++;
+    if (id == 0) id = next_++;
+    SmtpTxn t;
+    /* scan-side contract: MORE is the streaming state — the FB feeds
+       body bytes only while poll reports it (legacy semantics) */
+    t.info.status = TPLC_SMTP_ST_MORE;
+    smtp_txns_[id] = t;
+    queueFrame(NETD_MSG_SMTP_SUBMIT, id, pl.data(), (uint32_t)pl.size());
+    flushTx();
+    *out = id;
+    return TPLC_SMTP_OK;
+}
+
+int32_t HttpService::smtpPoll(void*, TplcSmtpHandle h, TplcSmtpInfo* info) {
+    pump();
+    auto it = smtp_txns_.find(h);
+    if (it == smtp_txns_.end()) return TPLC_SMTP_E_STATE;
+    if (!it->second.finished) {
+        it->second.info.status = it->second.feed_done
+            ? TPLC_SMTP_ST_PENDING : TPLC_SMTP_ST_MORE;
+    }
+    if (info) *info = it->second.info;
+    if (it->second.finished) {
+        smtp_txns_.erase(it);
+    }
+    return TPLC_SMTP_OK;
+}
+
+int32_t HttpService::smtpFeed(void*, TplcSmtpHandle h, const uint8_t* buf,
+                              uint32_t len) {
+    auto it = smtp_txns_.find(h);
+    if (it == smtp_txns_.end()) return TPLC_SMTP_E_STATE;
+    if (!buf || len == 0) return 0;
+    it->second.info.status = TPLC_SMTP_ST_MORE;
+    queueFrame(NETD_MSG_FEED, h, buf, len);
+    flushTx();
+    it->second.info.body_total += len;
+    return (int32_t)len;
+}
+
+int32_t HttpService::smtpFeedFinish(void*, TplcSmtpHandle h) {
+    auto it = smtp_txns_.find(h);
+    if (it == smtp_txns_.end()) return TPLC_SMTP_E_STATE;
+    it->second.feed_done = true;
+    it->second.info.status = TPLC_SMTP_ST_PENDING;
+    queueFrame(NETD_MSG_FEED_END, h, nullptr, 0);
+    flushTx();
+    return TPLC_SMTP_OK;
+}
+
+int32_t HttpService::smtpAbort(void*, TplcSmtpHandle h) {
+    auto it = smtp_txns_.find(h);
+    if (it == smtp_txns_.end()) return TPLC_SMTP_OK;
+    queueFrame(NETD_MSG_ABORT, h, nullptr, 0);
+    flushTx();
+    smtp_txns_.erase(it);
+    return TPLC_SMTP_OK;
 }
 
 } /* namespace tplc */

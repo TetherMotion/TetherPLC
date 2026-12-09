@@ -8,6 +8,7 @@
 
 #include <tplc/tplc_http.h>
 #include <tplc/tplc_ws.h>
+#include <tplc/tplc_smtp.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -31,6 +32,9 @@ public:
     /* the same netd link also carries websocket jobs — one control
        channel, one frame pump, disjoint id allocation */
     const TplcWsService& wsTable() const { return ws_svc_; }
+    /* smtp rides the same netd link — the transfer engine there is
+       protocol-generic curl_multi machinery */
+    const TplcSmtpService& smtpTable() const { return smtp_svc_; }
     bool active() const { return fd_ >= 0; }
 
 private:
@@ -49,6 +53,8 @@ private:
     static HttpService* self(void* p);
     /* ws callbacks pass &ws_svc_ — recover this by member offset */
     static HttpService* wsSelf(void* p);
+    /* same for the smtp table — third member */
+    static HttpService* smtpSelf(void* p);
 
     int32_t begin(void*, const TplcHttpReq*, TplcHttpHandle*);
     int32_t poll(void*, TplcHttpHandle, TplcHttpInfo*,
@@ -84,9 +90,24 @@ private:
     int32_t wsClose(void*, TplcWsHandle);
     int32_t wsAbort(void*, TplcWsHandle);
 
+    /* smtp transactions — same streaming model as http uploads */
+    struct SmtpTxn {
+        bool finished = false;
+        bool feed_done = false;
+        TplcSmtpInfo info{};
+    };
+    std::unordered_map<uint32_t, SmtpTxn> smtp_txns_;
+
+    int32_t smtpBegin(void*, const TplcSmtpReq*, TplcSmtpHandle*);
+    int32_t smtpPoll(void*, TplcSmtpHandle, TplcSmtpInfo*);
+    int32_t smtpFeed(void*, TplcSmtpHandle, const uint8_t*, uint32_t);
+    int32_t smtpFeedFinish(void*, TplcSmtpHandle);
+    int32_t smtpAbort(void*, TplcSmtpHandle);
+
     /* svc_ must stay the first data member (see FtpService). */
     TplcHttpService svc_{};
     TplcWsService ws_svc_{};
+    TplcSmtpService smtp_svc_{};
     std::unordered_map<uint32_t, WsConn> ws_conns_;
     ClockFn clock_;
     void* clock_ctx_;

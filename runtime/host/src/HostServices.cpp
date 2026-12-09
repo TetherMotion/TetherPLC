@@ -130,7 +130,11 @@ void* HostServices::getService(const char* name, uint32_t len) {
         return nullptr;
     }
     if (len == 9 && memcmp(name, "tplc-smtp", 9) == 0) {
-        /* SMTP client: only when built with libcurl. */
+        /* SMTP client: prefer the out-of-sandbox netd transport;
+           the legacy in-process service remains the fallback when
+           no helper is available (or libcurl is absent). */
+        if (http_.active())
+            return const_cast<TplcSmtpService*>(&http_.smtpTable());
         if (smtp_.active())
             return const_cast<TplcSmtpService*>(&smtp_.table());
         return nullptr;

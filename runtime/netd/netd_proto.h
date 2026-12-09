@@ -38,6 +38,7 @@ enum netd_msg {
     NETD_MSG_WS_CONNECT = 7,  /* u32 timeout + u16 ulen + url + u32 hlen + hdrs */
     NETD_MSG_WS_SEND    = 8,  /* u8 opcode + payload bytes            */
     NETD_MSG_WS_CLOSE   = 9,  /* u16 code (optional)                  */
+    NETD_MSG_SMTP_SUBMIT = 10, /* smtp job spec (see below)           */
 
     NETD_MSG_HELLO_ACK = 16,  /* u32 abi_version                    */
     NETD_MSG_META      = 17,  /* u32 http_code + u32 hlen + hdrs    */
@@ -68,6 +69,19 @@ enum netd_msg {
  *   u32 hdrs_len   + headers blob       (CRLF-separated)
  *   u32 body_len   + initial body bytes (may be 0)
  */
+
+/* SMTP_SUBMIT payload (all integers little-endian):
+   u32 timeout_ms
+   u16 tls_mode        (0 none, 1 starttls, 2 implicit, 3 try)
+   u16 port            (0 = scheme default)
+   u32 tls_flags       (bit0 skip peer verify, bit1 skip host verify)
+   then six u16-length-prefixed strings in order:
+     host user pass from to subject
+   The job streams its body via FEED/FEED_END exactly like an http
+   upload; netd prepends the composed RFC822 header block
+   (From/To/Subject/MIME-Version/Content-Type) ahead of the fed
+   bytes.  Completion is the usual DONE frame whose code carries the
+   last smtp reply code (CURLINFO_RESPONSE_CODE). */
 
 struct netd_frame_hdr {
     uint32_t len;
