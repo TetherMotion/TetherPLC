@@ -39,12 +39,8 @@ const HA_HANDLE: usize = 1076;
 const HA_RESULT: usize = 1080;
 const HA_PHASE: usize = 1084;
 const HA_DEADLINE: usize = 1088;
-const HA_SENT: usize = 1096;
 const HA_RECVD: usize = 1100;
 const HA_RLEN: usize = 1104;
-const HA_HREND: usize = 1108;
-const HA_CLEN: usize = 1112;
-const HA_CHUNKED: usize = 1116;
 const HA_STARTED: usize = 1117;
 const HA_NEXT: usize = 1120;
 const HA_RESP: usize = 1128; // byte array 2048
@@ -56,7 +52,6 @@ const HA_RXSTATE: usize = 4328; // str cap127
 const HA_EVENT: usize = 4456;
 const HA_WSSTATE: usize = 4460;
 const HA_WSID: usize = 4464;
-const HA_CONSUMED: usize = 4468;
 #[allow(dead_code)]
 const HA_FRAG: usize = 4472;
 
@@ -72,12 +67,8 @@ const ERR_TIMEOUT: u32 = 5;
 #[allow(dead_code)]
 const ERR_PARSE: u32 = 6;
 const ERR_HTTP: u32 = 7;
-const ERR_BUFFER: u32 = 8;
 
 /* phases */
-const PH_CONNECT: i32 = 1;
-const PH_SEND: i32 = 2;
-const PH_RECV: i32 = 3;
 
 /* ------------------------------------------------------------------ */
 /* small helpers                                                       */
@@ -102,13 +93,6 @@ unsafe fn slen(this: *const u8, off: usize, cap: usize) -> usize {
 }
 
 /// copy an ST string member into a byte buffer; returns length
-unsafe fn scopy(this: *const u8, off: usize, cap: usize, out: *mut u8) -> usize {
-    let n = slen(this, off, cap);
-    if n > 0 {
-        core::ptr::copy_nonoverlapping(this.add(off + 1), out, n);
-    }
-    n
-}
 
 /// write bytes into a len-prefixed ST string member (truncating)
 unsafe fn swrite(this: *mut u8, off: usize, cap: usize, src: *const u8, n: usize) {
@@ -120,13 +104,6 @@ unsafe fn swrite(this: *mut u8, off: usize, cap: usize, src: *const u8, n: usize
 }
 
 /// append bytes to a byte-array region; returns new length or None on overflow
-unsafe fn bufcat(base: *mut u8, len: usize, cap: usize, src: *const u8, n: usize) -> Option<usize> {
-    if len + n > cap {
-        return None;
-    }
-    core::ptr::copy_nonoverlapping(src, base.add(len), n);
-    Some(len + n)
-}
 
 unsafe fn matches_ci(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
@@ -167,20 +144,6 @@ fn find_bytes(hay: *const u8, haylen: usize, needle: &[u8], from: usize) -> i32 
 }
 
 /// parse decimal integer at buf[*pos], advancing past digits
-unsafe fn parse_uint(buf: *const u8, len: usize, pos: &mut usize) -> u32 {
-    let mut v: u32 = 0;
-    unsafe {
-        while *pos < len {
-            let c = at(buf, *pos);
-            if !c.is_ascii_digit() {
-                break;
-            }
-            v = v.saturating_mul(10).saturating_add((c - b'0') as u32);
-            *pos += 1;
-        }
-    }
-    v
-}
 
 /// parse a JSON numeric/string state into LREAL; non-numeric -> 0
 fn parse_f64(buf: *const u8, len: usize) -> f64 {
@@ -316,380 +279,21 @@ unsafe fn json_field_scoped(
 /* request construction                                                */
 /* ------------------------------------------------------------------ */
 
-struct ReqW {
-    buf: *mut u8,
-    len: usize,
-    ok: bool,
-}
-impl ReqW {
-    unsafe fn raw(&mut self, s: &[u8]) {
-        if !self.ok {
-            return;
-        }
-        if self.len + s.len() > REQ_CAP {
-            self.ok = false;
-            return;
-        }
-        core::ptr::copy_nonoverlapping(s.as_ptr(), self.buf.add(self.len), s.len());
-        self.len += s.len();
-    }
-    unsafe fn ststr(&mut self, this: *const u8, off: usize, cap: usize) {
-        if !self.ok {
-            return;
-        }
-        let n = slen(this, off, cap);
-        if self.len + n > REQ_CAP {
-            self.ok = false;
-            return;
-        }
-        if n > 0 {
-            core::ptr::copy_nonoverlapping(this.add(off + 1), self.buf.add(self.len), n);
-        }
-        self.len += n;
-    }
-    unsafe fn num(&mut self, mut v: u32) {
-        let mut tmp = [0u8; 12];
-        let mut n = 0usize;
-        if v == 0 {
-            tmp[0] = b'0';
-            n = 1;
-        } else {
-            while v > 0 {
-                tmp[n] = b'0' + (v % 10) as u8;
-                n += 1;
-                v /= 10;
-            }
-        }
-        // reverse
-        let mut rev = [0u8; 12];
-        let mut i = 0usize;
-        while i < n {
-            rev[i] = tmp[n - 1 - i];
-            i += 1;
-        }
-        self.raw(&rev[..n]);
-    }
-}
-
 /// build the HTTP request for op 1..4 into __req; returns length
-unsafe fn build_request(this: *mut u8) -> usize {
-    let op = ri32(this.add(HA_OP));
-    let mut w = ReqW {
-        buf: this.add(HA_REQ),
-        len: 0,
-        ok: true,
-    };
-
-    // ---- body first (into a scratch position after the header room)?
-    // simpler: compose body into a temp region at the tail of __req,
-    // then assemble header and copy body up. __req is 1024; ATTRS can
-    // be 255 + overhead — well within.
-    let mut body = [0u8; 400];
-    let mut blen = 0usize;
-    let bcat = |body: &mut [u8; 400], blen: &mut usize, s: &[u8]| {
-        if *blen + s.len() <= body.len() {
-            unsafe { core::ptr::copy_nonoverlapping(s.as_ptr(), body.as_mut_ptr().add(*blen), s.len()) };
-            *blen += s.len();
-        }
-    };
-    match op {
-        2 => {
-            // {"entity_id":"<entity>"}
-            bcat(&mut body, &mut blen, b"{\"entity_id\":\"");
-            let n = slen(this, HA_ENTITY, 63);
-            if n > 0 {
-                let mut tmp = [0u8; 64];
-                core::ptr::copy_nonoverlapping(this.add(HA_ENTITY + 1), tmp.as_mut_ptr(), n);
-                bcat(&mut body, &mut blen, &tmp[..n]);
-            }
-            bcat(&mut body, &mut blen, b"\"}");
-        }
-        3 => {
-            // {"state":<valjson>,"attributes":{<attrs>}}
-            bcat(&mut body, &mut blen, b"{\"state\":");
-            let n = slen(this, HA_VALJSON, 63);
-            if n > 0 {
-                let mut tmp = [0u8; 64];
-                core::ptr::copy_nonoverlapping(this.add(HA_VALJSON + 1), tmp.as_mut_ptr(), n);
-                bcat(&mut body, &mut blen, &tmp[..n]);
-            } else {
-                bcat(&mut body, &mut blen, b"\"\"");
-            }
-            bcat(&mut body, &mut blen, b",\"attributes\":{");
-            let an = slen(this, HA_ATTRS, 255);
-            if an > 0 {
-                let mut tmp = [0u8; 256];
-                core::ptr::copy_nonoverlapping(this.add(HA_ATTRS + 1), tmp.as_mut_ptr(), an);
-                bcat(&mut body, &mut blen, &tmp[..an]);
-            }
-            bcat(&mut body, &mut blen, b"}}");
-        }
-        4 => {
-            // ATTRS is the raw JSON body ({} when empty)
-            let an = slen(this, HA_ATTRS, 255);
-            if an > 0 {
-                let mut tmp = [0u8; 256];
-                core::ptr::copy_nonoverlapping(this.add(HA_ATTRS + 1), tmp.as_mut_ptr(), an);
-                bcat(&mut body, &mut blen, &tmp[..an]);
-            } else {
-                bcat(&mut body, &mut blen, b"{}");
-            }
-        }
-        _ => {}
-    }
-    let body_len = blen;
-
-    // ---- request line + headers ----
-    match op {
-        1 => {
-            w.raw(b"GET /api/states/");
-            w.ststr(this, HA_ENTITY, 63);
-        }
-        2 => {
-            w.raw(b"POST /api/services/");
-            w.ststr(this, HA_DOMAIN, 31);
-            w.raw(b"/");
-            w.ststr(this, HA_SERVICE, 31);
-        }
-        3 => {
-            w.raw(b"POST /api/states/");
-            w.ststr(this, HA_ENTITY, 63);
-        }
-        4 => {
-            w.raw(b"POST /api/events/");
-            w.ststr(this, HA_DOMAIN, 31);
-        }
-        _ => {}
-    }
-    w.raw(b" HTTP/1.1\r\nHost: ");
-    w.ststr(this, HA_HOST, 63);
-    w.raw(b"\r\nAuthorization: Bearer ");
-    w.ststr(this, HA_TOKEN, 255);
-    w.raw(b"\r\nAccept: application/json\r\nConnection: close\r\n");
-    if body_len > 0 {
-        w.raw(b"Content-Type: application/json\r\nContent-Length: ");
-        w.num(body_len as u32);
-        w.raw(b"\r\n");
-    }
-    w.raw(b"\r\n");
-    if !w.ok {
-        return 0;
-    }
-    // append body
-    let mut total = w.len;
-    if body_len > 0 {
-        match bufcat(this.add(HA_REQ), total, REQ_CAP, body.as_ptr(), body_len) {
-            Some(nl) => total = nl,
-            None => return 0,
-        }
-    }
-    total
-}
 
 /* ------------------------------------------------------------------ */
 /* response parsing                                                    */
 /* ------------------------------------------------------------------ */
 
 /// locate end of HTTP headers (\r\n\r\n); returns index just past it
-fn header_end(buf: *const u8, len: usize) -> i32 {
-    let hit = find_bytes(buf, len, b"\r\n\r\n", 0);
-    if hit < 0 {
-        -1
-    } else {
-        hit + 4
-    }
-}
 
 /// parse the status code + header fields once headers are complete
-unsafe fn parse_headers(this: *mut u8, hlen: usize) -> bool {
-    let buf = this.add(HA_RESP);
-    // status line: HTTP/1.1 <code>
-    let mut pos = 0usize;
-    while pos < hlen && at(buf, pos) != b' ' {
-        pos += 1;
-    }
-    pos += 1;
-    let code = parse_uint(buf, hlen, &mut pos) as i32;
-    wi32(this.add(HA_HTTPCODE), code);
-    // content-length / chunked
-    let mut clen: i32 = -1;
-    let mut chunked = false;
-    let mut line_start = find_bytes(buf, hlen, b"\r\n", 0);
-    while line_start >= 0 {
-        let ls = line_start as usize + 2;
-        let le = find_bytes(buf, hlen, b"\r\n", ls);
-        if le < 0 || le as usize == ls {
-            break;
-        }
-        let linelen = le as usize - ls;
-        // case-insensitive "content-length:"
-        if linelen > 15 {
-            let mut is_cl = true;
-            let key = b"content-length:";
-            let mut k = 0usize;
-            while k < key.len() {
-                if lower(at(buf, ls + k)) != key[k] {
-                    is_cl = false;
-                    break;
-                }
-                k += 1;
-            }
-            if is_cl {
-                let mut vp = ls + key.len();
-                while vp < le as usize && at(buf, vp) == b' ' {
-                    vp += 1;
-                }
-                clen = parse_uint(buf, le as usize, &mut vp) as i32;
-            }
-        }
-        if linelen > 25 || linelen >= 17 {
-            let key = b"transfer-encoding:";
-            let mut is_te = true;
-            if linelen > key.len() {
-                let mut k = 0usize;
-                while k < key.len() {
-                    if lower(at(buf, ls + k)) != key[k] {
-                        is_te = false;
-                        break;
-                    }
-                    k += 1;
-                }
-                if is_te {
-                    let mut vp = ls + key.len();
-                    while vp < le as usize && at(buf, vp) == b' ' {
-                        vp += 1;
-                    }
-                    let vlen = le as usize - vp;
-                    if vlen == 7 {
-                        let mut chunk = [0u8; 7];
-                        core::ptr::copy_nonoverlapping(buf.add(vp), chunk.as_mut_ptr(), 7);
-                        if matches_ci(&chunk, b"chunked") {
-                            chunked = true;
-                        }
-                    }
-                }
-            }
-        }
-        line_start = le;
-    }
-    wi32(this.add(HA_CLEN), clen);
-    wb(this.add(HA_CHUNKED), chunked);
-    true
-}
 
 /// body complete? for content-length: recvd >= hdrend + clen.
 /// for chunked: scan for terminal 0-length chunk.
-unsafe fn body_complete(this: *mut u8) -> i32 {
-    let hdrend = ri32(this.add(HA_HREND));
-    if hdrend <= 0 {
-        return -1;
-    }
-    let recvd = ru32(this.add(HA_RECVD)) as usize;
-    let buf = this.add(HA_RESP);
-    if rb(this.add(HA_CHUNKED)) {
-        // scan chunks from hdrend: <hexlen>\r\n <data>\r\n ... 0\r\n\r\n
-        let mut pos = hdrend as usize;
-        loop {
-            if pos >= recvd {
-                return -1; // need more
-            }
-            // parse hex length
-            let le = find_bytes(buf, recvd, b"\r\n", pos);
-            if le < 0 {
-                return -1;
-            }
-            let mut v: usize = 0;
-            let mut i = pos;
-            while i < le as usize {
-                let c = at(buf, i);
-                let d = if c.is_ascii_digit() {
-                    (c - b'0') as usize
-                } else if (b'a'..=b'f').contains(&lower(c)) {
-                    (lower(c) - b'a' + 10) as usize
-                } else {
-                    break;
-                };
-                v = v * 16 + d;
-                i += 1;
-            }
-            let data_start = le as usize + 2;
-            if v == 0 {
-                // terminal chunk: need trailing \r\n
-                if recvd >= data_start + 2 {
-                    return data_start as i32 + 2;
-                }
-                return -1;
-            }
-            if recvd < data_start + v + 2 {
-                return -1;
-            }
-            pos = data_start + v + 2;
-        }
-    }
-    let clen = ri32(this.add(HA_CLEN));
-    if clen < 0 {
-        // no length info: rely on connection close; recv phase handles
-        return -2;
-    }
-    if recvd >= hdrend as usize + clen as usize {
-        hdrend + clen
-    } else {
-        -1
-    }
-}
 
 /// dechunk the body in place (identity when not chunked); returns body
 /// byte range inside __resp as (start,len) in out params
-unsafe fn body_range(this: *mut u8, out_start: &mut usize, out_len: &mut usize) {
-    let hdrend = ri32(this.add(HA_HREND)) as usize;
-    let buf = this.add(HA_RESP);
-    if !rb(this.add(HA_CHUNKED)) {
-        let clen = ri32(this.add(HA_CLEN));
-        let recvd = ru32(this.add(HA_RECVD)) as usize;
-        let avail = recvd.saturating_sub(hdrend);
-        *out_start = hdrend;
-        *out_len = if clen >= 0 { (clen as usize).min(avail) } else { avail };
-        return;
-    }
-    // dechunk in place: compact chunk data downwards
-    let recvd = ru32(this.add(HA_RECVD)) as usize;
-    let mut pos = hdrend;
-    let mut wpos = hdrend;
-    loop {
-        let le = find_bytes(buf, recvd, b"\r\n", pos);
-        if le < 0 {
-            break;
-        }
-        let mut v: usize = 0;
-        let mut i = pos;
-        while i < le as usize {
-            let c = at(buf, i);
-            let d = if c.is_ascii_digit() {
-                (c - b'0') as usize
-            } else if (b'a'..=b'f').contains(&lower(c)) {
-                (lower(c) - b'a' + 10) as usize
-            } else {
-                break;
-            };
-            v = v * 16 + d;
-            i += 1;
-        }
-        let data_start = le as usize + 2;
-        if v == 0 {
-            break;
-        }
-        if data_start + v > recvd {
-            break;
-        }
-        if wpos != data_start {
-            core::ptr::copy(buf.add(data_start), buf.add(wpos), v);
-        }
-        wpos += v;
-        pos = data_start + v + 2;
-    }
-    *out_start = hdrend;
-    *out_len = wpos - hdrend;
-}
 
 /// extract state/values from the body of a GET /api/states response
 unsafe fn extract_state(this: *mut u8, start: usize, len: usize) {
@@ -725,37 +329,6 @@ unsafe fn extract_state(this: *mut u8, start: usize, len: usize) {
 /* FB entry                                                            */
 /* ------------------------------------------------------------------ */
 
-unsafe fn close_handle(net: *const u8, this: *mut u8) {
-    let h = ru32(this.add(HA_HANDLE));
-    if h != 0 && !net.is_null() {
-        let f: FNetClose = core::mem::transmute(netfn(net, NET_TCP_CLOSE));
-        f(net, h);
-        wu32(this.add(HA_HANDLE), 0);
-    }
-}
-
-unsafe fn fail(net: *const u8, this: *mut u8, code: u32) {
-    close_handle(net, this);
-    wb(this.add(HA_BUSY), false);
-    wb(this.add(HA_DONE), true);
-    wu32(this.add(HA_ERRID), code);
-    wi32(this.add(HA_PHASE), 0);
-}
-
-unsafe fn succeed(net: *const u8, this: *mut u8, now: i64) {
-    close_handle(net, this);
-    wb(this.add(HA_BUSY), false);
-    wb(this.add(HA_DONE), true);
-    wi32(this.add(HA_PHASE), 0);
-    // arm the self-retrigger for polling reads
-    if ri32(this.add(HA_OP)) == 1 {
-        let cyc = ri(this.add(HA_CYCLE));
-        let period = if cyc > 0 { cyc } else { 1_000_000_000 };
-        wb(this.add(HA_STARTED), true);
-        wi(this.add(HA_NEXT), now.saturating_add(period));
-    }
-}
-
 /// `__tplc_rt_FB_HaApi` — Home Assistant REST exchange.
 /// # Safety
 /// `this` must point at a valid instance block of the documented
@@ -769,11 +342,6 @@ pub unsafe extern "C" fn __tplc_rt_FB_HaApi(this: *mut u8, ctx: *mut u8) -> i32 
     wb(this.add(HA_LAST_EXEC), exec);
 
     if op == 5 {
-        let net5 = net_service(ctx);
-        if net5.is_null() {
-            wu32(this.add(HA_ERRID), ERR_NOSERVICE);
-            return 0;
-        }
         return ha_ws(this, ctx, now);
     }
     ha_rest(this, ctx, now, op, exec, last)
@@ -1103,22 +671,6 @@ unsafe fn ha_rest(this: *mut u8, ctx: *mut u8, now: i64, op: i32, exec: bool, la
 }
 
 /// parse the finished response body for OP1 reads
-unsafe fn finish(this: *mut u8) {
-    if ri32(this.add(HA_OP)) != 1 {
-        return;
-    }
-    let code = ri32(this.add(HA_HTTPCODE));
-    if code < 200 || code >= 300 {
-        return;
-    }
-    let mut start = 0usize;
-    let mut len = 0usize;
-    body_range(this, &mut start, &mut len);
-    if len == 0 {
-        return;
-    }
-    extract_state(this, start, len);
-}
 
 /* ------------------------------------------------------------------ */
 /* OP5 — persistent /api/websocket subscription                        */
@@ -1176,172 +728,20 @@ unsafe fn ws_fail_svc(this: *mut u8, svc: *const u8, now: i64, code: u32) {
 /* ws states */
 const WS_IDLE: i32 = 0;
 const WS_CONNECT: i32 = 1;
-const WS_UPGRADE_SEND: i32 = 2;
-const WS_UPGRADE_RECV: i32 = 3;
-const WS_AUTH_SEND: i32 = 4;
 const WS_AUTH_RECV: i32 = 5;
-const WS_SUB_SEND: i32 = 6;
 const WS_SUB_RECV: i32 = 7;
 const WS_STREAM: i32 = 8;
 
 /// encode a masked client text frame into __req; returns total len
-unsafe fn ws_encode_text(this: *mut u8, payload: *const u8, plen: usize) -> usize {
-    let buf = this.add(HA_REQ);
-    let mut hdrlen = 2usize;
-    if plen >= 126 && plen < 65536 {
-        hdrlen += 2;
-    } else if plen >= 65536 {
-        hdrlen += 8;
-    }
-    hdrlen += 4; // mask key
-    if hdrlen + plen > REQ_CAP {
-        return 0;
-    }
-    buf.write(0x81);
-    let mut o = 2usize;
-    if plen < 126 {
-        buf.add(1).write(0x80 | plen as u8);
-    } else if plen < 65536 {
-        buf.add(1).write(0x80 | 126);
-        buf.add(2).write((plen >> 8) as u8);
-        buf.add(3).write(plen as u8);
-        o = 4;
-    } else {
-        buf.add(1).write(0x80 | 127);
-        let mut i = 0usize;
-        while i < 8 {
-            buf.add(2 + i).write((plen >> ((7 - i) * 8)) as u8);
-            i += 1;
-        }
-        o = 10;
-    }
-    let mask = [0xA5u8, 0x5A, 0xA5, 0x5A];
-    core::ptr::copy_nonoverlapping(mask.as_ptr(), buf.add(o), 4);
-    o += 4;
-    let mut i = 0usize;
-    while i < plen {
-        let b = payload.add(i).read() ^ mask[i % 4];
-        buf.add(o + i).write(b);
-        i += 1;
-    }
-    o + plen
-}
 
 /// nonblocking send of the encoded frame in __req (len in RLEN).
 /// returns 0 when fully sent, -7 pending, -1 io error
-unsafe fn ws_flush(this: *mut u8, net: *const u8) -> i32 {
-    let total = ru32(this.add(HA_RLEN)) as usize;
-    let mut sent = ru32(this.add(HA_SENT)) as usize;
-    let f: FNetSend = core::mem::transmute(netfn(net, NET_TCP_SEND));
-    let mut it = 0;
-    while it < 8 && sent < total {
-        let mut done: u32 = 0;
-        match f(
-            net,
-            ru32(this.add(HA_HANDLE)),
-            this.add(HA_REQ).add(sent),
-            (total - sent) as u32,
-            &mut done,
-        ) {
-            0 => {
-                sent += done as usize;
-                if done == 0 {
-                    break;
-                }
-            }
-            -7 => break,
-            _e => return -1,
-        }
-        it += 1;
-    }
-    wu32(this.add(HA_SENT), sent as u32);
-    if sent >= total {
-        0
-    } else {
-        -7
-    }
-}
 
 /// pull more bytes into __resp after the consumed watermark.
 /// returns bytes newly added, or -1 on io error
-unsafe fn ws_fill(this: *mut u8, net: *const u8) -> i32 {
-    // compact consumed bytes first
-    let consumed = ru32(this.add(HA_CONSUMED)) as usize;
-    let recvd = ru32(this.add(HA_RECVD)) as usize;
-    if consumed > 0 {
-        let live = recvd - consumed;
-        core::ptr::copy(
-            this.add(HA_RESP).add(consumed),
-            this.add(HA_RESP),
-            live,
-        );
-        wu32(this.add(HA_RECVD), live as u32);
-        wu32(this.add(HA_CONSUMED), 0);
-    }
-    let recvd = ru32(this.add(HA_RECVD)) as usize;
-    if recvd >= RESP_CAP {
-        return -2; // frame too large for buffer
-    }
-    let mut done: u32 = 0;
-    let f: FNetRecv = core::mem::transmute(netfn(net, NET_TCP_RECV));
-    match f(
-        net,
-        ru32(this.add(HA_HANDLE)),
-        this.add(HA_RESP).add(recvd),
-        (RESP_CAP - recvd) as u32,
-        &mut done,
-    ) {
-        0 => {
-            wu32(this.add(HA_RECVD), (recvd + done as usize) as u32);
-            done as i32
-        }
-        -7 => 0,
-        _e => -1,
-    }
-}
 
 /// one websocket frame at resp[consumed..]: returns (opcode, payload_off,
 /// payload_len, frame_len) or None when incomplete
-unsafe fn ws_frame(this: *const u8) -> Option<(u8, usize, usize, usize)> {
-    let base = ru32(this.add(HA_CONSUMED)) as usize;
-    let recvd = ru32(this.add(HA_RECVD)) as usize;
-    let live = recvd - base;
-    if live < 2 {
-        return None;
-    }
-    let buf = this.add(HA_RESP).add(base);
-    let b0 = at(buf, 0);
-    let b1 = at(buf, 1);
-    let opcode = b0 & 0x0F;
-    let masked = b1 & 0x80 != 0;
-    let mut len = (b1 & 0x7F) as usize;
-    let mut hdrlen = 2usize;
-    if len == 126 {
-        if live < 4 {
-            return None;
-        }
-        len = ((at(buf, 2) as usize) << 8) | at(buf, 3) as usize;
-        hdrlen = 4;
-    } else if len == 127 {
-        if live < 10 {
-            return None;
-        }
-        len = 0;
-        let mut i = 0usize;
-        while i < 8 {
-            len = (len << 8) | at(buf, 2 + i) as usize;
-            i += 1;
-        }
-        hdrlen = 10;
-    }
-    if masked {
-        hdrlen += 4;
-    }
-    if live < hdrlen + len {
-        return None;
-    }
-    Some((opcode, hdrlen, len, hdrlen + len))
-}
 
 /// process a text frame payload: state_changed -> outputs + EVENT pulse
 unsafe fn ws_event(this: *mut u8, payload: *const u8, plen: usize) {
@@ -1406,45 +806,8 @@ unsafe fn ws_event(this: *mut u8, payload: *const u8, plen: usize) {
 }
 
 /// reply to a ping frame with a pong (best effort, masked)
-unsafe fn ws_pong(this: *mut u8, net: *const u8, payload: *const u8, plen: usize) {
-    // pong: opcode 0xA; reuse encode scratch only when idle — build
-    // directly since a flush may be mid-flight; pings are rare and
-    // small, so a best-effort single send is acceptable
-    let mut frame = [0u8; 132];
-    if plen + 6 > frame.len() {
-        return;
-    }
-    frame[0] = 0x8A;
-    frame[1] = 0x80 | plen as u8;
-    let mask = [0xA5u8, 0x5A, 0xA5, 0x5A];
-    frame[2] = mask[0];
-    frame[3] = mask[1];
-    frame[4] = mask[2];
-    frame[5] = mask[3];
-    let mut i = 0usize;
-    while i < plen {
-        frame[6 + i] = payload.add(i).read() ^ mask[i % 4];
-        i += 1;
-    }
-    let f: FNetSend = core::mem::transmute(netfn(net, NET_TCP_SEND));
-    let mut done: u32 = 0;
-    f(
-        net,
-        ru32(this.add(HA_HANDLE)),
-        frame.as_ptr(),
-        (6 + plen) as u32,
-        &mut done,
-    );
-}
 
 /// teardown with error code; retry arming happens via __next backoff
-unsafe fn ws_fail(this: *mut u8, net: *const u8, now: i64, code: u32) {
-    close_handle(net, this);
-    wi32(this.add(HA_WSSTATE), WS_IDLE);
-    wb(this.add(HA_BUSY), false);
-    wu32(this.add(HA_ERRID), code);
-    wi(this.add(HA_NEXT), now.saturating_add(2_000_000_000));
-}
 
 /// OP5 driver — level-triggered: EXEC high maintains the subscription.
 unsafe fn ha_ws(this: *mut u8, ctx: *mut u8, now: i64) -> i32 {
