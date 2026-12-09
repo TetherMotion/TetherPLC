@@ -39,6 +39,10 @@ enum netd_msg {
     NETD_MSG_WS_SEND    = 8,  /* u8 opcode + payload bytes            */
     NETD_MSG_WS_CLOSE   = 9,  /* u16 code (optional)                  */
     NETD_MSG_SMTP_SUBMIT = 10, /* smtp job spec (see below)           */
+    NETD_MSG_FTP_OPEN  = 11,  /* ftp connection spec (see below)      */
+    NETD_MSG_FTP_CMD   = 12,  /* id=new txn: u32 conn + u32 tmo + str16 cmd */
+    NETD_MSG_FTP_XFER  = 13,  /* id=new txn: u32 conn + u8 kind + u32 tmo + str16 path */
+    NETD_MSG_FTP_CLOSE = 14,  /* id=conn, no payload                  */
 
     NETD_MSG_HELLO_ACK = 16,  /* u32 abi_version                    */
     NETD_MSG_META      = 17,  /* u32 http_code + u32 hlen + hdrs    */
@@ -48,6 +52,8 @@ enum netd_msg {
     NETD_MSG_WS_READY  = 21,  /* i32 rc + u32 hlen + upgrade headers */
     NETD_MSG_WS_DATA   = 22,  /* u8 opcode + payload bytes          */
     NETD_MSG_WS_CLOSED = 23,  /* i32 reason: 0 peer-close, <0 error */
+    NETD_MSG_FTP_CONN  = 24,  /* id=conn: i32 status + i32 err + u32 code */
+    NETD_MSG_FTP_DONE  = 25,  /* id=txn: i32 result + i32 err + u32 code + u16 tlen + reply text */
 };
 
 /* Websocket jobs share the http job id space.  Lifecycle:
@@ -82,6 +88,25 @@ enum netd_msg {
    (From/To/Subject/MIME-Version/Content-Type) ahead of the fed
    bytes.  Completion is the usual DONE frame whose code carries the
    last smtp reply code (CURLINFO_RESPONSE_CODE). */
+
+/* FTP model: connections are persistent objects owning one curl easy
+   handle bound to the ftp control session; transactions (cmd/xfer)
+   borrow that easy handle, run one at a time per connection, then
+   release it for reuse.  Conn ids and txn ids share the job id space
+   but occupy distinct object tables in netd.
+
+   FTP_OPEN payload: u32 timeout_ms + u16 port + u16 reserved
+     + str16 host + str16 user + str16 pass
+   netd probes the session (NOBODY) and reports FTP_CONN with
+   status 1 ready / 2 error.
+
+   FTP_CMD/FTP_XFER create a txn whose id is the frame id; the
+   payload's conn field selects the connection.  Downloads stream
+   back as DATA frames (credit flow control applies); uploads feed
+   via FEED/FEED_END; both complete with FTP_DONE whose code is the
+   final ftp reply code parsed from the control channel and whose
+   text is the reply line.  ABORT with a txn id cancels it; FTP_CLOSE
+   ends the connection and any active txn. */
 
 struct netd_frame_hdr {
     uint32_t len;

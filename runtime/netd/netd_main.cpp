@@ -26,6 +26,7 @@
 #include <string>
 #include <vector>
 #include <thread>
+#include <map>
 #include <atomic>
 #include <unordered_map>
 
@@ -379,6 +380,369 @@ void reject(uint32_t id, int32_t reason) {
     queue_frame(NETD_MSG_REJECT, id, &reason, sizeof(reason));
 }
 
+/* ---------------- FTP connections and transactions ---------------- */
+
+struct FtpConn {
+    CURL* easy = nullptr;          /* owned; bound to the control session */
+    std::string base_url;          /* ftp://host[:port]                    */
+    std::string user, pass;
+    uint32_t timeout_ms = 10000;
+    int state = 0;                 /* 0 connecting, 1 ready, 2 error       */
+    uint32_t active_txn = 0;       /* at most one txn at a time            */
+    std::string connect_capture;   /* reply capture of the connect probe   */
+    bool probe_finishing = false;
+    int probe_result = -1;
+};
+
+struct FtpTxn {
+    uint32_t conn = 0;
+    int kind = -1;                 /* 0 retr, 1 stor, 2 list, 3 cmd        */
+    Job io{};                      /* generic streaming state — easy is    */
+                                   /* borrowed from the conn, never owned  */
+    std::string capture;           /* control reply capture                */
+    bool finishing = false;
+    int result = -1;
+    bool done_sent = false;
+    uint64_t total = 0;
+};
+
+std::map<uint32_t, FtpConn> ftp_conns;  /* NOLINT */
+std::map<uint32_t, FtpTxn> ftp_txns;
+
+int ftp_debug_cb(CURL*, curl_infotype type, char* data, size_t size, void* ud) {
+    if (type != CURLINFO_HEADER_IN) return 0;
+    auto* cap = static_cast<std::string*>(ud);
+    if (cap) cap->append(data, size);
+    return 0;
+}
+
+/* final reply line: digits followed by space — last one wins */
+void ftp_parse_reply(const std::string& cap, uint32_t* code,
+                     char* text, size_t text_cap) {
+    *code = 0;
+    if (text_cap) text[0] = 0;
+    size_t pos = 0;
+    while (pos < cap.size()) {
+        size_t nl = cap.find('\n', pos);
+        if (nl == std::string::npos) break;
+        size_t len = nl - pos;
+        if (len > 0 && cap[pos + len - 1] == '\r') len--;
+        if (len >= 4 && len < 300) {
+            const char* l = cap.data() + pos;
+            if (l[0] >= '0' && l[0] <= '9' && l[1] >= '0' && l[1] <= '9' &&
+                l[2] >= '0' && l[2] <= '9' && l[3] == ' ') {
+                *code = uint32_t((l[0]-'0')*100 + (l[1]-'0')*10 + (l[2]-'0'));
+                if (text_cap) {
+                    size_t tn = len - 4 < text_cap - 1 ? len - 4 : text_cap - 1;
+                    memcpy(text, l + 4, tn);
+                    text[tn] = 0;
+                }
+            }
+        }
+        pos = nl + 1;
+    }
+}
+
+uint32_t take_u32(const uint8_t*& p, const uint8_t* end) {
+    if (p + 4 > end) throw 0;
+    uint32_t v;
+    memcpy(&v, p, 4);
+    p += 4;
+    return v;
+}
+uint16_t take_u16(const uint8_t*& p, const uint8_t* end) {
+    if (p + 2 > end) throw 0;
+    uint16_t v;
+    memcpy(&v, p, 2);
+    p += 2;
+    return v;
+}
+std::string take_str16(const uint8_t*& p, const uint8_t* end) {
+    uint16_t n = take_u16(p, end);
+    if (p + n > end) throw 0;
+    std::string out(reinterpret_cast<const char*>(p), n);
+    p += n;
+    return out;
+}
+
+void ftp_conn_report(uint32_t id, FtpConn& c) {
+    struct { int32_t status; int32_t err; uint32_t code; } r{};
+    uint32_t code = 0;
+    char text[256];
+    ftp_parse_reply(c.connect_capture, &code, text, sizeof(text));
+    r.status = c.state == 1 ? 1 : 2;
+    r.err = c.probe_result;
+    r.code = code;
+    queue_frame(NETD_MSG_FTP_CONN, id, &r, sizeof(r));
+}
+
+void handle_ftp_open(uint32_t id, const uint8_t* p, uint32_t len) {
+    if (ftp_conns.count(id) || jobs.count(id)) { reject(id, -3); return; }
+    const uint8_t* end = p + len;
+    FtpConn c;
+    try {
+        c.timeout_ms = take_u32(p, end);
+        uint16_t port = take_u16(p, end);
+        take_u16(p, end);   /* reserved */
+        std::string host = take_str16(p, end);
+        c.user = take_str16(p, end);
+        c.pass = take_str16(p, end);
+        if (host.empty()) throw 0;
+        c.base_url = "ftp://" + host;
+        if (port) c.base_url += ":" + std::to_string(port);
+    } catch (...) { reject(id, -1); return; }
+    if (!c.timeout_ms || c.timeout_ms > 300000) c.timeout_ms = 10000;
+
+    c.easy = curl_easy_init();
+    if (!c.easy) { reject(id, -2); return; }
+    apply_tls_env(c.easy);
+    curl_easy_setopt(c.easy, CURLOPT_URL, c.base_url.c_str());
+    if (!c.user.empty()) {
+        curl_easy_setopt(c.easy, CURLOPT_USERNAME, c.user.c_str());
+        curl_easy_setopt(c.easy, CURLOPT_PASSWORD, c.pass.c_str());
+    }
+    curl_easy_setopt(c.easy, CURLOPT_TIMEOUT_MS, long(c.timeout_ms));
+    curl_easy_setopt(c.easy, CURLOPT_CONNECTTIMEOUT_MS, long(c.timeout_ms));
+    curl_easy_setopt(c.easy, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(c.easy, CURLOPT_VERBOSE, 1L);
+    curl_easy_setopt(c.easy, CURLOPT_DEBUGFUNCTION, ftp_debug_cb);
+    curl_easy_setopt(c.easy, CURLOPT_DEBUGDATA, &c.connect_capture);
+    curl_easy_setopt(c.easy, CURLOPT_WRITEFUNCTION, write_cb);
+    curl_easy_setopt(c.easy, CURLOPT_NOBODY, 1L);   /* probe: session only */
+    /* WRITEDATA/READDATA get patched per txn; the probe discards */
+
+    uint32_t key = id;
+    auto res = ftp_conns.emplace(key, std::move(c));
+    FtpConn& stored = res.first->second;
+    /* the debug capture pointer must reference the stored object */
+    curl_easy_setopt(stored.easy, CURLOPT_DEBUGDATA, &stored.connect_capture);
+    curl_easy_setopt(stored.easy, CURLOPT_PRIVATE,
+                     reinterpret_cast<void*>(uintptr_t(key)));
+    if (curl_multi_add_handle(multi, stored.easy) != CURLM_OK) {
+        curl_easy_cleanup(stored.easy);
+        ftp_conns.erase(res.first);
+        reject(id, -2);
+        return;
+    }
+}
+
+/* configure the conn easy handle for one transaction */
+void ftp_arm_txn(FtpConn& c, FtpTxn& t, curl_slist* quote,
+                 const std::string& url, bool upload, uint32_t tmo) {
+    CURL* e = c.easy;
+    curl_easy_reset(e);
+    apply_tls_env(e);
+    curl_easy_setopt(e, CURLOPT_URL, url.c_str());
+    if (!c.user.empty()) {
+        curl_easy_setopt(e, CURLOPT_USERNAME, c.user.c_str());
+        curl_easy_setopt(e, CURLOPT_PASSWORD, c.pass.c_str());
+    }
+    curl_easy_setopt(e, CURLOPT_TIMEOUT_MS, long(tmo));
+    curl_easy_setopt(e, CURLOPT_CONNECTTIMEOUT_MS, long(tmo));
+    curl_easy_setopt(e, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(e, CURLOPT_VERBOSE, 1L);
+    curl_easy_setopt(e, CURLOPT_DEBUGFUNCTION, ftp_debug_cb);
+    curl_easy_setopt(e, CURLOPT_DEBUGDATA, &t.capture);
+    if (quote) curl_easy_setopt(e, CURLOPT_POSTQUOTE, quote);
+    if (upload) {
+        curl_easy_setopt(e, CURLOPT_UPLOAD, 1L);
+        curl_easy_setopt(e, CURLOPT_READFUNCTION, read_cb);
+        curl_easy_setopt(e, CURLOPT_READDATA, &t.io);
+        curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, write_cb);
+        curl_easy_setopt(e, CURLOPT_WRITEDATA, &t.io);
+    } else {
+        curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, write_cb);
+        curl_easy_setopt(e, CURLOPT_WRITEDATA, &t.io);
+    }
+}
+
+void ftp_done_frame(uint32_t id, FtpTxn& t) {
+    uint32_t code = 0;
+    char text[256];
+    ftp_parse_reply(t.capture, &code, text, sizeof(text));
+    std::vector<uint8_t> pl(14);
+    int32_t result = t.result == CURLE_OK ? 0 : 1;
+    memcpy(pl.data(), &result, 4);
+    int32_t err = t.result == CURLE_OK ? 0 : t.result;
+    memcpy(pl.data() + 4, &err, 4);
+    memcpy(pl.data() + 8, &code, 4);
+    uint16_t tl = uint16_t(strlen(text));
+    memcpy(pl.data() + 12, &tl, 2);
+    pl.insert(pl.end(), text, text + tl);
+    queue_frame(NETD_MSG_FTP_DONE, id, pl.data(), uint32_t(pl.size()));
+    t.done_sent = true;
+}
+
+void handle_ftp_cmd(uint32_t id, const uint8_t* p, uint32_t len) {
+    if (ftp_txns.count(id) || jobs.count(id)) { reject(id, -3); return; }
+    const uint8_t* end = p + len;
+    uint32_t conn_id, tmo;
+    std::string cmd;
+    try {
+        conn_id = take_u32(p, end);
+        tmo = take_u32(p, end);
+        cmd = take_str16(p, end);
+        if (cmd.empty()) throw 0;
+    } catch (...) { reject(id, -1); return; }
+    auto ci = ftp_conns.find(conn_id);
+    if (ci == ftp_conns.end() || ci->second.state != 1 ||
+        ci->second.active_txn) { reject(id, -4); return; }
+    if (!tmo || tmo > 300000) tmo = 10000;
+
+    /* emplace first: the debug-capture and streaming callbacks carry
+       pointers into the txn, so it must not move after arming */
+    auto res = ftp_txns.emplace(id, FtpTxn{});
+    FtpTxn& t = res.first->second;
+    t.conn = conn_id;
+    t.kind = 3;
+    curl_slist* quote = nullptr;
+    quote = curl_slist_append(quote, cmd.c_str());
+    t.io.hdrs = quote;            /* cleanup slot reuse — curl does not
+                                     copy the slist, it must outlive the
+                                     transfer */
+    ftp_arm_txn(ci->second, t, quote, ci->second.base_url + "/",
+                false, tmo);
+    curl_easy_setopt(ci->second.easy, CURLOPT_NOBODY, 1L);
+
+    ci->second.active_txn = id;
+    if (curl_multi_add_handle(multi, ci->second.easy) != CURLM_OK) {
+        ci->second.active_txn = 0;
+        curl_slist_free_all(t.io.hdrs);
+        ftp_txns.erase(res.first);
+        reject(id, -2);
+    }
+}
+
+void handle_ftp_xfer(uint32_t id, const uint8_t* p, uint32_t len) {
+    if (ftp_txns.count(id) || jobs.count(id)) { reject(id, -3); return; }
+    const uint8_t* end = p + len;
+    uint32_t conn_id, tmo;
+    uint8_t kind;
+    std::string path;
+    try {
+        conn_id = take_u32(p, end);
+        if (p + 1 > end) throw 0;
+        kind = *p++;
+        p += 3;                   /* pad */
+        tmo = take_u32(p, end);
+        path = take_str16(p, end);
+    } catch (...) { reject(id, -1); return; }
+    auto ci = ftp_conns.find(conn_id);
+    if (ci == ftp_conns.end() || ci->second.state != 1 ||
+        ci->second.active_txn) { reject(id, -4); return; }
+    if (!tmo || tmo > 300000) tmo = 10000;
+
+    std::string url = ci->second.base_url;
+    if (kind == 2) {
+        url += "/";
+        if (!path.empty()) url += path;   /* dir for LIST */
+    } else {
+        if (path.empty()) { reject(id, -1); return; }
+        url += path;
+    }
+    const bool upload = kind == 1;
+
+    /* emplace first — see handle_ftp_cmd */
+    auto res = ftp_txns.emplace(id, FtpTxn{});
+    FtpTxn& t = res.first->second;
+    t.conn = conn_id;
+    t.kind = kind;
+    ftp_arm_txn(ci->second, t, nullptr, url, upload, tmo);
+    t.io.streaming_body = upload;
+
+    ci->second.active_txn = id;
+    if (curl_multi_add_handle(multi, ci->second.easy) != CURLM_OK) {
+        ci->second.active_txn = 0;
+        ftp_txns.erase(res.first);
+        reject(id, -2);
+    }
+}
+
+void handle_ftp_close(uint32_t id) {
+    auto ci = ftp_conns.find(id);
+    if (ci == ftp_conns.end()) return;
+    if (ci->second.active_txn) {
+        ftp_txns.erase(ci->second.active_txn);
+    }
+    curl_multi_remove_handle(multi, ci->second.easy);
+    curl_easy_cleanup(ci->second.easy);
+    ftp_conns.erase(ci);
+}
+
+/* completion integration: returns true if the finished easy belonged
+   to an ftp object (conn probe or txn) */
+bool ftp_completion(CURL* easy, int result) {
+    /* txn? the conn's active txn is the only running ftp txn per easy */
+    for (auto& kv : ftp_conns) {
+        if (kv.second.easy != easy) continue;
+        FtpConn& c = kv.second;
+        if (c.active_txn) {
+            auto ti = ftp_txns.find(c.active_txn);
+            if (ti != ftp_txns.end()) {
+                ti->second.finishing = true;
+                ti->second.result = result;
+            }
+        } else {
+            c.probe_finishing = true;
+            c.probe_result = result;
+        }
+        curl_multi_remove_handle(multi, easy);
+        return true;
+    }
+    return false;
+}
+
+/* pump ftp completions after the transfer loop — emits frames,
+   releases easy handles back to their connections */
+void ftp_pump_done() {
+    for (auto ci = ftp_conns.begin(); ci != ftp_conns.end();) {
+        FtpConn& c = ci->second;
+        if (c.probe_finishing) {
+            c.probe_finishing = false;
+            if (c.probe_result == CURLE_OK) {
+                c.state = 1;
+            } else {
+                c.state = 2;
+            }
+            ftp_conn_report(ci->first, c);
+            if (c.state == 2) {
+                /* broken session — drop it entirely */
+                curl_easy_cleanup(c.easy);
+                ci = ftp_conns.erase(ci);
+                continue;
+            }
+        }
+        ++ci;
+    }
+    for (auto ti = ftp_txns.begin(); ti != ftp_txns.end();) {
+        FtpTxn& t = ti->second;
+        auto ci = ftp_conns.find(t.conn);
+        /* drain download spill whenever credit allows — mid-transfer
+           as well as post-completion, unpausing curl via the conn's
+           easy handle */
+        if (t.kind != 1 && !t.io.spill.empty() && t.io.credit > 0) {
+            size_t n = t.io.spill.size() < size_t(t.io.credit)
+                ? t.io.spill.size() : size_t(t.io.credit);
+            if (n > 61440) n = 61440;
+            queue_frame(NETD_MSG_DATA, ti->first, t.io.spill.data(), uint32_t(n));
+            t.io.credit -= uint32_t(n);
+            t.total += n;
+            t.io.spill.erase(t.io.spill.begin(), t.io.spill.begin() + long(n));
+        }
+        if (t.kind != 1 && t.io.write_paused &&
+            t.io.spill.size() < SPILL_CAP / 2 && ci != ftp_conns.end()) {
+            t.io.write_paused = false;
+            curl_easy_pause(ci->second.easy, CURLPAUSE_RECV_CONT);
+        }
+        if (!t.finishing) { ++ti; continue; }
+        if (!t.io.spill.empty() && t.kind != 1) { ++ti; continue; }
+        if (!t.done_sent) ftp_done_frame(ti->first, t);
+        if (ci != ftp_conns.end()) ci->second.active_txn = 0;
+        if (t.io.hdrs) curl_slist_free_all(t.io.hdrs);
+        ti = ftp_txns.erase(ti);
+    }
+}
+
 /* ---------------- SMTP submit ---------------- */
 
 struct SmtpSpec {
@@ -589,26 +953,62 @@ void handle_frame(uint16_t type, uint32_t id, const uint8_t* p,
         break;
     case NETD_MSG_FEED: {
         auto it = jobs.find(id);
-        if (it == jobs.end()) break;
-        it->second.up.insert(it->second.up.end(), p, p + len);
-        if (it->second.read_paused) {
-            it->second.read_paused = false;
-            curl_easy_pause(it->second.easy, CURLPAUSE_CONT);
+        if (it != jobs.end()) {
+            it->second.up.insert(it->second.up.end(), p, p + len);
+            if (it->second.read_paused) {
+                it->second.read_paused = false;
+                curl_easy_pause(it->second.easy, CURLPAUSE_CONT);
+            }
+            break;
+        }
+        auto ft = ftp_txns.find(id);
+        if (ft == ftp_txns.end()) break;
+        ft->second.io.up.insert(ft->second.io.up.end(), p, p + len);
+        if (ft->second.io.read_paused) {
+            auto ci = ftp_conns.find(ft->second.conn);
+            if (ci != ftp_conns.end()) {
+                ft->second.io.read_paused = false;
+                curl_easy_pause(ci->second.easy, CURLPAUSE_CONT);
+            }
         }
         break;
     }
     case NETD_MSG_FEED_END: {
         auto it = jobs.find(id);
-        if (it == jobs.end()) break;
-        it->second.feed_end = true;
-        if (it->second.read_paused) {
-            it->second.read_paused = false;
-            curl_easy_pause(it->second.easy, CURLPAUSE_CONT);
+        if (it != jobs.end()) {
+            it->second.feed_end = true;
+            if (it->second.read_paused) {
+                it->second.read_paused = false;
+                curl_easy_pause(it->second.easy, CURLPAUSE_CONT);
+            }
+            break;
+        }
+        auto ft = ftp_txns.find(id);
+        if (ft == ftp_txns.end()) break;
+        ft->second.io.feed_end = true;
+        if (ft->second.io.read_paused) {
+            auto ci = ftp_conns.find(ft->second.conn);
+            if (ci != ftp_conns.end()) {
+                ft->second.io.read_paused = false;
+                curl_easy_pause(ci->second.easy, CURLPAUSE_CONT);
+            }
         }
         break;
     }
     case NETD_MSG_SMTP_SUBMIT:
         handle_smtp_submit(id, p, len);
+        break;
+    case NETD_MSG_FTP_OPEN:
+        handle_ftp_open(id, p, len);
+        break;
+    case NETD_MSG_FTP_CMD:
+        handle_ftp_cmd(id, p, len);
+        break;
+    case NETD_MSG_FTP_XFER:
+        handle_ftp_xfer(id, p, len);
+        break;
+    case NETD_MSG_FTP_CLOSE:
+        handle_ftp_close(id);
         break;
     case NETD_MSG_WS_CONNECT:
         handle_ws_connect(id, p, len);
@@ -623,12 +1023,18 @@ void handle_frame(uint16_t type, uint32_t id, const uint8_t* p,
         drop_job(id);
         break;
     case NETD_MSG_CREDIT: {
-        auto it = jobs.find(id);
-        if (it == jobs.end() || len < 4) break;
+        if (len < 4) break;
         uint32_t add = 0;
         memcpy(&add, p, 4);
-        it->second.credit += add;
-        drain_job(it->second, id);
+        auto it = jobs.find(id);
+        if (it != jobs.end()) {
+            it->second.credit += add;
+            drain_job(it->second, id);
+            break;
+        }
+        auto ft = ftp_txns.find(id);
+        if (ft == ftp_txns.end()) break;
+        ft->second.io.credit += add;
         break;
     }
     default:
@@ -1034,6 +1440,8 @@ int main(int argc, char** argv) {
             CURLMsg* msg = curl_multi_info_read(multi, &left);
             if (!msg) break;
             if (msg->msg != CURLMSG_DONE) continue;
+            bool claimed = ftp_completion(msg->easy_handle,
+                                          int(msg->data.result));
             for (auto& kv : jobs) {
                 if (kv.second.easy != msg->easy_handle) continue;
                 if (kv.second.kind == 1) {
@@ -1046,6 +1454,7 @@ int main(int argc, char** argv) {
                 curl_multi_remove_handle(multi, kv.second.easy);
                 /* keep the easy handle for getinfo; re-pump drain */
             }
+            (void)claimed;
         }
         /* adopt completed ws connects */
         static int spin = 0;
@@ -1092,6 +1501,7 @@ int main(int argc, char** argv) {
             emit_meta(kv.second, kv.first);
             drain_job(kv.second, kv.first);
         }
+        ftp_pump_done();
         /* retire jobs once DONE is queued */
         for (auto it = jobs.begin(); it != jobs.end();) {
             if (it->second.done_sent) {
