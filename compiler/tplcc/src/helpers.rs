@@ -1,6 +1,78 @@
+use std::time::{Duration, Instant};
 use tplc_mir::ir::Prov;
 use tplc_pkg::format::SectionType;
 use crate::libs;
+
+/// Always-on compile stage timings. Collection is a few `Instant::now()`
+/// calls and is effectively free next to even the smallest LLVM build;
+/// printing/serialization is controlled separately by `--time`.
+#[derive(Debug)]
+pub(crate) struct Timings {
+    start: Instant,
+    stages: Vec<(&'static str, Duration)>,
+}
+
+impl Timings {
+    pub(crate) fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            stages: Vec::new(),
+        }
+    }
+
+    /// Time one stage. Repeated stage names are additive.
+    pub(crate) fn time<T>(&mut self, stage: &'static str, f: impl FnOnce() -> T) -> T {
+        let t = Instant::now();
+        let out = f();
+        self.add(stage, t.elapsed());
+        out
+    }
+
+    pub(crate) fn add(&mut self, stage: &'static str, d: Duration) {
+        if let Some((_, cur)) = self.stages.iter_mut().find(|(n, _)| *n == stage) {
+            *cur += d;
+        } else {
+            self.stages.push((stage, d));
+        }
+    }
+
+    pub(crate) fn record(&mut self, stage: &'static str, started: Instant) {
+        self.add(stage, started.elapsed());
+    }
+
+    pub(crate) fn total(&self) -> Duration {
+        self.start.elapsed()
+    }
+
+    fn ms(d: Duration) -> f64 {
+        d.as_secs_f64() * 1000.0
+    }
+
+    /// Machine-readable millisecond map. `total` is wall time for the
+    /// command; stages are annotated work items and need not add up
+    /// exactly to total (argument parsing, diagnostics and control-flow
+    /// glue are intentionally left unlabeled).
+    pub(crate) fn json(&self) -> serde_json::Value {
+        let mut o = serde_json::Map::new();
+        o.insert("total".into(), serde_json::json!(Self::ms(self.total())));
+        for (name, d) in &self.stages {
+            o.insert((*name).into(), serde_json::json!(Self::ms(*d)));
+        }
+        serde_json::Value::Object(o)
+    }
+
+    pub(crate) fn print_human(&self, what: &str) {
+        eprintln!("timing: {what} total {:.3} ms", Self::ms(self.total()));
+        for (name, d) in &self.stages {
+            eprintln!("timing: {name} {:.3} ms", Self::ms(*d));
+        }
+    }
+
+    /// Attach the machine-readable report to a `--json` envelope.
+    pub(crate) fn attach_json(&self, report: &mut serde_json::Value) {
+        report["timings_ms"] = self.json();
+    }
+}
 
 pub(crate) fn read_srcs(files: &[String]) -> Vec<(String, String)> {
     files

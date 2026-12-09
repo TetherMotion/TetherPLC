@@ -56,15 +56,17 @@ ws = WS(port)
 files = []
 for f in sys.argv[3:]:
     files.append({"name": os.path.basename(f), "content": open(f).read()})
-d = ws.meta("compile", {"build": True, "files": files})
+d = ws.meta("compile", {"build": True, "files": files, "time": True})
 c = d["compile"]
 assert c["ok"] is True, c
+assert c["timings_ms"]["total"] >= 0.0, c
+assert "emit_object" in c["timings_ms"], c["timings_ms"].keys()
 assert c["errors"] == 0, c
 assert d["exit"] == 0, d
 pkg = base64.b64decode(d["package"])
 assert len(pkg) > 1024, len(pkg)
 open(os.path.join(w, "out.tplc"), "wb").write(pkg)
-print("PASS ws compile meta-op: ok + exit 0 + package")
+print("PASS ws compile meta-op: ok + exit 0 + package + timings")
 
 # bad source → ok:false with diags (the IDE renders them)
 bad = [{"name": "bad.st",

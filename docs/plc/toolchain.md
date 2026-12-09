@@ -57,7 +57,17 @@ One binary, five subcommands:
 
 `check` and `build` take `--json`: instead of the human renderer they
 emit one JSON line `{ok, errors, diags:[…]}` on stdout (build adds
-`"package"` on success). `build` also takes `--task-period-ns <ns>` to
+`"package"` on success). Both also take `--time`: human mode prints
+stage timings to stderr, while `--json --time` adds a `"timings_ms"`
+object to the same JSON envelope. Timing collection itself is always
+on and is only a few monotonic-clock reads; the flag controls reporting,
+not measurement. Stage keys are snake_case (`frontend`, `sema`,
+`llvm_emit`, `emit_object`, `rt_prepare`, `link`, `package_write`, …)
+and vary by command/path; `total` is wall-clock milliseconds inside
+`tplcc`, so compare it with process wall time when measuring spawn
+overhead. The `/ws` `compile` meta-op accepts the optional boolean
+`time:true` and forwards the same timings in its compile envelope.
+`build` also takes `--task-period-ns <ns>` to
 override the cyclic MAIN task period (default 10 ms) and
 `--checked-arith` to make integer div/mod by zero a
 `TPLC_TASK_E_DIVZERO` (-19) task fault, integer add/sub/mul/neg
@@ -118,6 +128,25 @@ Sections (see `artifact-format.md`): `DESC` (program descriptor blob),
 `--change-against`), `BC` (bitcode — the canonical, target-independent
 form), `SO` (the native ELF shared object — the deployable form),
 `META` (uuid = SHA-256 of sources, hashes, flags).
+
+### Compile-time benchmarks
+
+`tests/perf/compile_time.sh` is the repeatable evidence harness for
+application compile time. It is deliberately not a ctest gate (host
+timing varies), but its JSON output is stable enough to compare before
+and after compiler changes:
+
+```bash
+tests/perf/compile_time.sh -n 5 --json-out /tmp/compile-bench.json
+tests/perf/compile_time.sh --full -n 3     # adds the HA library/app cases
+TPLCC=compiler/target/release/tplcc tests/perf/compile_time.sh -n 5
+```
+
+The quick suite covers trivial check/build, STRING-heavy scaling and a
+numeric library build; `--full` adds the multi-second Home Assistant
+library/application cases. Every case invokes `tplcc --json --time`,
+so the report contains both external process wall time and the internal
+per-stage `timings_ms` breakdown.
 
 ## 2. Why `.tplc` carries both bitcode and native code
 

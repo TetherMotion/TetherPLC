@@ -105,6 +105,8 @@ fn unresolved_fb_types(module: &tplc_mir::ir::Module) -> Vec<String> {
 }
 
 pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
+    let mut timings = Timings::new();
+    let mut time_mode = false;
     let mut out_path = PathBuf::from("out.tplc");
     let mut change_against: Option<PathBuf> = None;
     let mut target: Option<String> = None;
@@ -141,6 +143,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
                 i += 1;
             }
             "--json" => json_mode = true,
+            "--time" => time_mode = true,
             "--task-period-ns" => {
                 task_period_ns = args[i + 1].parse().unwrap_or_else(|_| {
                     eprintln!("tplcc build: bad --task-period-ns value");
@@ -177,13 +180,15 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         eprintln!("tplcc build: no sources");
         return ExitCode::from(2);
     }
-    let mut srcs = read_srcs(&files);
+    let mut srcs = timings.time("read_srcs", || read_srcs(&files));
     /* --libdir DIR: auto-resolve undeclared library-prefixed
     references from the libdir index — .st files merge, .tplc packages
     join lib_pkgs. The system determines what the project uses; the
     user never "attaches" a library. */
     if !libdirs.is_empty() {
+        let t_libs = std::time::Instant::now();
         let rep = libs::resolve(&libdirs, &mut srcs, &mut lib_pkgs);
+        timings.record("libs_resolve", t_libs);
         for p in &rep.pulled {
             eprintln!("tplcc: lib: pulled {p}");
         }
@@ -197,6 +202,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     let eff_triple = target.clone().unwrap_or_else(host_triple);
     let mut lib_bitcode: Vec<Vec<u8>> = Vec::new();
     let mut extern_pous: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let t_lib_ingest = std::time::Instant::now();
     for lp in &lib_pkgs {
         let mut ls = lib_sources(lp);
         if let Some(meta) = libs::pkg_meta(std::path::Path::new(lp)) {
@@ -214,14 +220,19 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
                 }
             }
         }
-        ls.extend(srcs);
+        ls.extend(std::mem::take(&mut srcs));
         srcs = ls;
     }
-    let (mut out, eff) = compile_srcs(&srcs);
+    if !lib_pkgs.is_empty() {
+        timings.record("lib_package_ingest", t_lib_ingest);
+    }
+    let (mut out, eff) = timings.time("frontend", || compile_srcs(&srcs));
     let srcs = eff;
     let mut diags = std::mem::take(&mut out.diags);
     if !diags.iter().any(|d| d.severity == tplc_st::Severity::Error) {
-        diags.extend(tplc_st::sema::check(&mut out.module));
+        timings.time("sema", || {
+            diags.extend(tplc_st::sema::check(&mut out.module));
+        });
     }
     let errs = diags
         .iter()
@@ -284,6 +295,8 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
             lib_name,
             &prog_version,
             json_mode,
+            time_mode,
+            &mut timings,
         );
     }
 
@@ -308,6 +321,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     let program: Pou = progs[0].clone();
     let prog_name = program.name.clone();
 
+    let t_layout = std::time::Instant::now();
     // multi-program image: every PROGRAM pou shares one state blob,
     // field names qualified PROGRAM.var when more than one exists
     let mut layout = tplc_mir::layout::layout_module(&out.module);
@@ -337,12 +351,14 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     };
     let descs = desc::emit(&mut layout, &program, &io_triples, &prov_of);
     let layout_hash: [u8; 32] = Sha256::digest(&descs.payload_for_hash).into();
+    timings.record("layout_desc", t_layout);
 
     // online-change analysis (doc 08 §4): diff the predecessor's
     // layout against the new one — denies are compile errors, the
     // approved rule table becomes migrate_desc + tplc_migrate
     let mut migd: Option<tplc_pkg::sections::Migd> = None;
     let mut mig_emit: Option<tplc_mir::migrate::MigrateEmit> = None;
+    let t_migrate = std::time::Instant::now();
     if let Some(prev_path) = &change_against {
         use tplc_mir::migrate as mig;
         let prev_bytes =
@@ -543,6 +559,9 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         });
         mig_emit = Some(emit);
     }
+    if change_against.is_some() {
+        timings.record("migrate", t_migrate);
+    }
 
     // uuid from source hash → deterministic per program content
     let mut h = Sha256::new();
@@ -569,6 +588,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     }
 
     let lctx = Context::create();
+    let t_llvm_emit = std::time::Instant::now();
     let llmod = match emit_program_for_target(
         &lctx,
         module_ref,
@@ -589,6 +609,8 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    timings.record("llvm_emit", t_llvm_emit);
+    let t_verify = std::time::Instant::now();
     if let Err(e) = llmod.verify() {
         if json_mode {
             println!("{}", stage_failure_json("verify", e.to_string().as_str()));
@@ -601,6 +623,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         eprintln!("tplcc: bad target triple {triple}: {e}");
         return ExitCode::FAILURE;
     }
+    timings.record("llvm_verify_target", t_verify);
 
     /* precompiled library link: each library package's IrBitcode
     module joins this one — its __tplc_pou_* bodies satisfy the extern
@@ -608,6 +631,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     skips their codegen). Unreferenced library POUs are then dropped
     by globaldce, so the .so carries only the POUs the program
     actually calls — compile libraries once, link only what's used. */
+    let t_liblink = std::time::Instant::now();
     if !lib_bitcode.is_empty() {
         for bc in &lib_bitcode {
             /* inkwell's memory-buffer ctors require a trailing NUL
@@ -697,11 +721,14 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
+    if !lib_bitcode.is_empty() {
+        timings.record("lib_bitcode_link", t_liblink);
+    }
     let tmp = BuildTmp::new();
     let bc = tmp.join("prog.bc");
     let obj = tmp.join("prog.o");
-    emit_bitcode(&llmod, &bc).unwrap();
-    emit_object(&llmod, &obj, &triple).unwrap();
+    timings.time("emit_bitcode", || emit_bitcode(&llmod, &bc).unwrap());
+    timings.time("emit_object", || emit_object(&llmod, &obj, &triple).unwrap());
     let bc_bytes = std::fs::read(&bc).unwrap();
 
     /* link .o + tplc-rt → deployable .so (doc 01 §5: shared object) —
@@ -710,6 +737,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         // The rt source is embedded; rustc produces a lean no_std
         // staticlib (~10KB .so, only `tplc_*` exports + abort).
         // TPLC_RT_LIB overrides for prebuilt archives.
+        let t_rt = std::time::Instant::now();
         let rt_lib = std::env::var("TPLC_RT_LIB")
             .map(PathBuf::from)
             .unwrap_or_else(|_| {
@@ -744,6 +772,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
                 }
                 a
             });
+        timings.record("rt_prepare", t_rt);
         let map = tmp.join("exports.map");
         std::fs::write(
             &map,
@@ -752,6 +781,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         )
         .unwrap();
         let so = tmp.join("prog.so");
+        let t_link = std::time::Instant::now();
         let cc = std::process::Command::new("cc")
             .args(["-shared", "-o"])
             .arg(&so)
@@ -767,6 +797,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
             .arg("-Wl,--gc-sections")
             .output()
             .unwrap();
+        timings.record("link", t_link);
         if !cc.status.success() {
             if json_mode {
                 println!(
@@ -891,6 +922,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         .map(|(f, s)| format!("==== {f}\n{s}\n"))
         .collect();
 
+    let t_package = std::time::Instant::now();
     let mut w = PackageWriter::new();
     w.uuid_str(&uuid_str).unwrap();
     w.add_section(SectionType::Manifest, manifest.into_bytes(), false, 1, 0)
@@ -936,10 +968,18 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         .unwrap();
     let pkg = w.build().unwrap();
     std::fs::write(&out_path, pkg).unwrap();
+    timings.record("package_write", t_package);
     if json_mode {
-        println!("{}", diag_report(&diags, &srcs, 0, Some(&out_path)));
+        let mut report = diag_report(&diags, &srcs, 0, Some(&out_path));
+        if time_mode {
+            timings.attach_json(&mut report);
+        }
+        println!("{}", report);
     } else {
         println!("wrote {}", out_path.display());
+        if time_mode {
+            timings.print_human("build");
+        }
     }
     ExitCode::SUCCESS
 }
@@ -964,6 +1004,8 @@ fn build_library_pkg(
     lib_name: Option<String>,
     prog_version: &str,
     json_mode: bool,
+    time_mode: bool,
+    timings: &mut Timings,
 ) -> ExitCode {
     if module.pous.iter().any(|p| p.kind == PouKind::Program) {
         eprintln!("tplcc build --library: PROGRAM found — libraries contain FUNCTION/FUNCTION_BLOCK POUs only");
@@ -986,9 +1028,11 @@ fn build_library_pkg(
         );
     }
 
+    let t_layout = std::time::Instant::now();
     let fb_types = tplc_mir::layout::library_fb_types(&module);
     let layout: &'static tplc_mir::layout::Layout =
         Box::leak(Box::new(tplc_mir::layout::Layout::library(fb_types)));
+    timings.record("layout", t_layout);
     let module_ref: &'static tplc_mir::ir::Module = Box::leak(Box::new(module));
 
     let triple = target.unwrap_or_else(host_triple);
@@ -1000,6 +1044,7 @@ fn build_library_pkg(
     }
 
     let lctx = Context::create();
+    let t_llvm_emit = std::time::Instant::now();
     let llmod = match emit_library_for_target(&lctx, module_ref, layout, &triple) {
         Ok(m) => m,
         Err(e) => {
@@ -1007,6 +1052,8 @@ fn build_library_pkg(
             return ExitCode::FAILURE;
         }
     };
+    timings.record("llvm_emit", t_llvm_emit);
+    let t_verify = std::time::Instant::now();
     if let Err(e) = llmod.verify() {
         if json_mode {
             println!("{}", stage_failure_json("verify", &e.to_string()));
@@ -1018,11 +1065,12 @@ fn build_library_pkg(
         eprintln!("tplcc: bad target triple {triple}: {e}");
         return ExitCode::FAILURE;
     }
+    timings.record("llvm_verify_target", t_verify);
     let tmp = BuildTmp::new();
     let bc = tmp.join("lib.bc");
     let obj = tmp.join("lib.o");
-    emit_bitcode(&llmod, &bc).unwrap();
-    emit_object(&llmod, &obj, &triple).unwrap();
+    timings.time("emit_bitcode", || emit_bitcode(&llmod, &bc).unwrap());
+    timings.time("emit_object", || emit_object(&llmod, &obj, &triple).unwrap());
     let bc_bytes = std::fs::read(&bc).unwrap();
 
     /* library target_obj is always the relocatable object: POU symbols
@@ -1087,6 +1135,7 @@ fn build_library_pkg(
         .map(|(f, s)| format!("==== {f}\n{s}\n"))
         .collect();
 
+    let t_package = std::time::Instant::now();
     let mut w = PackageWriter::new();
     w.uuid_str(&uuid_str).unwrap();
     w.add_section(SectionType::Manifest, manifest.into_bytes(), false, 1, 0)
@@ -1114,10 +1163,18 @@ fn build_library_pkg(
     .unwrap();
     let pkg = w.build().unwrap();
     std::fs::write(out_path, pkg).unwrap();
+    timings.record("package_write", t_package);
     if json_mode {
-        println!("{}", diag_report(diags, srcs, 0, Some(out_path)));
+        let mut report = diag_report(diags, srcs, 0, Some(out_path));
+        if time_mode {
+            timings.attach_json(&mut report);
+        }
+        println!("{}", report);
     } else {
         println!("wrote {} (library)", out_path.display());
+        if time_mode {
+            timings.print_human("library build");
+        }
     }
     ExitCode::SUCCESS
 }

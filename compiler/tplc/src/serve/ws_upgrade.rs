@@ -9,7 +9,7 @@ use super::*;
  *                    every reply/event frame comes back as a binary
  *                    message (client demuxes by req_id / F_EVENT).
  *   text message   → JSON meta-op, replied as a text message:
- *     {"id":N,"op":"compile","build":bool,"files":[{name,content}]}
+ *     {"id":N,"op":"compile","build":bool,"time":bool?,"files":[{name,content}]}
  *     {"id":N,"op":"blocks","refresh":bool}
  *     {"id":N,"op":"libsrc","lib":"x","file":"y.st"}
  *     {"id":N,"op":"pkgmap","package":"<b64>","map":"<text>"}

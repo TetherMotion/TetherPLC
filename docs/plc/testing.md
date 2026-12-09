@@ -24,7 +24,9 @@ the source of truth (`ctest -N`); this page explains the shape.
   cadence is the real gate; the 5 ms lateness bound assumes an
   unloaded machine.
 - Perf numbers are evidence, not gates: `tests/perf/evidence.sh`
-  regenerates `perf-evidence.md` manually.
+  regenerates `perf-evidence.md` manually; compile-time regressions use
+  `tests/perf/compile_time.sh` (`--full` for the HA corpus), which emits
+  external wall time plus `tplcc --time` stage timings as JSON.
 - Error-code coverage is reported, not enforced:
   `tools/error_code_report.py` → `error-code-coverage.md`.
 

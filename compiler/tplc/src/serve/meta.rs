@@ -12,6 +12,7 @@ pub(crate) fn meta_dispatch(
     match op {
         "compile" => {
             let build = req.get("build").and_then(|v| v.as_bool()).unwrap_or(false);
+            let time = req.get("time").and_then(|v| v.as_bool()).unwrap_or(false);
             let mut files: Vec<(String, Vec<u8>)> = Vec::new();
             let mut bad = false;
             if let Some(arr) = req.get("files").and_then(|v| v.as_array()) {
@@ -34,7 +35,7 @@ pub(crate) fn meta_dispatch(
             if bad || files.is_empty() {
                 return fail("bad compile request");
             }
-            serde_json::json!({"ok": true, "data": do_compile(cfg, &files, build)})
+            serde_json::json!({"ok": true, "data": do_compile(cfg, &files, build, time)})
         }
         "blocks" => {
             let refresh = req.get("refresh").and_then(|v| v.as_bool()).unwrap_or(false);

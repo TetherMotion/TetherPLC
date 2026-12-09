@@ -20,9 +20,11 @@ pub(crate) fn encode_src_frame(files: &[(String, Vec<u8>)]) -> Vec<u8> {
 /// Compile `files` via `tplcc check|build --json`; returns the
 /// `{compile, exit, package?}` envelope as a JSON value. `check`
 /// prefers the tplccd daemon when configured.
-pub(crate) fn do_compile(cfg: &ServeCfg, files: &[(String, Vec<u8>)], build: bool) -> serde_json::Value {
-    // fast path: tplccd daemon for check — same binary src frame
-    if !build {
+pub(crate) fn do_compile(cfg: &ServeCfg, files: &[(String, Vec<u8>)], build: bool, time: bool) -> serde_json::Value {
+    // fast path: tplccd daemon for check — same binary src frame.
+    // Timing requests bypass it: the daemon protocol has no timing
+    // envelope yet, while the fallback `tplcc check --time` does.
+    if !build && !time {
         if let Some(ds) = &cfg.tplccd {
             if !ds.is_empty() {
                 if let Some(mut u) = uds_connect(ds, 500) {
@@ -69,6 +71,9 @@ pub(crate) fn do_compile(cfg: &ServeCfg, files: &[(String, Vec<u8>)], build: boo
     } else {
         vec!["check".into(), "--json".into()]
     };
+    if time {
+        args.push("--time".into());
+    }
     /* auto-resolve library refs from the configured libdirs — same
     automagic the WebUI's projectLibRefs does client-side */
     for d in &cfg.libdirs {
