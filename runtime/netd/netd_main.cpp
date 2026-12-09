@@ -25,6 +25,8 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <thread>
+#include <atomic>
 #include <unordered_map>
 
 #include <fcntl.h>
@@ -199,6 +201,28 @@ struct Job {
     bool ws_ready_sent = false;
 };
 
+/* connect-only worker state — the single-interface connect runs in
+   a thread so a slow/dead target never stalls the netd poll loop;
+   bounded by the connect timeout.  Lives outside Job because atomics
+   and threads are not assignable. */
+struct ConnWork {
+    std::thread thr;
+    std::atomic<int> rc{-1};   /* -1 in flight, else CURLcode     */
+    CURL* easy = nullptr;
+    bool abandoned = false;    /* job died while connecting       */
+};
+static std::unordered_map<uint32_t, ConnWork> ws_connecting;
+
+/* CA bundle override — libcurl itself ignores SSL_CERT_FILE (the
+   curl CLI implements that convention in the tool, not the library);
+   netd adopts it so operators can point at an internal/home CA for
+   both https and wss verification. */
+static std::string g_cainfo;
+static void apply_tls_env(CURL* e) {
+    if (!g_cainfo.empty())
+        curl_easy_setopt(e, CURLOPT_CAINFO, g_cainfo.c_str());
+}
+
 std::unordered_map<uint32_t, Job> jobs;
 CURLM* multi = nullptr;
 
@@ -361,6 +385,7 @@ void handle_submit(uint32_t id, const uint8_t* p, uint32_t len) {
 
     Job j;
     j.easy = curl_easy_init();
+    apply_tls_env(j.easy);
     if (!j.easy) { reject(id, -2); return; }
     j.credit = s.dl_credit;
     j.streaming_body = s.body_mode == 1;
@@ -505,11 +530,16 @@ uint64_t now_ms() {
 }
 
 void ws_close_job(Job& j, uint32_t id, int32_t reason) {
-    /* drop the socket, queue WS_CLOSED, mark for retirement */
-    if (j.ws_sock != CURL_SOCKET_BAD) {
-        close(int(j.ws_sock));
-        j.ws_sock = CURL_SOCKET_BAD;
+    /* still connecting? the worker owns the easy handle — detach so
+       adoption cleans up instead of touching it here */
+    auto cw = ws_connecting.find(id);
+    if (cw != ws_connecting.end()) {
+        cw->second.abandoned = true;
+        j.easy = nullptr;
     }
+    /* curl owns the socket — the retire path cleans the easy handle,
+       which closes it; just stop polling it here */
+    j.ws_sock = CURL_SOCKET_BAD;
     int32_t r = reason;
     queue_frame(NETD_MSG_WS_CLOSED, id, &r, sizeof(r));
     j.done_sent = true;  /* reuse the retirement path */
@@ -593,30 +623,40 @@ void ws_parse(Job& j, uint32_t id) {
 
 /* drive one ws job's socket io — called every loop iteration */
 void ws_pump(Job& j, uint32_t id) {
-    if (j.ws_sock == CURL_SOCKET_BAD) return;
-    /* handshake/write path: flush outq nonblocking */
+    /* the io path may only run once the worker-thread connect has
+       been adopted: during WS_CONNECTING the easy handle is inside
+       curl_easy_perform on the worker and touching it here races —
+       the failure then abandons the job outright */
+    if (!j.easy || j.ws_state == 0 || j.ws_state == WS_CONNECTING) return;
+    /* handshake/write path: flush outq nonblocking through curl —
+       transparently encrypted for wss */
     while (!j.ws_outq.empty()) {
-        ssize_t n = send(int(j.ws_sock), j.ws_outq.data(), j.ws_outq.size(), MSG_DONTWAIT);
-        if (n < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+        size_t sent = 0;
+        CURLcode rc = curl_easy_send(j.easy, j.ws_outq.data(),
+                                     j.ws_outq.size(), &sent);
+        if (rc == CURLE_AGAIN) break;
+        if (rc != CURLE_OK) {
             ws_close_job(j, id, -4);
             return;
         }
-        j.ws_outq.erase(0, size_t(n));
+        if (sent == 0) break;
+        j.ws_outq.erase(0, sent);
     }
     /* read path */
     uint8_t buf[8192];
     for (int it = 0; it < 8; it++) {
-        ssize_t n = recv(int(j.ws_sock), buf, sizeof(buf), MSG_DONTWAIT);
-        if (n == 0) {
+        size_t got = 0;
+        CURLcode rc = curl_easy_recv(j.easy, buf, sizeof(buf), &got);
+        if (rc == CURLE_AGAIN) break;
+        if (rc != CURLE_OK) {
+            ws_close_job(j, id, -4);
+            return;
+        }
+        if (got == 0) {
             ws_close_job(j, id, -5);   /* peer EOF */
             return;
         }
-        if (n < 0) {
-            if (errno != EAGAIN && errno != EWOULDBLOCK)
-                ws_close_job(j, id, -4);
-            break;
-        }
+        size_t n = got;
         if (j.ws_state == WS_HS_RECV) {
             j.ws_hsbuf.append((const char*)buf, size_t(n));
             if (j.ws_hsbuf.size() > 16384) {
@@ -736,7 +776,19 @@ void handle_ws_connect(uint32_t id, const uint8_t* p, uint32_t len) {
     curl_easy_setopt(j.easy, CURLOPT_CONNECTTIMEOUT_MS,
                      long(timeout_ms ? timeout_ms : 10000));
     curl_easy_setopt(j.easy, CURLOPT_NOSIGNAL, 1L);
-    curl_multi_add_handle(multi, j.easy);
+    apply_tls_env(j.easy);
+    curl_easy_setopt(j.easy, CURLOPT_TIMEOUT_MS,
+                     long(timeout_ms ? timeout_ms + 5000 : 15000));
+
+    /* hand the connect to a worker — rc flips to the curl result
+       when curl_easy_perform returns; the main loop adopts the
+       handle below */
+    ConnWork& w = ws_connecting[id];
+    w.easy = j.easy;
+    w.thr = std::thread([easy = j.easy, &w]() {
+        CURLcode rc = curl_easy_perform(easy);
+        w.rc.store(int(rc));
+    });
 }
 
 /* handle WS_SEND: u8 opcode + payload — mask and enqueue */
@@ -776,6 +828,11 @@ int main(int argc, char** argv) {
     if (ctrl_fd <= 0) return 2;
 
     curl_global_init(CURL_GLOBAL_DEFAULT);
+    {
+        const char* cb = getenv("CURL_CA_BUNDLE");
+        if (!cb || !*cb) cb = getenv("SSL_CERT_FILE");
+        if (cb && *cb) g_cainfo = cb;
+    }
     multi = curl_multi_init();
     if (!multi) return 2;
 
@@ -846,33 +903,8 @@ int main(int argc, char** argv) {
             for (auto& kv : jobs) {
                 if (kv.second.easy != msg->easy_handle) continue;
                 if (kv.second.kind == 1) {
-                    /* websocket: the connect-only transfer finished —
-                       extract the socket and leave curl entirely */
-                    kv.second.result = int(msg->data.result);
-                    curl_socket_t sk = CURL_SOCKET_BAD;
-                    curl_easy_getinfo(kv.second.easy, CURLINFO_ACTIVESOCKET, &sk);
-                    /* curl_easy_cleanup closes the active socket
-                       even after CONNECT_ONLY — dup it first so the
-                       ws side owns its fd outright */
-                    curl_socket_t owned = CURL_SOCKET_BAD;
-                    if (sk != CURL_SOCKET_BAD) {
-                        int d = dup(int(sk));
-                        if (d >= 0) owned = curl_socket_t(d);
-                    }
-                    curl_multi_remove_handle(multi, kv.second.easy);
-                    curl_easy_cleanup(kv.second.easy);
-                    sk = owned;
-                    kv.second.easy = nullptr;
-                    if (kv.second.result != 0 || sk == CURL_SOCKET_BAD) {
-                        int32_t r = kv.second.result ? -kv.second.result : -2;
-                        queue_frame(NETD_MSG_WS_READY, kv.first, &r, sizeof(r));
-                        kv.second.done_sent = true;
-                        kv.second.ws_state = 0;
-                    } else {
-                        kv.second.ws_sock = sk;
-                        kv.second.ws_state = WS_HS_RECV;  /* outq flush is in pump */
-                        kv.second.ws_deadline_ms = now_ms() + 10000;
-                    }
+                    /* ws connects no longer travel through the multi —
+                       adoption happens from ws_connecting above */
                     continue;
                 }
                 kv.second.finishing = true;
@@ -880,6 +912,43 @@ int main(int argc, char** argv) {
                 curl_multi_remove_handle(multi, kv.second.easy);
                 /* keep the easy handle for getinfo; re-pump drain */
             }
+        }
+        /* adopt completed ws connects */
+        static int spin = 0;
+        if (!ws_connecting.empty() && (++spin % 200) == 0)
+        for (auto it = ws_connecting.begin(); it != ws_connecting.end();) {
+            if (it->second.rc.load() == -1) { ++it; continue; }
+            if (it->second.thr.joinable()) it->second.thr.join();
+            const int rc = it->second.rc.load();
+            CURL* easy = it->second.easy;
+            const uint32_t id = it->first;
+            const bool abandoned = it->second.abandoned;
+            ws_connecting.erase(it++);
+            auto jt = jobs.find(id);
+            if (abandoned || jt == jobs.end()) {
+                if (easy) curl_easy_cleanup(easy);
+                if (jt != jobs.end()) {
+                    jt->second.easy = nullptr;
+                    jt->second.done_sent = true;
+                    jt->second.ws_state = 0;
+                }
+                continue;
+            }
+            Job& j = jt->second;
+            if (rc != 0) {
+                int32_t r = -rc;
+                queue_frame(NETD_MSG_WS_READY, id, &r, sizeof(r));
+                j.done_sent = true;
+                j.ws_state = 0;
+                curl_easy_cleanup(easy);
+                j.easy = nullptr;
+                continue;
+            }
+            curl_socket_t sk = CURL_SOCKET_BAD;
+            curl_easy_getinfo(easy, CURLINFO_ACTIVESOCKET, &sk);
+            j.ws_sock = sk;              /* poll-only — curl owns it */
+            j.ws_state = WS_HS_RECV;     /* outq flush is in pump    */
+            j.ws_deadline_ms = now_ms() + 10000;
         }
         for (auto& kv : jobs) {
             if (kv.second.kind == 1) {
@@ -894,10 +963,7 @@ int main(int argc, char** argv) {
             if (it->second.done_sent) {
                 uint32_t id = it->first;
                 (void)id;
-                if (it->second.ws_sock != CURL_SOCKET_BAD) {
-                    close(int(it->second.ws_sock));
-                    it->second.ws_sock = CURL_SOCKET_BAD;
-                }
+                it->second.ws_sock = CURL_SOCKET_BAD;  /* owned by curl */
                 if (it->second.easy) {
                     curl_easy_cleanup(it->second.easy);
                     it->second.easy = nullptr;
