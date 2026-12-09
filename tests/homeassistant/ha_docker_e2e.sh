@@ -163,7 +163,7 @@ IMG=/tplc_hareal_$$; CTL="$WORK/real.ctl"
 "$BUILD/tether-plc-sim" --image "$IMG" \
     --package "$WORK/ha_real.tplc" \
     --steps "$WORK/real.steps" --plc "$BUILD/tether-plc" \
-    --ctl "$CTL" --settle-ms 4000 >"$WORK/sim2.log" 2>&1
+    --ctl "$CTL" --settle-ms 4000 --hold-ms 1 >"$WORK/sim2.log" 2>&1
 rc=$?
 kill $POKE_PID 2>/dev/null
 if [ $rc -eq 0 ] && grep -q "all matched" "$WORK/sim2.log"; then
@@ -183,10 +183,18 @@ else
     bad "real HA accepted PLC state write with attributes"; echo "$BODY" | head -c 300
 fi
 
-# external verification: MQTT discovery created a real entity
-ALL=$(curl -s --max-time 5 -H "Authorization: Bearer $TOK" \
-    "http://127.0.0.1:$HAPORT/api/states" 2>/dev/null)
-if echo "$ALL" | grep -q 'e2e_temp'; then
+# external verification: MQTT discovery created a real entity.
+# HA processes discovery configs asynchronously — the mqtt integration
+# subscribes, matches, and registers entities on its own schedule, so
+# poll instead of racing a single query.
+found=""
+for try in $(seq 1 15); do
+    ALL=$(curl -s --max-time 5 -H "Authorization: Bearer $TOK" \
+        "http://127.0.0.1:$HAPORT/api/states" 2>/dev/null)
+    if echo "$ALL" | grep -q 'e2e_temp'; then found=1; break; fi
+    sleep 1
+done
+if [ -n "$found" ]; then
     ok "MQTT discovery created entity in real HA"
 else
     bad "MQTT discovery created entity in real HA"
@@ -269,7 +277,7 @@ STEOF
     "$BUILD/tether-plc-sim" --image "$IMG" \
         --package "$WORK/gen_case.tplc" \
         --steps "$WORK/gen.steps" --plc "$BUILD/tether-plc" \
-        --ctl "$CTL" --settle-ms 3000 >"$WORK/sim3.log" 2>&1
+        --ctl "$CTL" --settle-ms 3000 --hold-ms 1 >"$WORK/sim3.log" 2>&1
     rc=$?
     if [ $rc -eq 0 ] && grep -q "all matched" "$WORK/sim3.log"; then
         ok "sim: generated api+auto blocks Connected (real HA)"
