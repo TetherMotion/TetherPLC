@@ -59,6 +59,11 @@ HttpService* HttpService::smtpSelf(void* p) {
         static_cast<char*>(p) - offsetof(HttpService, smtp_svc_));
 }
 
+HttpService* HttpService::ftpSelf(void* p) {
+    return reinterpret_cast<HttpService*>(
+        static_cast<char*>(p) - offsetof(HttpService, ftp_svc_));
+}
+
 HttpService::HttpService(int fd, ClockFn clock, void* clock_ctx)
     : clock_(clock), clock_ctx_(clock_ctx), fd_(fd) {
     svc_.struct_size = sizeof(TplcHttpService);
@@ -127,6 +132,48 @@ HttpService::HttpService(int fd, ClockFn clock, void* clock_ctx)
     };
     smtp_svc_.smtp_abort = [](void* s, TplcSmtpHandle h) {
         return smtpSelf(s)->smtpAbort(s, h);
+    };
+
+    ftp_svc_.struct_size = sizeof(TplcFtpService);
+    ftp_svc_.abi_version = TPLC_FTP_ABI_VERSION;
+    ftp_svc_.host = this;
+    ftp_svc_.ftp_open = [](void* s, const TplcFtpOpenReq* r,
+                           TplcFtpConnHandle* o) {
+        return ftpSelf(s)->ftpOpen(s, r, o);
+    };
+    ftp_svc_.ftp_conn_poll = [](void* s, TplcFtpConnHandle c,
+                                TplcFtpConnInfo* i) {
+        return ftpSelf(s)->ftpConnPoll(s, c, i);
+    };
+    ftp_svc_.ftp_cmd = [](void* s, TplcFtpConnHandle c,
+                          const TplcFtpCmdReq* r, TplcFtpTxnHandle* o) {
+        return ftpSelf(s)->ftpCmd(s, c, r, o);
+    };
+    ftp_svc_.ftp_txn_poll = [](void* s, TplcFtpTxnHandle h,
+                               TplcFtpTxnInfo* i, char* t, uint32_t tc) {
+        return ftpSelf(s)->ftpTxnPoll(s, h, i, t, tc);
+    };
+    ftp_svc_.ftp_xfer_begin = [](void* s, TplcFtpConnHandle c,
+                                 const TplcFtpXferReq* r,
+                                 TplcFtpTxnHandle* o) {
+        return ftpSelf(s)->ftpXferBegin(s, c, r, o);
+    };
+    ftp_svc_.ftp_xfer_poll = [](void* s, TplcFtpTxnHandle h,
+                                TplcFtpTxnInfo* i, uint8_t* v, uint32_t vc) {
+        return ftpSelf(s)->ftpXferPoll(s, h, i, v, vc);
+    };
+    ftp_svc_.ftp_xfer_feed = [](void* s, TplcFtpTxnHandle h,
+                                const uint8_t* b, uint32_t l) {
+        return ftpSelf(s)->ftpXferFeed(s, h, b, l);
+    };
+    ftp_svc_.ftp_xfer_finish = [](void* s, TplcFtpTxnHandle h) {
+        return ftpSelf(s)->ftpXferFinish(s, h);
+    };
+    ftp_svc_.ftp_abort = [](void* s, TplcFtpTxnHandle h) {
+        return ftpSelf(s)->ftpAbort(s, h);
+    };
+    ftp_svc_.ftp_close = [](void* s, TplcFtpConnHandle c) {
+        return ftpSelf(s)->ftpClose(s, c);
     };
     if (fd_ >= 0) {
         int fl = fcntl(fd_, F_GETFL, 0);
@@ -200,6 +247,61 @@ void HttpService::handleFrame(uint16_t type, uint32_t id,
             }
         }
         return;
+    }
+    /* ftp connection reports */
+    if (type == NETD_MSG_FTP_CONN) {
+        auto c = ftp_conns_.find(id);
+        if (c != ftp_conns_.end() && len >= 12) {
+            int32_t st, err;
+            uint32_t code;
+            memcpy(&st, p, 4);
+            memcpy(&err, p + 4, 4);
+            memcpy(&code, p + 8, 4);
+            c->second.status = st == 1 ? TPLC_FTP_CONN_READY
+                                       : TPLC_FTP_CONN_ERROR;
+            c->second.err = err;
+            c->second.resp_code = code;
+            c->second.reported = true;
+        }
+        return;
+    }
+    /* ftp txn completions */
+    if (type == NETD_MSG_FTP_DONE) {
+        auto t = ftp_txns_.find(id);
+        if (t != ftp_txns_.end() && len >= 14) {
+            int32_t result, err;
+            uint32_t code;
+            uint16_t tl;
+            memcpy(&result, p, 4);
+            memcpy(&err, p + 4, 4);
+            memcpy(&code, p + 8, 4);
+            memcpy(&tl, p + 12, 2);
+            if (14 + tl <= len)
+                t->second.reply_text.assign(
+                    reinterpret_cast<const char*>(p + 14), tl);
+            t->second.info.resp_code = code;
+            if (result == 0) {
+                t->second.info.status = code >= 400 ? TPLC_FTP_ST_FAIL
+                                                    : TPLC_FTP_ST_OK;
+            } else if (err == CURLE_OPERATION_TIMEDOUT_) {
+                t->second.info.status = TPLC_FTP_ST_TIMEOUT;
+            } else if (code >= 400) {
+                t->second.info.status = TPLC_FTP_ST_FAIL;
+            } else {
+                t->second.info.status = TPLC_FTP_ST_ERROR;
+                t->second.info.err = err;
+            }
+            t->second.finished = true;
+        }
+        return;
+    }
+    /* ftp download bytes */
+    if (type == NETD_MSG_DATA) {
+        auto t = ftp_txns_.find(id);
+        if (t != ftp_txns_.end()) {
+            t->second.rx.insert(t->second.rx.end(), p, p + len);
+            return;
+        }
     }
     /* smtp completions: same DONE frame, disjoint ids — the smtp
        transaction table is checked before the http one */
@@ -672,6 +774,208 @@ int32_t HttpService::smtpAbort(void*, TplcSmtpHandle h) {
     flushTx();
     smtp_txns_.erase(it);
     return TPLC_SMTP_OK;
+}
+
+/* ------------------------------------------------------------------ */
+/* ftp ops — connections + transactions over netd                     */
+/* ------------------------------------------------------------------ */
+
+namespace {
+void ftpPutU32(std::vector<uint8_t>& pl, uint32_t v) {
+    pl.push_back(uint8_t(v));
+    pl.push_back(uint8_t(v >> 8));
+    pl.push_back(uint8_t(v >> 16));
+    pl.push_back(uint8_t(v >> 24));
+}
+void ftpPutU16(std::vector<uint8_t>& pl, uint16_t v) {
+    pl.push_back(uint8_t(v));
+    pl.push_back(uint8_t(v >> 8));
+}
+void ftpPutStr16(std::vector<uint8_t>& pl, const char* str, size_t cap) {
+    size_t n = strnlen(str, cap);
+    ftpPutU16(pl, (uint16_t)n);
+    pl.insert(pl.end(), str, str + n);
+}
+} /* namespace */
+
+int32_t HttpService::ftpOpen(void*, const TplcFtpOpenReq* req,
+                             TplcFtpConnHandle* out) {
+    pump();
+    if (dead_ || fd_ < 0 || !req || !out) return TPLC_FTP_E_STATE;
+    if (!req->host[0]) return TPLC_FTP_E_PARAM;
+    std::vector<uint8_t> pl;
+    ftpPutU32(pl, req->timeout_ms ? req->timeout_ms : 10000);
+    ftpPutU16(pl, req->port);
+    ftpPutU16(pl, 0);
+    ftpPutStr16(pl, req->host, TPLC_FTP_MAX_HOST);
+    ftpPutStr16(pl, req->user, TPLC_FTP_MAX_STR);
+    ftpPutStr16(pl, req->pass, TPLC_FTP_MAX_STR);
+    uint32_t id = next_++;
+    if (id == 0) id = next_++;
+    ftp_conns_[id] = FtpConn{};
+    queueFrame(NETD_MSG_FTP_OPEN, id, pl.data(), (uint32_t)pl.size());
+    flushTx();
+    *out = id;
+    return TPLC_FTP_OK;
+}
+
+int32_t HttpService::ftpConnPoll(void*, TplcFtpConnHandle ch,
+                                 TplcFtpConnInfo* info) {
+    pump();
+    auto it = ftp_conns_.find(ch);
+    if (it == ftp_conns_.end()) return TPLC_FTP_E_STATE;
+    if (info) {
+        info->status = it->second.status;
+        info->err = it->second.err;
+        info->resp_code = it->second.resp_code;
+    }
+    /* terminal-error connections are consumed by the poll, like the
+       legacy service; ready connections stay until close */
+    if (it->second.status == TPLC_FTP_CONN_ERROR) {
+        ftp_conns_.erase(it);
+    }
+    return TPLC_FTP_OK;
+}
+
+int32_t HttpService::ftpCmd(void*, TplcFtpConnHandle ch,
+                            const TplcFtpCmdReq* req, TplcFtpTxnHandle* out) {
+    pump();
+    if (!req || !out || !req->cmd[0]) return TPLC_FTP_E_PARAM;
+    auto c = ftp_conns_.find(ch);
+    if (c == ftp_conns_.end() || c->second.status != TPLC_FTP_CONN_READY)
+        return TPLC_FTP_E_STATE;
+    std::vector<uint8_t> pl;
+    ftpPutU32(pl, ch);
+    ftpPutU32(pl, req->timeout_ms ? req->timeout_ms : 10000);
+    ftpPutStr16(pl, req->cmd, TPLC_FTP_MAX_STR);
+    uint32_t id = next_++;
+    if (id == 0) id = next_++;
+    FtpTxn t;
+    t.conn = ch;
+    t.kind = 3;
+    ftp_txns_[id] = t;
+    queueFrame(NETD_MSG_FTP_CMD, id, pl.data(), (uint32_t)pl.size());
+    flushTx();
+    *out = id;
+    return TPLC_FTP_OK;
+}
+
+int32_t HttpService::ftpTxnPoll(void*, TplcFtpTxnHandle h,
+                                TplcFtpTxnInfo* info,
+                                char* textbuf, uint32_t text_cap) {
+    pump();
+    auto it = ftp_txns_.find(h);
+    if (it == ftp_txns_.end()) return TPLC_FTP_E_STATE;
+    if (info) *info = it->second.info;
+    if (textbuf && text_cap > 0) {
+        size_t n = it->second.reply_text.size() < size_t(text_cap - 1)
+            ? it->second.reply_text.size() : size_t(text_cap - 1);
+        memcpy(textbuf, it->second.reply_text.data(), n);
+        textbuf[n] = 0;
+    }
+    if (it->second.finished) ftp_txns_.erase(it);
+    return TPLC_FTP_OK;
+}
+
+int32_t HttpService::ftpXferBegin(void*, TplcFtpConnHandle ch,
+                                  const TplcFtpXferReq* req,
+                                  TplcFtpTxnHandle* out) {
+    pump();
+    if (!req || !out) return TPLC_FTP_E_PARAM;
+    if (req->op > TPLC_FTP_XFER_LIST) return TPLC_FTP_E_PARAM;
+    if (req->op != TPLC_FTP_XFER_LIST && !req->path[0])
+        return TPLC_FTP_E_PARAM;
+    auto c = ftp_conns_.find(ch);
+    if (c == ftp_conns_.end() || c->second.status != TPLC_FTP_CONN_READY)
+        return TPLC_FTP_E_STATE;
+    std::vector<uint8_t> pl;
+    ftpPutU32(pl, ch);
+    pl.push_back(uint8_t(req->op));
+    pl.push_back(0);
+    pl.push_back(0);
+    pl.push_back(0);
+    ftpPutU32(pl, req->timeout_ms ? req->timeout_ms : 30000);
+    ftpPutStr16(pl, req->path, TPLC_FTP_MAX_STR);
+    uint32_t id = next_++;
+    if (id == 0) id = next_++;
+    FtpTxn t;
+    t.conn = ch;
+    t.kind = int(req->op);
+    t.info.status = TPLC_FTP_ST_PENDING;
+    ftp_txns_[id] = t;
+    queueFrame(NETD_MSG_FTP_XFER, id, pl.data(), (uint32_t)pl.size());
+    flushTx();
+    *out = id;
+    return TPLC_FTP_OK;
+}
+
+int32_t HttpService::ftpXferPoll(void*, TplcFtpTxnHandle h,
+                                 TplcFtpTxnInfo* info,
+                                 uint8_t* vbuf, uint32_t vcap) {
+    pump();
+    auto it = ftp_txns_.find(h);
+    if (it == ftp_txns_.end()) return TPLC_FTP_E_STATE;
+    FtpTxn& t = it->second;
+    /* drain download bytes into the scan buffer, then hand the credit
+       back to netd so the spill keeps flowing */
+    if (vbuf && vcap && !t.rx.empty()) {
+        size_t n = t.rx.size() < size_t(vcap) ? t.rx.size() : size_t(vcap);
+        memcpy(vbuf, t.rx.data(), n);
+        t.rx.erase(t.rx.begin(), t.rx.begin() + long(n));
+        t.info.chunk = uint32_t(n);
+        t.info.total += n;
+        uint8_t cr[4] = { uint8_t(n), uint8_t(n >> 8),
+                          uint8_t(n >> 16), uint8_t(n >> 24) };
+        queueFrame(NETD_MSG_CREDIT, h, cr, 4);
+        flushTx();
+    } else {
+        t.info.chunk = 0;
+    }
+    if (!t.finished && t.kind != 1)
+        t.info.status = TPLC_FTP_ST_MORE;
+    if (!t.finished && t.kind == 1)
+        t.info.status = t.feed_done ? TPLC_FTP_ST_PENDING : TPLC_FTP_ST_MORE;
+    if (info) *info = t.info;
+    if (t.finished) ftp_txns_.erase(it);
+    return TPLC_FTP_OK;
+}
+
+int32_t HttpService::ftpXferFeed(void*, TplcFtpTxnHandle h,
+                                 const uint8_t* buf, uint32_t len) {
+    auto it = ftp_txns_.find(h);
+    if (it == ftp_txns_.end()) return TPLC_FTP_E_STATE;
+    if (!buf || len == 0) return 0;
+    queueFrame(NETD_MSG_FEED, h, buf, len);
+    flushTx();
+    it->second.info.total += len;
+    return (int32_t)len;
+}
+
+int32_t HttpService::ftpXferFinish(void*, TplcFtpTxnHandle h) {
+    auto it = ftp_txns_.find(h);
+    if (it == ftp_txns_.end()) return TPLC_FTP_E_STATE;
+    it->second.feed_done = true;
+    queueFrame(NETD_MSG_FEED_END, h, nullptr, 0);
+    flushTx();
+    return TPLC_FTP_OK;
+}
+
+int32_t HttpService::ftpAbort(void*, TplcFtpTxnHandle h) {
+    auto it = ftp_txns_.find(h);
+    if (it == ftp_txns_.end()) return TPLC_FTP_OK;
+    queueFrame(NETD_MSG_ABORT, h, nullptr, 0);
+    flushTx();
+    ftp_txns_.erase(it);
+    return TPLC_FTP_OK;
+}
+
+int32_t HttpService::ftpClose(void*, TplcFtpConnHandle ch) {
+    auto it = ftp_conns_.find(ch);
+    if (it == ftp_conns_.end()) return TPLC_FTP_OK;
+    queueFrame(NETD_MSG_FTP_CLOSE, ch, nullptr, 0);
+    flushTx();
+    ftp_conns_.erase(it);
+    return TPLC_FTP_OK;
 }
 
 } /* namespace tplc */

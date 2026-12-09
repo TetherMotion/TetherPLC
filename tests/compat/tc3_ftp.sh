@@ -56,7 +56,7 @@ sleep 0.5
 IMG=/tplc_tc3ftp_$$; CTL="$WORK/ftp.ctl"
 "$BUILD/tether-plc-sim" --image "$IMG" --package "$WORK/tc3_ftp_case.tplc" \
     --steps "$WORK/ftp.steps" --plc "$BUILD/tether-plc" \
-    --ctl "$CTL" --settle-ms 800 >"$WORK/sim.log" 2>&1
+    --ctl "$CTL" --settle-ms 800 --hold-ms 1 >"$WORK/sim.log" 2>&1
 rc=$?
 if [ $rc -eq 0 ] && grep -q "all matched" "$WORK/sim.log"; then
     ok "sim replay: conn/size/mkd/retr/list/stor/sizeup/fex/dex/rename/connerr/close"

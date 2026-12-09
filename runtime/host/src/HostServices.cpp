@@ -112,7 +112,10 @@ void* HostServices::getService(const char* name, uint32_t len) {
     if (len == 7 && memcmp(name, "tplc-s5", 7) == 0)
         return const_cast<TplcS5Service*>(&s5_.table());
     if (len == 8 && memcmp(name, "tplc-ftp", 8) == 0) {
-        /* FTP client: only when built with libcurl. */
+        /* FTP client: prefer the out-of-sandbox netd transport;
+           the legacy in-process service remains the fallback. */
+        if (http_.active())
+            return const_cast<TplcFtpService*>(&http_.ftpTable());
         if (ftp_.active())
             return const_cast<TplcFtpService*>(&ftp_.table());
         return nullptr;

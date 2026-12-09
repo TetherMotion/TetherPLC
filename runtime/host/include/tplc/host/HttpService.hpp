@@ -9,6 +9,7 @@
 #include <tplc/tplc_http.h>
 #include <tplc/tplc_ws.h>
 #include <tplc/tplc_smtp.h>
+#include <tplc/tplc_ftp.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -35,6 +36,7 @@ public:
     /* smtp rides the same netd link — the transfer engine there is
        protocol-generic curl_multi machinery */
     const TplcSmtpService& smtpTable() const { return smtp_svc_; }
+    const TplcFtpService& ftpTable() const { return ftp_svc_; }
     bool active() const { return fd_ >= 0; }
 
 private:
@@ -55,6 +57,7 @@ private:
     static HttpService* wsSelf(void* p);
     /* same for the smtp table — third member */
     static HttpService* smtpSelf(void* p);
+    static HttpService* ftpSelf(void* p);
 
     int32_t begin(void*, const TplcHttpReq*, TplcHttpHandle*);
     int32_t poll(void*, TplcHttpHandle, TplcHttpInfo*,
@@ -104,10 +107,47 @@ private:
     int32_t smtpFeedFinish(void*, TplcSmtpHandle);
     int32_t smtpAbort(void*, TplcSmtpHandle);
 
+    /* ftp: connections own nothing scan-side but their id; txns
+       carry streaming state for downloads */
+    struct FtpConn {
+        bool reported = false;   /* FTP_CONN frame arrived           */
+        int32_t status = TPLC_FTP_CONN_PENDING;
+        int32_t err = 0;
+        uint32_t resp_code = 0;
+        bool closed = false;
+    };
+    struct FtpTxn {
+        uint32_t conn = 0;
+        int kind = -1;           /* 0 retr, 1 stor, 2 list, 3 cmd    */
+        bool finished = false;
+        bool feed_done = false;
+        TplcFtpTxnInfo info{};
+        std::string reply_text;
+        std::vector<uint8_t> rx;   /* download bytes awaiting drain  */
+    };
+    std::unordered_map<uint32_t, FtpConn> ftp_conns_;
+    std::unordered_map<uint32_t, FtpTxn> ftp_txns_;
+
+    int32_t ftpOpen(void*, const TplcFtpOpenReq*, TplcFtpConnHandle*);
+    int32_t ftpConnPoll(void*, TplcFtpConnHandle, TplcFtpConnInfo*);
+    int32_t ftpCmd(void*, TplcFtpConnHandle, const TplcFtpCmdReq*,
+                   TplcFtpTxnHandle*);
+    int32_t ftpTxnPoll(void*, TplcFtpTxnHandle, TplcFtpTxnInfo*,
+                       char*, uint32_t);
+    int32_t ftpXferBegin(void*, TplcFtpConnHandle, const TplcFtpXferReq*,
+                         TplcFtpTxnHandle*);
+    int32_t ftpXferPoll(void*, TplcFtpTxnHandle, TplcFtpTxnInfo*,
+                        uint8_t*, uint32_t);
+    int32_t ftpXferFeed(void*, TplcFtpTxnHandle, const uint8_t*, uint32_t);
+    int32_t ftpXferFinish(void*, TplcFtpTxnHandle);
+    int32_t ftpAbort(void*, TplcFtpTxnHandle);
+    int32_t ftpClose(void*, TplcFtpConnHandle);
+
     /* svc_ must stay the first data member (see FtpService). */
     TplcHttpService svc_{};
     TplcWsService ws_svc_{};
     TplcSmtpService smtp_svc_{};
+    TplcFtpService ftp_svc_{};
     std::unordered_map<uint32_t, WsConn> ws_conns_;
     ClockFn clock_;
     void* clock_ctx_;
