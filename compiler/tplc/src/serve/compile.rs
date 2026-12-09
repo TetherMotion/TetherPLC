@@ -74,6 +74,18 @@ pub(crate) fn do_compile(cfg: &ServeCfg, files: &[(String, Vec<u8>)], build: boo
     if time {
         args.push("--time".into());
     }
+    if let Ok(root) = cfg.project_root.lock() {
+        if let Some(root) = root.as_ref() {
+            args.push("--cache-dir".into());
+            args.push(
+                root.join(".tplc")
+                    .join("cache")
+                    .join("compile")
+                    .display()
+                    .to_string(),
+            );
+        }
+    }
     /* auto-resolve library refs from the configured libdirs — same
     automagic the WebUI's projectLibRefs does client-side */
     for d in &cfg.libdirs {

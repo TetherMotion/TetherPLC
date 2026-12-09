@@ -77,6 +77,27 @@ that leaves the type's range or signed `INT_MIN / -1` a
 instead of the default saturating/wrapping/truncating; the choice
 is baked into the generated code and recorded as
 `"checked_arith":true` in the package manifest.
+For incremental application workflows, `build` also accepts
+`--cache-dir <dir>` and `--no-cache`. The cache key covers the effective
+source bytes after library resolution, library package bytes, semantic
+flags, target, migration input, and compiler binary identity. Hits copy
+a validated `.tplc` out of `<dir>/packages/`; misses store newly built
+packages there atomically. `tplc run/dev/sim` automatically use
+`<project>/.tplc/cache/compile` when a project is active (or a workdir
+cache otherwise), and `tplc serve` passes the active project's cache to
+compile meta-ops. Bare `tplcc build` remains uncached unless
+`--cache-dir` or `TPLC_COMPILE_CACHE_DIR` is supplied;
+`TPLC_NO_COMPILE_CACHE=1` disables it. Cache size is bounded by
+`TPLC_COMPILE_CACHE_MAX_BYTES` (default 256 MiB, oldest-write-first;
+0 disables pruning). Independently, the runtime-support staticlib is
+cached under `TPLC_CACHE_DIR`/`<key>/` (default XDG cache); the key is
+the embedded rt source, codegen flags, and host triple. Because this is
+a fully static object archive rather than rustc metadata, it remains
+link-compatible across rustc upgrades; the producing rustc version is
+recorded beside it as metadata. `TPLC_RT_NO_CACHE=1` forces the old
+uncached behavior and `TPLC_RT_LIB` still overrides the archive
+explicitly (its bytes are included in the package-cache key).
+
 `build` also takes `--target <triple>` for foreign-target objects
 and `--pic-blob` (foreign targets only) to store a TPLB loadable
 image instead of the raw ET_REL — see `mcu-path.md`.
@@ -147,6 +168,12 @@ numeric library build; `--full` adds the multi-second Home Assistant
 library/application cases. Every case invokes `tplcc --json --time`,
 so the report contains both external process wall time and the internal
 per-stage `timings_ms` breakdown.
+
+First phase-1 validation on this host (release compiler, trivial ST):
+the first uncached runtime-archive build was ~920 ms, a warm rt-cache
+build ~19 ms with `rt_prepare` ~0.23 ms, and a compile-cache hit
+~0.4 ms inside `tplcc` (process wall time remains a few milliseconds).
+Treat these as evidence of shape, not guaranteed cross-host numbers.
 
 ## 2. Why `.tplc` carries both bitcode and native code
 

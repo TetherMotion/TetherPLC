@@ -21,6 +21,9 @@ pub struct RunOpts {
     pub out_size: u32,
     pub ctl: Option<String>,
     pub workdir: Option<String>,
+    /// Persistent compile cache for this invocation (project
+    /// `.tplc/cache/compile` when a project is active).
+    pub compile_cache_dir: Option<PathBuf>,
     pub libs: Vec<String>,
     pub tplcc_args: Vec<String>, // extra tplcc build flags (--task-period-ns…)
     pub plc_args: Vec<String>,   // verbatim tether-plc args after `--`
@@ -49,6 +52,7 @@ fn parse_common(args: &[String]) -> (RunOpts, Vec<String>, Vec<String>) {
         out_size: 64,
         ctl: None,
         workdir: None,
+        compile_cache_dir: None,
         libs: vec![],
         tplcc_args: vec![],
         plc_args: vec![],
@@ -184,6 +188,12 @@ fn apply_project(o: &mut RunOpts, pos: &mut Vec<String>) -> Option<crate::projec
     if o.workdir.is_none() {
         o.workdir = Some(proj.build_dir().display().to_string());
     }
+    o.compile_cache_dir = Some(
+        proj.root
+            .join(".tplc")
+            .join("cache")
+            .join("compile"),
+    );
     if !o.in_explicit && m.image_in != 0 {
         o.in_size = m.image_in;
     }
@@ -347,6 +357,11 @@ fn ensure_package(tools: &Tools, o: &RunOpts, pos: &[String]) -> Result<PathBuf,
     let pkg = workdir.join("app.tplc");
     let mut cmd = Command::new(&tplcc);
     cmd.arg("build").args(pos).arg("-o").arg(&pkg);
+    let cache_dir = o
+        .compile_cache_dir
+        .clone()
+        .unwrap_or_else(|| workdir.join("compile-cache"));
+    cmd.arg("--cache-dir").arg(cache_dir);
     for l in &o.libs {
         cmd.arg("--lib").arg(l);
     }
@@ -678,6 +693,7 @@ impl RunOpts {
             out_size: 64,
             ctl: None,
             workdir: None,
+            compile_cache_dir: None,
             libs: vec![],
             tplcc_args: vec![],
             plc_args: vec![],

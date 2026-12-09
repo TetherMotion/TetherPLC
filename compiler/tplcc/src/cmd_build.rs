@@ -117,6 +117,8 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     let mut checked_arith = false;
     let mut pic_blob = false;
     let mut library_mode = false;
+    let mut cache_dir: Option<PathBuf> = None;
+    let mut no_cache = false;
     let mut lib_name: Option<String> = None;
     let mut lib_pkgs: Vec<String> = Vec::new();
     let mut libdirs: Vec<String> = Vec::new();
@@ -160,6 +162,11 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
             "--checked-arith" => checked_arith = true,
             "--pic-blob" => pic_blob = true,
             "--library" => library_mode = true,
+            "--cache-dir" => {
+                cache_dir = Some(PathBuf::from(&args[i + 1]));
+                i += 1;
+            }
+            "--no-cache" => no_cache = true,
             "--name" => {
                 lib_name = Some(args[i + 1].clone());
                 i += 1;
@@ -282,6 +289,62 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         out.module.checked_arith = true;
     }
 
+    let compile_cache_dir = if no_cache || std::env::var_os("TPLC_NO_COMPILE_CACHE").is_some() {
+        None
+    } else {
+        cache_dir.or_else(|| {
+            std::env::var_os("TPLC_COMPILE_CACHE_DIR").map(PathBuf::from)
+        })
+    };
+    let mut cache_key: Option<(PathBuf, String)> = None;
+    if let Some(dir) = &compile_cache_dir {
+        let t_cache = std::time::Instant::now();
+        let key_inputs = crate::compile_cache::KeyInputs {
+            sources: &srcs,
+            lib_pkgs: &lib_pkgs,
+            libdirs: &libdirs,
+            target: &eff_triple,
+            task_period_ns,
+            prog_version: &prog_version,
+            checked_arith,
+            pic_blob,
+            library_mode,
+            lib_name: lib_name.as_deref(),
+            renames: &renames,
+            change_against: change_against.as_deref(),
+            allow_retain_loss,
+        };
+        match crate::compile_cache::fingerprint(&key_inputs) {
+            Ok(key) => match crate::compile_cache::lookup(dir, &key, &out_path) {
+                Ok(true) => {
+                    timings.record("compile_cache_lookup", t_cache);
+                    if json_mode {
+                        let mut report = diag_report(&diags, &srcs, 0, Some(&out_path));
+                        report["cache_hit"] = serde_json::json!(true);
+                        if time_mode {
+                            timings.attach_json(&mut report);
+                        }
+                        println!("{}", report);
+                    } else {
+                        if library_mode {
+                            println!("wrote {} (library)", out_path.display());
+                        } else {
+                            println!("wrote {}", out_path.display());
+                        }
+                        if time_mode {
+                            timings.print_human("build (cache hit)");
+                        }
+                    }
+                    return ExitCode::SUCCESS;
+                }
+                Ok(false) => cache_key = Some((dir.clone(), key)),
+                Err(e) => eprintln!("tplcc: warning: compile cache lookup: {e}"),
+            },
+            Err(e) => eprintln!("tplcc: warning: compile cache key: {e}"),
+        }
+        timings.record("compile_cache_lookup", t_cache);
+    }
+
     if library_mode {
         return build_library_pkg(
             &out_path,
@@ -297,6 +360,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
             json_mode,
             time_mode,
             &mut timings,
+            cache_key.as_ref(),
         );
     }
 
@@ -738,40 +802,16 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         // staticlib (~10KB .so, only `tplc_*` exports + abort).
         // TPLC_RT_LIB overrides for prebuilt archives.
         let t_rt = std::time::Instant::now();
-        let rt_lib = std::env::var("TPLC_RT_LIB")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| {
-                // tplc-rt ships as modules; tplcc's build.rs flattens
-                // them into one TU under OUT_DIR for the staticlib build.
-                const RT_SRC: &[u8] =
-                    include_bytes!(concat!(env!("OUT_DIR"), "/tplc_rt_flat.rs"));
-                let src = tmp.join("tplc_rt.rs");
-                std::fs::write(&src, RT_SRC).unwrap();
-                let a = tmp.join("libtplc_rt.a");
-                let rc = std::process::Command::new("rustc")
-                    .args([
-                        "--edition",
-                        "2021",
-                        "--crate-type",
-                        "staticlib",
-                        "-C",
-                        "panic=abort",
-                        "-C",
-                        "opt-level=2",
-                        "--cfg",
-                        "feature=\"nostd\"",
-                    ])
-                    .arg(&src)
-                    .arg("-o")
-                    .arg(&a)
-                    .output()
-                    .expect("rustc for tplc-rt");
-                if !rc.status.success() {
-                    eprintln!("tplcc: rt build: {}", String::from_utf8_lossy(&rc.stderr));
-                    std::process::exit(1);
+        let rt_lib = match std::env::var("TPLC_RT_LIB") {
+            Ok(p) => PathBuf::from(p),
+            Err(_) => match crate::rt_cache::prepare_rt_archive(&tmp) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("tplcc: rt build: {e}");
+                    return ExitCode::FAILURE;
                 }
-                a
-            });
+            },
+        };
         timings.record("rt_prepare", t_rt);
         let map = tmp.join("exports.map");
         std::fs::write(
@@ -969,8 +1009,18 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     let pkg = w.build().unwrap();
     std::fs::write(&out_path, pkg).unwrap();
     timings.record("package_write", t_package);
+    if let Some((dir, key)) = &cache_key {
+        timings.time("compile_cache_store", || {
+            if let Err(e) = crate::compile_cache::store(dir, key, &out_path) {
+                eprintln!("tplcc: warning: compile cache store: {e}");
+            }
+        });
+    }
     if json_mode {
         let mut report = diag_report(&diags, &srcs, 0, Some(&out_path));
+        if cache_key.is_some() {
+            report["cache_hit"] = serde_json::json!(false);
+        }
         if time_mode {
             timings.attach_json(&mut report);
         }
@@ -1006,6 +1056,7 @@ fn build_library_pkg(
     json_mode: bool,
     time_mode: bool,
     timings: &mut Timings,
+    cache_key: Option<&(PathBuf, String)>,
 ) -> ExitCode {
     if module.pous.iter().any(|p| p.kind == PouKind::Program) {
         eprintln!("tplcc build --library: PROGRAM found — libraries contain FUNCTION/FUNCTION_BLOCK POUs only");
@@ -1164,8 +1215,18 @@ fn build_library_pkg(
     let pkg = w.build().unwrap();
     std::fs::write(out_path, pkg).unwrap();
     timings.record("package_write", t_package);
+    if let Some((dir, key)) = cache_key {
+        timings.time("compile_cache_store", || {
+            if let Err(e) = crate::compile_cache::store(dir, key, out_path) {
+                eprintln!("tplcc: warning: compile cache store: {e}");
+            }
+        });
+    }
     if json_mode {
         let mut report = diag_report(diags, srcs, 0, Some(out_path));
+        if cache_key.is_some() {
+            report["cache_hit"] = serde_json::json!(false);
+        }
         if time_mode {
             timings.attach_json(&mut report);
         }
