@@ -12,66 +12,66 @@ use crate::*;
 pub(crate) const IEC_OP: usize = 0;
 pub(crate) const IEC_HANDLE: usize = 4;
 pub(crate) const IEC_HOST_LEN: usize = 8;
-pub(crate) const IEC_HOST: usize = 9;
-pub(crate) const IEC_PORT: usize = 72;
-pub(crate) const IEC_DOMAIN_LEN: usize = 76;
-pub(crate) const IEC_DOMAIN: usize = 77;
-pub(crate) const IEC_ITEM_LEN: usize = 140;
-pub(crate) const IEC_ITEM: usize = 141;
-pub(crate) const IEC_VAL_LEN: usize = 268;
-pub(crate) const IEC_VAL: usize = 269;
-pub(crate) const IEC_STATE: usize = 524;
-pub(crate) const IEC_INVOKE: usize = 528;
-pub(crate) const IEC_LASTERR: usize = 532;
-pub(crate) const IEC_STATUS: usize = 536;
-pub(crate) const IEC_ERRID: usize = 540;
+pub(crate) const IEC_HOST: usize = 10;
+pub(crate) const IEC_PORT: usize = 136;
+pub(crate) const IEC_DOMAIN_LEN: usize = 140;
+pub(crate) const IEC_DOMAIN: usize = 142;
+pub(crate) const IEC_ITEM_LEN: usize = 268;
+pub(crate) const IEC_ITEM: usize = 270;
+pub(crate) const IEC_VAL_LEN: usize = 524;
+pub(crate) const IEC_VAL: usize = 526;
+pub(crate) const IEC_STATE: usize = 1036;
+pub(crate) const IEC_INVOKE: usize = 1040;
+pub(crate) const IEC_LASTERR: usize = 1044;
+pub(crate) const IEC_STATUS: usize = 1048;
+pub(crate) const IEC_ERRID: usize = 1052;
 // RCB members (appended): RCBREF u8len@544+data@545 cap127, FLAGS@672,
 // RPTENA@676, RESV@680, BUFFERED@684, RPTID u8len@688+data@689 cap31,
 // DATASET u8len@720+data@721 cap63, CONFREV@784, BUFTM@788,
 // INTGPD@792, SQNUM@796, OPTFLDS@800, TRGOPS@804, RCNT@808.
-pub(crate) const IEC_RCBREF_LEN: usize = 544;
-pub(crate) const IEC_RCBREF: usize = 545;
-pub(crate) const IEC_FLAGS: usize = 672;
-pub(crate) const IEC_RPTENA: usize = 676;
-pub(crate) const IEC_RESV: usize = 680;
-pub(crate) const IEC_BUFFERED: usize = 684;
-pub(crate) const IEC_RPTID_LEN: usize = 688;
-pub(crate) const IEC_RPTID: usize = 689;
-pub(crate) const IEC_DATASET_LEN: usize = 720;
-pub(crate) const IEC_DATASET: usize = 721;
-pub(crate) const IEC_CONFREV: usize = 784;
-pub(crate) const IEC_BUFTM: usize = 788;
-pub(crate) const IEC_INTGPD: usize = 792;
-pub(crate) const IEC_SQNUM: usize = 796;
-pub(crate) const IEC_OPTFLDS: usize = 800;
-pub(crate) const IEC_TRGOPS: usize = 804;
-pub(crate) const IEC_RCNT: usize = 808;
+pub(crate) const IEC_RCBREF_LEN: usize = 1056;
+pub(crate) const IEC_RCBREF: usize = 1058;
+pub(crate) const IEC_FLAGS: usize = 1312;
+pub(crate) const IEC_RPTENA: usize = 1316;
+pub(crate) const IEC_RESV: usize = 1320;
+pub(crate) const IEC_BUFFERED: usize = 1324;
+pub(crate) const IEC_RPTID_LEN: usize = 1328;
+pub(crate) const IEC_RPTID: usize = 1330;
+pub(crate) const IEC_DATASET_LEN: usize = 1392;
+pub(crate) const IEC_DATASET: usize = 1394;
+pub(crate) const IEC_CONFREV: usize = 1520;
+pub(crate) const IEC_BUFTM: usize = 1524;
+pub(crate) const IEC_INTGPD: usize = 1528;
+pub(crate) const IEC_SQNUM: usize = 1532;
+pub(crate) const IEC_OPTFLDS: usize = 1536;
+pub(crate) const IEC_TRGOPS: usize = 1540;
+pub(crate) const IEC_RCNT: usize = 1544;
 // Control members (appended): CTRLREF u8len@812+data@813 cap127,
 // CTLVAL u8len@940+data@941 cap63, CMODE@1004, CTLINVOKE@1008,
 // CTLSUCCESS@1012, CTLERR@1016, CTLTYPE@1020, CTLNUM@1024,
 // CTLPEND@1028.
-pub(crate) const IEC_CTRLREF_LEN: usize = 812;
-pub(crate) const IEC_CTRLREF: usize = 813;
-pub(crate) const IEC_CTLVAL_LEN: usize = 940;
-pub(crate) const IEC_CTLVAL: usize = 941;
-pub(crate) const IEC_CMODE: usize = 1004;
-pub(crate) const IEC_CTLINVOKE: usize = 1008;
-pub(crate) const IEC_CTLSUCCESS: usize = 1012;
-pub(crate) const IEC_CTLERR: usize = 1016;
-pub(crate) const IEC_CTLTYPE: usize = 1020;
-pub(crate) const IEC_CTLNUM: usize = 1024;
-pub(crate) const IEC_CTLPEND: usize = 1028;
+pub(crate) const IEC_CTRLREF_LEN: usize = 1548;
+pub(crate) const IEC_CTRLREF: usize = 1550;
+pub(crate) const IEC_CTLVAL_LEN: usize = 1804;
+pub(crate) const IEC_CTLVAL: usize = 1806;
+pub(crate) const IEC_CMODE: usize = 1932;
+pub(crate) const IEC_CTLINVOKE: usize = 1936;
+pub(crate) const IEC_CTLSUCCESS: usize = 1940;
+pub(crate) const IEC_CTLERR: usize = 1944;
+pub(crate) const IEC_CTLTYPE: usize = 1948;
+pub(crate) const IEC_CTLNUM: usize = 1952;
+pub(crate) const IEC_CTLPEND: usize = 1956;
 // RCB snapshot extras (appended): GI@1032, PURGEBUF@1036,
 // RESVTMS@1040, ENTRYID@1044.
-pub(crate) const IEC_GI: usize = 1032;
-pub(crate) const IEC_PURGEBUF: usize = 1036;
-pub(crate) const IEC_RESVTMS: usize = 1040;
-pub(crate) const IEC_ENTRYID: usize = 1044;
+pub(crate) const IEC_GI: usize = 1960;
+pub(crate) const IEC_PURGEBUF: usize = 1964;
+pub(crate) const IEC_RESVTMS: usize = 1968;
+pub(crate) const IEC_ENTRYID: usize = 1972;
 // Data-set members (appended): DSREF u8len@1048+data@1049 cap127,
 // DSCOUNT@1176.
-pub(crate) const IEC_DSREF_LEN: usize = 1048;
-pub(crate) const IEC_DSREF: usize = 1049;
-pub(crate) const IEC_DSCOUNT: usize = 1176;
+pub(crate) const IEC_DSREF_LEN: usize = 1976;
+pub(crate) const IEC_DSREF: usize = 1978;
+pub(crate) const IEC_DSCOUNT: usize = 2232;
 
 // tplc-iec61850 service vtable offsets (TplcIec61850Service):
 // struct_size@0 u32, abi@4 u32, host@8 ptr(8B), then fn ptrs.

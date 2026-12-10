@@ -10,23 +10,23 @@ pub(crate) const MB_SVC_BEGIN_UDP: usize = 40;
 
 // member offsets — keep in lockstep with builtin_fb_layout "FB_Modbus"
 pub(crate) const MB_HOST_LEN: usize = 0;
-pub(crate) const MB_HOST: usize = 1;
-pub(crate) const MB_PORT: usize = 16;
-pub(crate) const MB_UNIT: usize = 20;
-pub(crate) const MB_TIMEOUT: usize = 24;
-pub(crate) const MB_FUNC: usize = 32;
-pub(crate) const MB_DATA: usize = 36;
-pub(crate) const MB_RLEN: usize = 292;
-pub(crate) const MB_DLEN: usize = 296;
-pub(crate) const MB_HANDLE: usize = 300;
-pub(crate) const MB_RESULT: usize = 304;
-pub(crate) const MB_EXC: usize = 308;
-pub(crate) const MB_ERRID: usize = 312;
-pub(crate) const MB_EXEC: usize = 316;
-pub(crate) const MB_BUSY: usize = 317;
-pub(crate) const MB_DONE: usize = 318;
+pub(crate) const MB_HOST: usize = 2;
+pub(crate) const MB_PORT: usize = 32;
+pub(crate) const MB_UNIT: usize = 36;
+pub(crate) const MB_TIMEOUT: usize = 40;
+pub(crate) const MB_FUNC: usize = 48;
+pub(crate) const MB_DATA: usize = 52;
+pub(crate) const MB_RLEN: usize = 308;
+pub(crate) const MB_DLEN: usize = 312;
+pub(crate) const MB_HANDLE: usize = 316;
+pub(crate) const MB_RESULT: usize = 320;
+pub(crate) const MB_EXC: usize = 324;
+pub(crate) const MB_ERRID: usize = 328;
+pub(crate) const MB_EXEC: usize = 332;
+pub(crate) const MB_BUSY: usize = 333;
+pub(crate) const MB_DONE: usize = 334;
 pub(crate) const MB_LAST_EXEC: usize = 319;
-pub(crate) const MB_UDP: usize = 320;
+pub(crate) const MB_UDP: usize = 336;
 
 // mirrored TplcModbusService result codes, shifted so ERRID 2 stays
 // "no service" like the other service bridges

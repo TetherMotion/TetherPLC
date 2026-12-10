@@ -20,18 +20,18 @@ pub(crate) const PN_DEVID: usize = 40;
 pub(crate) const PN_DEVINST: usize = 44;
 pub(crate) const PN_OEM: usize = 48;
 pub(crate) const PN_NAME: usize = 52; // Str{31}: u8 len + chars
-pub(crate) const PN_OD: usize = 84; // u8[64]
-pub(crate) const PN_IOOUT: usize = 148; // u8[64]
-pub(crate) const PN_IOIN: usize = 212; // u8[64]
-pub(crate) const PN_PNCYC: usize = 276; // u32 device cycle counter (OP8)
-pub(crate) const PN_PNSTAT: usize = 280; // u32 DataStatus byte (OP8)
-pub(crate) const PN_DEVOBJ: usize = 284; // u8[16] device object UUID (OP9)
-pub(crate) const PN_ACTUUID: usize = 300; // u8[16] activity UUID (OP9)
-pub(crate) const PN_ARUUID: usize = 316; // u8[16] AR UUID (OP9 in, OP13 out)
-pub(crate) const PN_ARBLK: usize = 332; // u8[512] PNIO blocks in/out (OP9-11,14)
-pub(crate) const PN_ARSTATE: usize = 844; // u32 AR state (OP9,12,13)
-pub(crate) const PN_ARKEY: usize = 848; // u32 session key (OP9,13)
-pub(crate) const PN_ARPSTAT: usize = 852; // u32 NDR pnio_status (OP9-11,14)
+pub(crate) const PN_OD: usize = 116; // u8[64]
+pub(crate) const PN_IOOUT: usize = 180; // u8[64]
+pub(crate) const PN_IOIN: usize = 244; // u8[64]
+pub(crate) const PN_PNCYC: usize = 308; // u32 device cycle counter (OP8)
+pub(crate) const PN_PNSTAT: usize = 312; // u32 DataStatus byte (OP8)
+pub(crate) const PN_DEVOBJ: usize = 316; // u8[16] device object UUID (OP9)
+pub(crate) const PN_ACTUUID: usize = 332; // u8[16] activity UUID (OP9)
+pub(crate) const PN_ARUUID: usize = 348; // u8[16] AR UUID (OP9 in, OP13 out)
+pub(crate) const PN_ARBLK: usize = 364; // u8[512] PNIO blocks in/out (OP9-11,14)
+pub(crate) const PN_ARSTATE: usize = 876; // u32 AR state (OP9,12,13)
+pub(crate) const PN_ARKEY: usize = 880; // u32 session key (OP9,13)
+pub(crate) const PN_ARPSTAT: usize = 884; // u32 NDR pnio_status (OP9-11,14)
 
 // tplc-profinet service vtable offsets (TplcProfinetService):
 // struct_size@0 u32, abi@4 u32, host@8 ptr(8B),

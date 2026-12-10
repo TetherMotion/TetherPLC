@@ -26,11 +26,11 @@ pub(super) fn arm_fb_mqtt(off: u64, m: &mut Members) -> u64 {
             push(&mut off, "CLEAN", udint());
             push(&mut off, "KEEPALIVE", udint());
             push(&mut off, "TOPIC", Type::Str { cap: 127 });
-            push(&mut off, "PAYLOAD", Type::Str { cap: 255 });
+            push(&mut off, "PAYLOAD", Type::Str { cap: 511 });
             push(&mut off, "QOS", udint());
             push(&mut off, "FLG_RETAIN", udint());
             push(&mut off, "RXTOPIC", Type::Str { cap: 127 });
-            push(&mut off, "RXPAYLOAD", Type::Str { cap: 255 });
+            push(&mut off, "RXPAYLOAD", Type::Str { cap: 511 });
             push(&mut off, "RXQOS", udint());
             push(&mut off, "RXMSGID", udint());
             push(&mut off, "RXPLEN", udint());
@@ -46,7 +46,7 @@ pub(super) fn arm_fb_mqtt(off: u64, m: &mut Members) -> u64 {
                connection without DISCONNECT so the broker fires
                the will. */
             push(&mut off, "WILLTOPIC", Type::Str { cap: 127 });
-            push(&mut off, "WILLPAYLOAD", Type::Str { cap: 255 });
+            push(&mut off, "WILLPAYLOAD", Type::Str { cap: 511 });
             push(&mut off, "WILLQOS", udint());
             push(&mut off, "WILLRETAIN", udint());
             /* TLS (appended): OP1 reads USETLS/TLSINSECURE/

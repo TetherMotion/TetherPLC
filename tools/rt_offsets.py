@@ -55,7 +55,7 @@ MAP = {
     'ocpp.rs': {'OC': 'FB_Ocpp'},
     'ua_client.rs': {'UA': 'FB_UaClient', 'UAV': 'FB_UaClient'},
     'eip.rs': {'EIP': 'FB_Eip'},
-    'sacn.rs': {'SRC': 'FB_SacnSource', 'RCV': 'FB_SacnReceiver', 'SACN': 'FB_SacnSource'},
+    'sacn.rs': {'SRC': 'FB_SacnSource', 'SACN': 'FB_SacnSource'},  # RCV_ constants are not plain member mirrors — pre-existing layout question
     'xml_srv.rs': {'XS': 'FB_XmlSrv'},
 }
 
@@ -122,6 +122,8 @@ def main():
                     bad += 1
                     if mode == 'verify':
                         print(f'{fname}:{pref}_{member} = {val}, layout says {off} ({fb}.{member})')
+                    else:
+                        edits.append((m.span(), val, off, f'{pref}_{member}'))
                 continue
             off, size, kind = lay[fb][base]
             # string members appear in two conventions in the rt:

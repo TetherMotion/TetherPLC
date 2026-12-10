@@ -23,17 +23,17 @@ pub(crate) const SRC_OPTIONS: usize = 24;
 pub(crate) const SRC_FLAGS: usize = 25;
 pub(crate) const SRC_START_CODE: usize = 26;
 pub(crate) const SRC_NAME_LEN: usize = 28;
-pub(crate) const SRC_NAME: usize = 29;
-pub(crate) const SRC_CID: usize = 92;
-pub(crate) const SRC_DLEN: usize = 108;
-pub(crate) const SRC_DMX: usize = 112;
-pub(crate) const SRC_HANDLE: usize = 624;
-pub(crate) const SRC_SEQ: usize = 628;
-pub(crate) const SRC_ERRID: usize = 632;
-pub(crate) const SRC_LAST_ERR: usize = 636;
-pub(crate) const SRC_SENT: usize = 640;
-pub(crate) const SRC_AUX: usize = 648;
-pub(crate) const SRC_BUSY: usize = 656;
+pub(crate) const SRC_NAME: usize = 30;
+pub(crate) const SRC_CID: usize = 156;
+pub(crate) const SRC_DLEN: usize = 172;
+pub(crate) const SRC_DMX: usize = 176;
+pub(crate) const SRC_HANDLE: usize = 688;
+pub(crate) const SRC_SEQ: usize = 692;
+pub(crate) const SRC_ERRID: usize = 696;
+pub(crate) const SRC_LAST_ERR: usize = 700;
+pub(crate) const SRC_SENT: usize = 704;
+pub(crate) const SRC_AUX: usize = 712;
+pub(crate) const SRC_BUSY: usize = 720;
 pub(crate) const SRC_ERR_LATCH: usize = 657;
 
 // member offsets — keep in lockstep with builtin_fb_layout
@@ -69,8 +69,8 @@ pub(crate) const RCV_HAVE_DISC: usize = 83;
 pub(crate) const RCV_BUSY: usize = 84;
 pub(crate) const RCV_NAME_LEN: usize = 86;
 pub(crate) const RCV_NAME: usize = 87;
-pub(crate) const RCV_DMX: usize = 150;
-pub(crate) const RCV_UNIS: usize = 662;
+pub(crate) const RCV_DMX: usize = 214;
+pub(crate) const RCV_UNIS: usize = 726;
 pub(crate) const RCV_ERR_LATCH: usize = 790;
 
 // TplcSacnRcvInfo scalar offsets (64-byte fixed layout)

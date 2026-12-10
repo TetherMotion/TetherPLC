@@ -122,6 +122,45 @@ unsafe fn wu64(p: *mut u8, v: u64) {
     (p as *mut u64).write(v);
 }
 
+/* ---- wide-format string marshalling -------------------------------
+   narrow strings share the WSTRING memory shape: element 0 is the
+   length as u16le at the member offset, chars are zero-extended into
+   i16 slots at member+2 stride 2.  these helpers convert between the
+   FB memory and the byte buffers the service ABIs carry. */
+
+/// length of a wide-format string field (u16le prefix at member+0)
+#[inline]
+pub(crate) unsafe fn rslen(this: *const u8, len_off: usize) -> usize {
+    ru16(this.add(len_off)) as usize
+}
+
+/// copy `n` chars of a wide-format string into a byte buffer,
+/// narrowing each zero-extended i16 unit
+#[inline]
+pub(crate) unsafe fn sunits_to_bytes(this: *const u8, ch_off: usize, dst: *mut u8, n: usize) {
+    for i in 0..n {
+        *dst.add(i) = ru16(this.add(ch_off + i * 2)) as u8;
+    }
+}
+
+/// write `n` bytes into a wide-format string field: widen each into
+/// an i16 slot and set the u16le length prefix
+#[inline]
+pub(crate) unsafe fn bytes_to_sunits(
+    this: *mut u8,
+    len_off: usize,
+    ch_off: usize,
+    cap: usize,
+    src: *const u8,
+    n: usize,
+) {
+    let n = n.min(cap);
+    wu16(this.add(len_off), n as u16);
+    for i in 0..n {
+        wu16(this.add(ch_off + i * 2), *src.add(i) as u16);
+    }
+}
+
 
 mod std_fb;
 mod socket;

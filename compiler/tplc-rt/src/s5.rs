@@ -10,16 +10,16 @@ use crate::*;
 
 // FB_S5Conn member offsets (see builtin_fb_layout("FB_S5Conn"))
 pub(crate) const S5C_HOST_LEN: usize = 0;
-pub(crate) const S5C_HOST: usize = 1;
-pub(crate) const S5C_PORT: usize = 16;
-pub(crate) const S5C_TIMEOUT: usize = 24;
-pub(crate) const S5C_CONN_HANDLE: usize = 32;
-pub(crate) const S5C_STATUS: usize = 36;
-pub(crate) const S5C_ERRID: usize = 40;
-pub(crate) const S5C_CLOSE: usize = 44;
-pub(crate) const S5C_EXEC: usize = 45;
-pub(crate) const S5C_BUSY: usize = 46;
-pub(crate) const S5C_DONE: usize = 47;
+pub(crate) const S5C_HOST: usize = 2;
+pub(crate) const S5C_PORT: usize = 32;
+pub(crate) const S5C_TIMEOUT: usize = 40;
+pub(crate) const S5C_CONN_HANDLE: usize = 48;
+pub(crate) const S5C_STATUS: usize = 52;
+pub(crate) const S5C_ERRID: usize = 56;
+pub(crate) const S5C_CLOSE: usize = 60;
+pub(crate) const S5C_EXEC: usize = 61;
+pub(crate) const S5C_BUSY: usize = 62;
+pub(crate) const S5C_DONE: usize = 63;
 pub(crate) const S5C_LAST_EXEC: usize = 48;
 pub(crate) const S5C_LAST_CLOSE: usize = 49;
 

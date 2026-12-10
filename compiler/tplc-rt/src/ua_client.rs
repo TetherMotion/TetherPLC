@@ -11,17 +11,17 @@ use crate::*;
 pub(crate) const UA_OP: usize = 0;
 pub(crate) const UA_HANDLE: usize = 4;
 pub(crate) const UA_URL_LEN: usize = 8;
-pub(crate) const UA_URL: usize = 9;
-pub(crate) const UA_NODE_LEN: usize = 136;
-pub(crate) const UA_NODE: usize = 137;
-pub(crate) const UA_SVAL_LEN: usize = 392;
-pub(crate) const UA_SVAL: usize = 393;
-pub(crate) const UA_VAL: usize = 648;
+pub(crate) const UA_URL: usize = 10;
+pub(crate) const UA_NODE_LEN: usize = 264;
+pub(crate) const UA_NODE: usize = 266;
+pub(crate) const UA_SVAL_LEN: usize = 776;
+pub(crate) const UA_SVAL: usize = 778;
+pub(crate) const UA_VAL: usize = 1288;
 pub(crate) const UA_TYPE: usize = 656;
-pub(crate) const UA_STATE: usize = 660;
-pub(crate) const UA_IDX: usize = 664;
-pub(crate) const UA_STATUS: usize = 668;
-pub(crate) const UA_ERRID: usize = 672;
+pub(crate) const UA_STATE: usize = 1300;
+pub(crate) const UA_IDX: usize = 1304;
+pub(crate) const UA_STATUS: usize = 1308;
+pub(crate) const UA_ERRID: usize = 1312;
 
 // tplc-opcua service vtable offsets (TplcOpcUaService):
 // struct_size@0 u32, abi@4 u32, host@8 ptr(8B), then fn ptrs.
@@ -65,12 +65,12 @@ pub(crate) type FUaRead = unsafe extern "C" fn(*const u8, u32, *const u8, *mut u
 pub(crate) type FUaWrite = unsafe extern "C" fn(*const u8, u32, *const u8, *const u8) -> i32;
 pub(crate) type FUaNsIndex = unsafe extern "C" fn(*const u8, u32, *const u8, *mut u32) -> i32;
 
-/// Copy a len-prefixed ST string (u8 len + data) into a NUL-terminated
-/// stack buffer; returns the buffer with `n` set to the length.
+/// Copy a wide-format ST string (u16le len prefix + i16-unit data)
+/// into a NUL-terminated stack buffer; returns the copy length.
 pub(crate) unsafe fn uacstr(this: *const u8, len_off: usize, data_off: usize,
                  cap: usize, buf: *mut u8) -> u32 {
-    let n = (*this.add(len_off) as usize).min(cap);
-    core::ptr::copy_nonoverlapping(this.add(data_off), buf, n);
+    let n = crate::rslen(this, len_off).min(cap);
+    crate::sunits_to_bytes(this, data_off, buf, n);
     *buf.add(n) = 0;
     n as u32
 }

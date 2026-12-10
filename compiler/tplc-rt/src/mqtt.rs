@@ -13,44 +13,44 @@ use crate::*;
 pub(crate) const MQ_OP: usize = 0;
 pub(crate) const MQ_HANDLE: usize = 4;
 pub(crate) const MQ_HOST_LEN: usize = 8;
-pub(crate) const MQ_HOST: usize = 9;
-pub(crate) const MQ_PORT: usize = 72;
-pub(crate) const MQ_CLEAN: usize = 76;
-pub(crate) const MQ_KEEPALIVE: usize = 80;
-pub(crate) const MQ_TOPIC_LEN: usize = 84;
-pub(crate) const MQ_TOPIC: usize = 85;
-pub(crate) const MQ_PAYLOAD_LEN: usize = 212;
-pub(crate) const MQ_PAYLOAD: usize = 213;
-pub(crate) const MQ_QOS: usize = 468;
-pub(crate) const MQ_FLG_RETAIN: usize = 472;
-pub(crate) const MQ_RXTOPIC_LEN: usize = 476;
-pub(crate) const MQ_RXTOPIC: usize = 477;
-pub(crate) const MQ_RXPAYLOAD_LEN: usize = 604;
-pub(crate) const MQ_RXPAYLOAD: usize = 605;
-pub(crate) const MQ_RXQOS: usize = 860;
-pub(crate) const MQ_RXMSGID: usize = 864;
-pub(crate) const MQ_RXPLEN: usize = 868;
-pub(crate) const MQ_RXRETAIN: usize = 872;
-pub(crate) const MQ_STATE: usize = 876;
-pub(crate) const MQ_LASTMSGID: usize = 880;
-pub(crate) const MQ_LASTERR: usize = 884;
-pub(crate) const MQ_STATUS: usize = 888;
-pub(crate) const MQ_ERRID: usize = 892;
-pub(crate) const MQ_CONNECTED: usize = 896;
+pub(crate) const MQ_HOST: usize = 10;
+pub(crate) const MQ_PORT: usize = 136;
+pub(crate) const MQ_CLEAN: usize = 140;
+pub(crate) const MQ_KEEPALIVE: usize = 144;
+pub(crate) const MQ_TOPIC_LEN: usize = 148;
+pub(crate) const MQ_TOPIC: usize = 150;
+pub(crate) const MQ_PAYLOAD_LEN: usize = 404;
+pub(crate) const MQ_PAYLOAD: usize = 406;
+pub(crate) const MQ_QOS: usize = 1428;
+pub(crate) const MQ_FLG_RETAIN: usize = 1432;
+pub(crate) const MQ_RXTOPIC_LEN: usize = 1436;
+pub(crate) const MQ_RXTOPIC: usize = 1438;
+pub(crate) const MQ_RXPAYLOAD_LEN: usize = 1692;
+pub(crate) const MQ_RXPAYLOAD: usize = 1694;
+pub(crate) const MQ_RXQOS: usize = 2716;
+pub(crate) const MQ_RXMSGID: usize = 2720;
+pub(crate) const MQ_RXPLEN: usize = 2724;
+pub(crate) const MQ_RXRETAIN: usize = 2728;
+pub(crate) const MQ_STATE: usize = 2732;
+pub(crate) const MQ_LASTMSGID: usize = 2736;
+pub(crate) const MQ_LASTERR: usize = 2740;
+pub(crate) const MQ_STATUS: usize = 2744;
+pub(crate) const MQ_ERRID: usize = 2748;
+pub(crate) const MQ_CONNECTED: usize = 2752;
 // Will members (appended): WILLTOPIC u8len@900+data@901 cap127,
 // WILLPAYLOAD u8len@1028+data@1029 cap255, WILLQOS@1284,
 // WILLRETAIN@1288.
-pub(crate) const MQ_WILLTOPIC_LEN: usize = 900;
-pub(crate) const MQ_WILLTOPIC: usize = 901;
-pub(crate) const MQ_WILLPAYLOAD_LEN: usize = 1028;
-pub(crate) const MQ_WILLPAYLOAD: usize = 1029;
-pub(crate) const MQ_WILLQOS: usize = 1284;
-pub(crate) const MQ_WILLRETAIN: usize = 1288;
+pub(crate) const MQ_WILLTOPIC_LEN: usize = 2756;
+pub(crate) const MQ_WILLTOPIC: usize = 2758;
+pub(crate) const MQ_WILLPAYLOAD_LEN: usize = 3012;
+pub(crate) const MQ_WILLPAYLOAD: usize = 3014;
+pub(crate) const MQ_WILLQOS: usize = 4036;
+pub(crate) const MQ_WILLRETAIN: usize = 4040;
 // TLS members (appended): USETLS@1292, TLSINSECURE@1296,
 // TLSCAFILE u8len@1300+data@1301 cap127, TLSCERTFILE u8len@1428+
 // data@1429 cap127, TLSKEYFILE u8len@1556+data@1557 cap127.
-pub(crate) const MQ_USETLS: usize = 1292;
-pub(crate) const MQ_TLSINSECURE: usize = 1296;
+pub(crate) const MQ_USETLS: usize = 4044;
+pub(crate) const MQ_TLSINSECURE: usize = 4048;
 pub(crate) const MQ_TLSCA_LEN: usize = 1300;
 pub(crate) const MQ_TLSCA: usize = 1301;
 pub(crate) const MQ_TLSCERT_LEN: usize = 1428;
@@ -58,71 +58,71 @@ pub(crate) const MQ_TLSCERT: usize = 1429;
 pub(crate) const MQ_TLSKEY_LEN: usize = 1556;
 pub(crate) const MQ_TLSKEY: usize = 1557;
 // LASTMSGSINCE (appended): udint@1684.
-pub(crate) const MQ_LASTMSGSINCE: usize = 1684;
+pub(crate) const MQ_LASTMSGSINCE: usize = 4820;
 // Backoff members (appended): BACKOFFMIN@1688, BACKOFFMAX@1692,
 // BACKOFFEN@1696.
-pub(crate) const MQ_BACKOFFMIN: usize = 1688;
-pub(crate) const MQ_BACKOFFMAX: usize = 1692;
-pub(crate) const MQ_BACKOFFEN: usize = 1696;
+pub(crate) const MQ_BACKOFFMIN: usize = 4824;
+pub(crate) const MQ_BACKOFFMAX: usize = 4828;
+pub(crate) const MQ_BACKOFFEN: usize = 4832;
 // MQTT5 members (appended): MQTTVER@1700, M5SESSIONEXP@1704,
 // M5RECVMAX@1708, M5TOPICALIAS@1712, M5REQRESP@1716, M5REQPROB@1720.
-pub(crate) const MQ_MQTTVER: usize = 1700;
-pub(crate) const MQ_M5SESSIONEXP: usize = 1704;
-pub(crate) const MQ_M5RECVMAX: usize = 1708;
-pub(crate) const MQ_M5TOPICALIAS: usize = 1712;
-pub(crate) const MQ_M5REQRESP: usize = 1716;
-pub(crate) const MQ_M5REQPROB: usize = 1720;
+pub(crate) const MQ_MQTTVER: usize = 4836;
+pub(crate) const MQ_M5SESSIONEXP: usize = 4840;
+pub(crate) const MQ_M5RECVMAX: usize = 4844;
+pub(crate) const MQ_M5TOPICALIAS: usize = 4848;
+pub(crate) const MQ_M5REQRESP: usize = 4852;
+pub(crate) const MQ_M5REQPROB: usize = 4856;
 // MQTT5 publish-prop members (appended): M5PUBFMT@1724,
 // M5PUBEXPIRY@1728, M5PUBCTYPE Str[127]@1732, M5PUBRTOPIC@1860,
 // M5PUBCORR@1988, M5PUBCORR_LEN@2116, M5PUBUPROPS Str[255]@2120.
-pub(crate) const MQ_M5PUBFMT: usize = 1724;
-pub(crate) const MQ_M5PUBEXPIRY: usize = 1728;
-pub(crate) const MQ_M5PUBCTYPE_LEN: usize = 1732;
-pub(crate) const MQ_M5PUBCTYPE: usize = 1733;
-pub(crate) const MQ_M5PUBRTOPIC_LEN: usize = 1860;
-pub(crate) const MQ_M5PUBRTOPIC: usize = 1861;
-pub(crate) const MQ_M5PUBCORR_LEN: usize = 1988;
-pub(crate) const MQ_M5PUBCORR: usize = 1989;
+pub(crate) const MQ_M5PUBFMT: usize = 4860;
+pub(crate) const MQ_M5PUBEXPIRY: usize = 4864;
+pub(crate) const MQ_M5PUBCTYPE_LEN: usize = 4868;
+pub(crate) const MQ_M5PUBCTYPE: usize = 4870;
+pub(crate) const MQ_M5PUBRTOPIC_LEN: usize = 5124;
+pub(crate) const MQ_M5PUBRTOPIC: usize = 5126;
+pub(crate) const MQ_M5PUBCORR_LEN: usize = 5636;
+pub(crate) const MQ_M5PUBCORR: usize = 5382;
 #[allow(dead_code)] // reserved ABI slot
 pub(crate) const MQ_M5PUBCORRDLEN: usize = 2116;
-pub(crate) const MQ_M5PUBUPROPS_LEN: usize = 2120;
-pub(crate) const MQ_M5PUBUPROPS: usize = 2121;
+pub(crate) const MQ_M5PUBUPROPS_LEN: usize = 5640;
+pub(crate) const MQ_M5PUBUPROPS: usize = 5642;
 // MQTT5 subscribe-prop members (appended): M5SUBNOLOCAL@2376,
 // M5SUBRAP@2380, M5SUBRH@2384, M5SUBSID@2388, M5SUBUPROPS Str[255]@2392.
-pub(crate) const MQ_M5SUBNOLOCAL: usize = 2376;
-pub(crate) const MQ_M5SUBRAP: usize = 2380;
-pub(crate) const MQ_M5SUBRH: usize = 2384;
-pub(crate) const MQ_M5SUBSID: usize = 2388;
-pub(crate) const MQ_M5SUBUPROPS_LEN: usize = 2392;
-pub(crate) const MQ_M5SUBUPROPS: usize = 2393;
+pub(crate) const MQ_M5SUBNOLOCAL: usize = 6152;
+pub(crate) const MQ_M5SUBRAP: usize = 6156;
+pub(crate) const MQ_M5SUBRH: usize = 6160;
+pub(crate) const MQ_M5SUBSID: usize = 6164;
+pub(crate) const MQ_M5SUBUPROPS_LEN: usize = 6168;
+pub(crate) const MQ_M5SUBUPROPS: usize = 6170;
 // MQTT5 receive-prop members (appended): M5RXFMT@2648,
 // M5RXEXPIRY@2652, M5RXSUBID@2656, M5RXCTYPE Str[63]@2660,
 // M5RXRTOPIC Str[127]@2724, M5RXUPROPS Str[255]@2852,
 // M5RXCORR_LEN@3108, M5RXCORR Str[127]@3112.
-pub(crate) const MQ_M5RXFMT: usize = 2648;
-pub(crate) const MQ_M5RXEXPIRY: usize = 2652;
-pub(crate) const MQ_M5RXSUBID: usize = 2656;
-pub(crate) const MQ_M5RXCTYPE_LEN: usize = 2660;
-pub(crate) const MQ_M5RXCTYPE: usize = 2661;
-pub(crate) const MQ_M5RXRTOPIC_LEN: usize = 2724;
-pub(crate) const MQ_M5RXRTOPIC: usize = 2725;
-pub(crate) const MQ_M5RXUPROPS_LEN: usize = 2852;
-pub(crate) const MQ_M5RXUPROPS: usize = 2853;
+pub(crate) const MQ_M5RXFMT: usize = 6680;
+pub(crate) const MQ_M5RXEXPIRY: usize = 6684;
+pub(crate) const MQ_M5RXSUBID: usize = 6688;
+pub(crate) const MQ_M5RXCTYPE_LEN: usize = 6692;
+pub(crate) const MQ_M5RXCTYPE: usize = 6694;
+pub(crate) const MQ_M5RXRTOPIC_LEN: usize = 6820;
+pub(crate) const MQ_M5RXRTOPIC: usize = 6822;
+pub(crate) const MQ_M5RXUPROPS_LEN: usize = 7076;
+pub(crate) const MQ_M5RXUPROPS: usize = 7078;
 pub(crate) const MQ_M5RXCORRDLEN: usize = 3108;
-pub(crate) const MQ_M5RXCORR_LEN: usize = 3112;
-pub(crate) const MQ_M5RXCORR: usize = 3113;
+pub(crate) const MQ_M5RXCORR_LEN: usize = 7588;
+pub(crate) const MQ_M5RXCORR: usize = 7594;
 // Connect extras (appended): CONNECTMS@3240,
 // USERNAME Str[63] len@3244 data@3245, PASSWORD Str[127]
 // len@3308 data@3309, CLIENTID Str[63] len@3436 data@3437.
-pub(crate) const MQ_CONNECTMS: usize = 3240;
-pub(crate) const MQ_USERNAME_LEN: usize = 3244;
-pub(crate) const MQ_USERNAME: usize = 3245;
-pub(crate) const MQ_PASSWORD_LEN: usize = 3308;
-pub(crate) const MQ_PASSWORD: usize = 3309;
-pub(crate) const MQ_CLIENTID_LEN: usize = 3436;
-pub(crate) const MQ_CLIENTID: usize = 3437;
+pub(crate) const MQ_CONNECTMS: usize = 7848;
+pub(crate) const MQ_USERNAME_LEN: usize = 7852;
+pub(crate) const MQ_USERNAME: usize = 7854;
+pub(crate) const MQ_PASSWORD_LEN: usize = 7980;
+pub(crate) const MQ_PASSWORD: usize = 7982;
+pub(crate) const MQ_CLIENTID_LEN: usize = 8236;
+pub(crate) const MQ_CLIENTID: usize = 8238;
 // TRANSPORT udint appended @3500 -> TplcMqttConnectCfg.transport@124
-pub(crate) const MQ_TRANSPORT: usize = 3500;
+pub(crate) const MQ_TRANSPORT: usize = 8364;
 
 // tplc-mqtt service vtable offsets (TplcMqttService):
 // struct_size@0 u32, abi@4 u32, host@8 ptr(8B), then fn ptrs.
@@ -221,21 +221,21 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
             let mut ubuf = [0u8; 64];
             let mut pbuf2 = [0u8; 128];
             let mut cbuf = [0u8; 64];
-            if *this.add(MQ_USERNAME_LEN) > 0 {
+            if crate::rslen(this, MQ_USERNAME_LEN) > 0 {
                 uacstr(this, MQ_USERNAME_LEN, MQ_USERNAME, 63,
                        ubuf.as_mut_ptr());
                 core::ptr::copy_nonoverlapping(
                     (ubuf.as_ptr() as usize).to_le_bytes().as_ptr(),
                     cfgp.add(16), 8);
             }
-            if *this.add(MQ_PASSWORD_LEN) > 0 {
+            if crate::rslen(this, MQ_PASSWORD_LEN) > 0 {
                 uacstr(this, MQ_PASSWORD_LEN, MQ_PASSWORD, 127,
                        pbuf2.as_mut_ptr());
                 core::ptr::copy_nonoverlapping(
                     (pbuf2.as_ptr() as usize).to_le_bytes().as_ptr(),
                     cfgp.add(24), 8);
             }
-            if *this.add(MQ_CLIENTID_LEN) > 0 {
+            if crate::rslen(this, MQ_CLIENTID_LEN) > 0 {
                 uacstr(this, MQ_CLIENTID_LEN, MQ_CLIENTID, 63,
                        cbuf.as_mut_ptr());
                 core::ptr::copy_nonoverlapping(
@@ -244,7 +244,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
             }
             let mut wbuf = [0u8; 128];
             let mut pbuf = [0u8; 256];
-            if *this.add(MQ_WILLTOPIC_LEN) > 0 {
+            if crate::rslen(this, MQ_WILLTOPIC_LEN) > 0 {
                 uacstr(this, MQ_WILLTOPIC_LEN, MQ_WILLTOPIC, 127,
                        wbuf.as_mut_ptr());
                 let plen = uacstr(this, MQ_WILLPAYLOAD_LEN,
@@ -266,21 +266,21 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
             let mut cabuf = [0u8; 128];
             let mut certbuf = [0u8; 128];
             let mut keybuf = [0u8; 128];
-            if *this.add(MQ_TLSCA_LEN) > 0 {
+            if crate::rslen(this, MQ_TLSCA_LEN) > 0 {
                 uacstr(this, MQ_TLSCA_LEN, MQ_TLSCA, 127,
                        cabuf.as_mut_ptr());
                 core::ptr::copy_nonoverlapping(
                     (cabuf.as_ptr() as usize).to_le_bytes().as_ptr(),
                     cfgp.add(80), 8);
             }
-            if *this.add(MQ_TLSCERT_LEN) > 0 {
+            if crate::rslen(this, MQ_TLSCERT_LEN) > 0 {
                 uacstr(this, MQ_TLSCERT_LEN, MQ_TLSCERT, 127,
                        certbuf.as_mut_ptr());
                 core::ptr::copy_nonoverlapping(
                     (certbuf.as_ptr() as usize).to_le_bytes().as_ptr(),
                     cfgp.add(88), 8);
             }
-            if *this.add(MQ_TLSKEY_LEN) > 0 {
+            if crate::rslen(this, MQ_TLSKEY_LEN) > 0 {
                 uacstr(this, MQ_TLSKEY_LEN, MQ_TLSKEY, 127,
                        keybuf.as_mut_ptr());
                 core::ptr::copy_nonoverlapping(
@@ -330,10 +330,12 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
         4 => {
             let mut tbuf = [0u8; 128];
             uacstr(this, MQ_TOPIC_LEN, MQ_TOPIC, 127, tbuf.as_mut_ptr());
-            let n = (*this.add(MQ_PAYLOAD_LEN) as usize).min(255);
+            let n = crate::rslen(this, MQ_PAYLOAD_LEN).min(511);
+            let mut pbuf = [0u8; 512];
+            crate::sunits_to_bytes(this, MQ_PAYLOAD, pbuf.as_mut_ptr(), n);
             let f: FMqttPublish = core::mem::transmute(mqfn(svc, MQ_SVC_PUBLISH));
             let rc = f(svc, ru32(this.add(MQ_HANDLE)),
-                       tbuf.as_ptr(), this.add(MQ_PAYLOAD), n as u32,
+                       tbuf.as_ptr(), pbuf.as_ptr(), n as u32,
                        ru32(this.add(MQ_QOS)), ru32(this.add(MQ_FLG_RETAIN)));
             set_rc(rc);
         }
@@ -361,10 +363,15 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
                 core::ptr::copy_nonoverlapping(b.as_ptr(), rx.as_mut_ptr().add(off), 4);
             };
             wu(0, 127);
-            wu(4, 255);
-            // topic ptr @32, payload ptr @40 (usize on 64-bit)
-            let tp = this.add(MQ_RXTOPIC) as usize;
-            let pp = this.add(MQ_RXPAYLOAD) as usize;
+            wu(4, 511);
+            // the service writes packed bytes into staging buffers;
+            // the completion path converts into the wide-format FB
+            // string fields (i16 units), it cannot write FB memory
+            // directly.
+            let mut tstage = [0u8; 128];
+            let mut pstage = [0u8; 512];
+            let tp = tstage.as_mut_ptr() as usize;
+            let pp = pstage.as_mut_ptr() as usize;
             core::ptr::copy_nonoverlapping(
                 (tp as usize).to_le_bytes().as_ptr(),
                 rx.as_mut_ptr().add(32), 8);
@@ -382,10 +389,11 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
                     u32::from_le_bytes(b)
                 };
                 let tl = rd(8).min(127) as usize;
-                *this.add(MQ_RXTOPIC_LEN) = tl as u8;
-                *this.add(MQ_RXTOPIC + tl) = 0;
-                let pl = rd(12).min(255) as usize;
-                *this.add(MQ_RXPAYLOAD_LEN) = pl as u8;
+                crate::bytes_to_sunits(this, MQ_RXTOPIC_LEN, MQ_RXTOPIC, 127,
+                                       tstage.as_ptr(), tl);
+                let pl = rd(12).min(511) as usize;
+                crate::bytes_to_sunits(this, MQ_RXPAYLOAD_LEN, MQ_RXPAYLOAD, 511,
+                                       pstage.as_ptr(), pl);
                 wu32(this.add(MQ_RXQOS), rd(16));
                 wu32(this.add(MQ_RXMSGID), rd(20));
                 wu32(this.add(MQ_RXRETAIN), rd(24));
@@ -420,7 +428,9 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
             // corrlen@32 uprops@40
             let mut tbuf = [0u8; 128];
             uacstr(this, MQ_TOPIC_LEN, MQ_TOPIC, 127, tbuf.as_mut_ptr());
-            let n = (*this.add(MQ_PAYLOAD_LEN) as usize).min(255);
+            let n = crate::rslen(this, MQ_PAYLOAD_LEN).min(511);
+            let mut plbuf = [0u8; 512];
+            crate::sunits_to_bytes(this, MQ_PAYLOAD, plbuf.as_mut_ptr(), n);
             let mut pr = [0u8; 48];
             let pp = pr.as_mut_ptr();
             let pw = |off: usize, v: i32| {
@@ -437,23 +447,23 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
             let mut rbuf = [0u8; 128];
             let mut xbuf = [0u8; 128];
             let mut ubuf = [0u8; 256];
-            if *this.add(MQ_M5PUBCTYPE_LEN) > 0 {
+            if crate::rslen(this, MQ_M5PUBCTYPE_LEN) > 0 {
                 uacstr(this, MQ_M5PUBCTYPE_LEN, MQ_M5PUBCTYPE, 127,
                        cbuf.as_mut_ptr());
                 pptr(8, cbuf.as_ptr());
             }
-            if *this.add(MQ_M5PUBRTOPIC_LEN) > 0 {
+            if crate::rslen(this, MQ_M5PUBRTOPIC_LEN) > 0 {
                 uacstr(this, MQ_M5PUBRTOPIC_LEN, MQ_M5PUBRTOPIC, 127,
                        rbuf.as_mut_ptr());
                 pptr(16, rbuf.as_ptr());
             }
-            if *this.add(MQ_M5PUBCORR_LEN) > 0 {
+            if crate::rslen(this, MQ_M5PUBCORR_LEN) > 0 {
                 let cn = uacstr(this, MQ_M5PUBCORR_LEN, MQ_M5PUBCORR,
                                 127, xbuf.as_mut_ptr());
                 pptr(24, xbuf.as_ptr());
                 pw(32, cn as i32);
             }
-            if *this.add(MQ_M5PUBUPROPS_LEN) > 0 {
+            if crate::rslen(this, MQ_M5PUBUPROPS_LEN) > 0 {
                 uacstr(this, MQ_M5PUBUPROPS_LEN, MQ_M5PUBUPROPS, 255,
                        ubuf.as_mut_ptr());
                 pptr(40, ubuf.as_ptr());
@@ -464,7 +474,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
             let f: FMqttPublish5 =
                 core::mem::transmute(mqfn(svc, MQ_SVC_PUBLISH5));
             set_rc(f(svc, ru32(this.add(MQ_HANDLE)),
-                     tbuf.as_ptr(), this.add(MQ_PAYLOAD), n as u32,
+                     tbuf.as_ptr(), plbuf.as_ptr(), n as u32,
                      ru32(this.add(MQ_QOS)), ru32(this.add(MQ_FLG_RETAIN)),
                      pr.as_ptr()));
         }
@@ -484,7 +494,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
             pw(4, ru32(this.add(MQ_M5SUBRAP)) as i32);
             pw(8, ru32(this.add(MQ_M5SUBRH)) as i32);
             pw(12, ru32(this.add(MQ_M5SUBSID)) as i32);
-            if *this.add(MQ_M5SUBUPROPS_LEN) > 0 {
+            if crate::rslen(this, MQ_M5SUBUPROPS_LEN) > 0 {
                 uacstr(this, MQ_M5SUBUPROPS_LEN, MQ_M5SUBUPROPS, 255,
                        ubuf.as_mut_ptr());
                 core::ptr::copy_nonoverlapping(
@@ -510,9 +520,13 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
                 core::ptr::copy_nonoverlapping(b.as_ptr(), rx.as_mut_ptr().add(off), 4);
             };
             wu(0, 127);
-            wu(4, 255);
-            let tp = this.add(MQ_RXTOPIC) as usize;
-            let pp = this.add(MQ_RXPAYLOAD) as usize;
+            wu(4, 511);
+            // packed-byte staging — conversion into the wide-format
+            // FB fields happens in the completion path
+            let mut tstage = [0u8; 128];
+            let mut pstage = [0u8; 512];
+            let tp = tstage.as_mut_ptr() as usize;
+            let pp = pstage.as_mut_ptr() as usize;
             core::ptr::copy_nonoverlapping(
                 (tp as usize).to_le_bytes().as_ptr(),
                 rx.as_mut_ptr().add(32), 8);
@@ -531,10 +545,11 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
                     u32::from_le_bytes(b)
                 };
                 let tl = rd(8).min(127) as usize;
-                *this.add(MQ_RXTOPIC_LEN) = tl as u8;
-                *this.add(MQ_RXTOPIC + tl) = 0;
-                let pl = rd(12).min(255) as usize;
-                *this.add(MQ_RXPAYLOAD_LEN) = pl as u8;
+                crate::bytes_to_sunits(this, MQ_RXTOPIC_LEN, MQ_RXTOPIC, 127,
+                                       tstage.as_ptr(), tl);
+                let pl = rd(12).min(511) as usize;
+                crate::bytes_to_sunits(this, MQ_RXPAYLOAD_LEN, MQ_RXPAYLOAD, 511,
+                                       pstage.as_ptr(), pl);
                 wu32(this.add(MQ_RXQOS), rd(16));
                 wu32(this.add(MQ_RXMSGID), rd(20));
                 wu32(this.add(MQ_RXRETAIN), rd(24));
@@ -542,16 +557,14 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
                 wu32(this.add(MQ_M5RXFMT), rd(48));
                 wu32(this.add(MQ_M5RXEXPIRY), rd(52));
                 wu32(this.add(MQ_M5RXSUBID), rd(56));
-                // NUL-terminated prop strings -> Str members
-                // (len byte + data); caps 63/127/255
+                // NUL-terminated prop strings -> wide-format Str
+                // members (u16le len + i16-unit data)
                 let cstr = |dst_len: usize, dst: usize, src: usize,
                             cap: usize| {
                     let mut n = 0usize;
                     while n < cap && rx[src + n] != 0 { n += 1; }
-                    *this.add(dst_len) = n as u8;
-                    core::ptr::copy_nonoverlapping(
-                        rx.as_ptr().add(src), this.add(dst), n);
-                    *this.add(dst + n) = 0;
+                    crate::bytes_to_sunits(this, dst_len, dst, cap,
+                                           rx.as_ptr().add(src), n);
                 };
                 cstr(MQ_M5RXCTYPE_LEN, MQ_M5RXCTYPE, 64, 63);
                 cstr(MQ_M5RXRTOPIC_LEN, MQ_M5RXRTOPIC, 128, 127);
@@ -559,10 +572,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
                 // correlation data @516, len @512 (binary)
                 let cn = rd(512).min(127) as usize;
                 wu32(this.add(MQ_M5RXCORRDLEN), cn as u32);
-                *this.add(MQ_M5RXCORR_LEN) = cn as u8;
-                core::ptr::copy_nonoverlapping(
-                    rx.as_ptr().add(516), this.add(MQ_M5RXCORR), cn);
-                *this.add(MQ_M5RXCORR + cn) = 0;
+                crate::bytes_to_sunits(this, MQ_M5RXCORR_LEN, MQ_M5RXCORR,
+                                       127, rx.as_ptr().add(516), cn);
             }
         }
         _ => {

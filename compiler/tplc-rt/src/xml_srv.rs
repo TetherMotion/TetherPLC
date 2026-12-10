@@ -8,11 +8,11 @@ pub(crate) const XS_VALLEN: usize = 4;
 pub(crate) const XS_STATUS: usize = 8;
 pub(crate) const XS_ERRID: usize = 12;
 pub(crate) const XS_PATH_LEN: usize = 16;
-pub(crate) const XS_PATH: usize = 17;
-pub(crate) const XS_XPATH_LEN: usize = 144;
-pub(crate) const XS_XPATH: usize = 145;
-pub(crate) const XS_VAL_LEN: usize = 272;
-pub(crate) const XS_VAL: usize = 273;
+pub(crate) const XS_PATH: usize = 18;
+pub(crate) const XS_XPATH_LEN: usize = 272;
+pub(crate) const XS_XPATH: usize = 274;
+pub(crate) const XS_VAL_LEN: usize = 528;
+pub(crate) const XS_VAL: usize = 530;
 
 // TplcXmlsrvService vtable: size@0 abi@4 host@8
 pub(crate) const XS_SVC_READ: usize = 16;
