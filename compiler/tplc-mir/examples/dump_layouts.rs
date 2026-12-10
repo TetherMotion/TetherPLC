@@ -32,7 +32,12 @@ fn main() {
     for name in &fbs {
         if let Some(l) = builtin_fb_layout(name) {
             for (member, (off, ty)) in &l.members {
-                println!("{} {} {} {}", name, member, off, ty.size());
+                let kind = match ty {
+                    tplc_mir::ir::Type::Str { .. } => "str",
+                    tplc_mir::ir::Type::WStr { .. } => "wstr",
+                    _ => "scalar",
+                };
+                println!("{} {} {} {} {}", name, member, off, ty.size(), kind);
             }
         }
     }
