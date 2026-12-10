@@ -380,6 +380,21 @@ void reject(uint32_t id, int32_t reason) {
     queue_frame(NETD_MSG_REJECT, id, &reason, sizeof(reason));
 }
 
+std::string ftp_url_escape(const char* path) {
+    std::string out;
+    for (const char* p = path; *p; p++) {
+        const unsigned char c = static_cast<unsigned char>(*p);
+        if (c == ' ' || c == '%' || c == '#' || c == '?' || c < 0x20) {
+            char esc[4];
+            snprintf(esc, sizeof(esc), "%%%02X", c);
+            out += esc;
+        } else {
+            out += char(c);
+        }
+    }
+    return out;
+}
+
 /* ---------------- FTP connections and transactions ---------------- */
 
 struct FtpConn {
@@ -632,14 +647,15 @@ void handle_ftp_xfer(uint32_t id, const uint8_t* p, uint32_t len) {
         ci->second.active_txn) { reject(id, -4); return; }
     if (!tmo || tmo > 300000) tmo = 10000;
 
+    /* url construction matches the legacy service exactly: strip the
+       base trailing slash, append the escaped path; LIST paths get a
+       trailing slash so curl treats them as directories, not files */
     std::string url = ci->second.base_url;
-    if (kind == 2) {
-        url += "/";
-        if (!path.empty()) url += path;   /* dir for LIST */
-    } else {
-        if (path.empty()) { reject(id, -1); return; }
-        url += path;
-    }
+    if (!url.empty() && url.back() == '/') url.pop_back();
+    if (kind != 2 && path.empty()) { reject(id, -1); return; }
+    std::string esc = ftp_url_escape(path.c_str());
+    if (kind == 2 && (esc.empty() || esc.back() != '/')) esc += '/';
+    url += esc;
     const bool upload = kind == 1;
 
     /* emplace first — see handle_ftp_cmd */
@@ -649,6 +665,10 @@ void handle_ftp_xfer(uint32_t id, const uint8_t* p, uint32_t len) {
     t.kind = kind;
     ftp_arm_txn(ci->second, t, nullptr, url, upload, tmo);
     t.io.streaming_body = upload;
+    /* downloads bootstrap the credit window — the shim replenishes as
+       the scan drains, but without an initial window the spill never
+       starts flowing (chicken-and-egg) */
+    if (!upload) t.io.credit = 65536;
 
     ci->second.active_txn = id;
     if (curl_multi_add_handle(multi, ci->second.easy) != CURLM_OK) {
