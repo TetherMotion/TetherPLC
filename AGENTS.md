@@ -168,9 +168,11 @@ $TPLCC build oven.st -o /tmp/q.tplc
   create <shm-name> <in-bytes> <out-bytes>`; the shm *name* (not a
   path) is the handle — `tplc-image create /tmp/x` fails with -106.
 - **Deploy map:** binds image locations to transports — `key=` for
-  file/sim channels, `pdo=` for live EtherCAT endpoints. Generated
-  and validated client-side in the WebUI (`src/plc/deploymap.ts` in
-  TetherWebUI); consumed/validated by `runtime/bridge`.
+  file/sim channels, `pdo=` for live EtherCAT endpoints. `tplcc build`
+  generates a simplified DEPLOY_MAP from FBD device blocks (pdo size
+  and image extents are resolved at runtime from Tether bus topology);
+  the WebUI can save an explicit override, and `runtime/bridge`
+  consumes/validates the result. Legacy explicit v1 maps remain valid.
 - **ctl channel:** role-based ops over a socket (`--ctl`). New ops
   get a `TPLC_OP_*` code in the op table; observer-role ops must not
   mutate program state. ABI structs in `include/tplc/` are
@@ -231,6 +233,52 @@ schema/ packaging/ scripts/   package schema, deb packaging, misc
   trailer as usual.
 
 ## Gotchas (learned the hard way)
+
+- **Out-of-sandbox networking (netd/mqttd):** all libcurl traffic —
+  HTTP(S), websocket (incl. wss), SMTP(S), FTP — runs in `tplc-netd`,
+  a helper spawned before `installSandbox`; MQTT rides `tplc-mqttd`.
+  The scan process reaches them through framed AF_UNIX control
+  sockets; in-process shim objects implement the service vtables.
+  There is exactly ONE netd control fd, owned by a single
+  `HttpService` object that exposes all four vtables — never create
+  independent objects reading the same fd (they steal each other's
+  frames).
+- **vtable cookie mechanics in that object:** consumers pass the
+  vtable member address as the callback cookie. `svc_` MUST stay the
+  first data member — the http `self()` is a raw static_cast and any
+  member declared before `svc_` silently misadjusts every http
+  callback (heap corruption that oddly leaves ws/smtp/ftp suites
+  green, because their self functions correct by `offsetof`). New
+  vtables need their own offsetof-corrected self — see `wsSelf`.
+- **compressed sim time vs out-of-process networking:** scan-stepped
+  replay compresses the wall clock, but netd/mqttd round trips need
+  real milliseconds — the legacy in-process services pumped curl
+  synchronously inside scans and never depended on wall-clock. Scan
+  tests exercising networking need `--hold-ms 1` (see tc3_http,
+  tc3_ftp, ha_docker_e2e). One-bit-short divergences (ff0e vs ff0f)
+  are the artifact signature; `step 0: plc died` is NOT — that's a
+  crash, investigate the binary.
+- **never trust a passing migration test without proving traffic
+  takes the new path** — a silent fallback to the legacy in-process
+  service keeps suites green. Verify positively (e.g. `tplc-netd`
+  visible as a child process).
+- **pgrep/pkill -f self-match:** a pattern that appears in your own
+  shell command line kills/matches the shell itself. Anchor patterns
+  (`^python3 tests/...`) or kill by PID.
+- libcurl behaviors that cost days: `CURLOPT_CONNECT_ONLY` wants `1L`
+  (2L runs the full protocol); `curl_easy_cleanup` closes the socket
+  even after connect-only completes, and the multi interface
+  terminates connect-only transfers on handle removal — the working
+  ws pattern is worker-thread blocking perform + adopt the live easy
+  handle + `curl_easy_send/recv` (see netd); libcurl ignores
+  `SSL_CERT_FILE` itself (the CLI implements it) — netd wires CA env
+  handling explicitly; curl suppresses nothing automatically —
+  `Expect: 100-continue` costs 1s per streamed upload if not disabled.
+- FTP URL semantics in curl: LIST needs a trailing slash or curl
+  RETRs the path as a file; build URLs by stripping the base trailing
+  slash and appending the escaped path (double slashes break CWD
+  semantics).
+
 
 - `tether-plc-sim --steps` takes a **file**, not a count; format is
   `step <n>  time=<ns>  in <i>=<hex>  expect <o>=<hex>`.
