@@ -34,7 +34,7 @@ pub(crate) const SRC_LAST_ERR: usize = 700;
 pub(crate) const SRC_SENT: usize = 704;
 pub(crate) const SRC_AUX: usize = 712;
 pub(crate) const SRC_BUSY: usize = 720;
-pub(crate) const SRC_ERR_LATCH: usize = 657;
+pub(crate) const SRC_ERR_LATCH: usize = 721;
 
 // member offsets — keep in lockstep with builtin_fb_layout
 // "FB_SacnReceiver"
@@ -68,10 +68,10 @@ pub(crate) const RCV_HAVE_SYNC: usize = 82;
 pub(crate) const RCV_HAVE_DISC: usize = 83;
 pub(crate) const RCV_BUSY: usize = 84;
 pub(crate) const RCV_NAME_LEN: usize = 86;
-pub(crate) const RCV_NAME: usize = 87;
+pub(crate) const RCV_NAME: usize = 88;
 pub(crate) const RCV_DMX: usize = 214;
 pub(crate) const RCV_UNIS: usize = 726;
-pub(crate) const RCV_ERR_LATCH: usize = 790;
+pub(crate) const RCV_ERR_LATCH: usize = 854;
 
 // TplcSacnRcvInfo scalar offsets (64-byte fixed layout)
 pub(crate) const RI_DATA_RX: usize = 0;
@@ -151,10 +151,7 @@ pub(crate) unsafe fn sacn_copy_name(
     dst: *mut u8,
     cap: usize,
 ) -> usize {
-    let n = (*this.add(len_off) as usize).min(cap.saturating_sub(1));
-    core::ptr::copy_nonoverlapping(this.add(data_off), dst, n);
-    *dst.add(n) = 0;
-    n
+    uacstr(this, len_off, data_off, cap.saturating_sub(1), dst) as usize
 }
 
 /// `__tplc_rt_FB_SacnSource` — ENABLE rising edge opens the sACN
@@ -314,7 +311,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_SacnReceiver(this: *mut u8, ctx: *mut u8) 
             let mut info = [0u8; 64];
             let dmxp = this.add(RCV_DMX);
             let unisp = this.add(RCV_UNIS) as *mut u16;
-            let namep = this.add(RCV_NAME);
+            let mut namebuf = [0u8; 64];
             let f: FSacnRcvPoll = core::mem::transmute(sacnfn(svc, SACN_SVC_RCV_POLL));
             let rc = f(
                 svc,
@@ -324,7 +321,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_SacnReceiver(this: *mut u8, ctx: *mut u8) 
                 512,
                 unisp,
                 64,
-                namep,
+                namebuf.as_mut_ptr(),
                 63,
             );
             if rc == 0 {
@@ -363,10 +360,11 @@ pub unsafe extern "C" fn __tplc_rt_FB_SacnReceiver(this: *mut u8, ctx: *mut u8) 
                 /* refresh the Str len byte from the NUL-terminated
                 name the service just wrote */
                 let mut nl = 0usize;
-                while nl < 62 && *namep.add(nl) != 0 {
+                while nl < 62 && namebuf[nl] != 0 {
                     nl += 1;
                 }
-                *this.add(RCV_NAME_LEN) = nl as u8;
+                crate::bytes_to_sunits(this, RCV_NAME_LEN, RCV_NAME,
+                                       63, namebuf.as_ptr(), nl);
             } else {
                 wu32(this.add(RCV_HANDLE), 0);
                 handle = 0;

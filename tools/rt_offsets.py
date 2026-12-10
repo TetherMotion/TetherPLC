@@ -14,68 +14,99 @@ This tool:
 Mapping rules:
   - constants are PREFIX_MEMBER; the per-file table below maps each
     prefix to its builtin FB type.
-  - string members: the rt uses two constants per string — the data
-    offset (member_off + lenwidth) and a *_LEN constant at member_off.
-    Scalar constants equal the member offset exactly.
+  - public members match case-sensitively; hidden layout members
+    (`__last_exec`, `__resp`, …) match case-insensitively with
+    underscores ignored (`SO_LAST_EXEC`, `HA_RESP`).
+  - string members: the rt uses two constants per string in most
+    files — the data offset (member_off + lenwidth) and a *_LEN
+    constant at member_off.  In files without a paired *_LEN constant
+    (notably ha_api), a bare string constant is the len-position.
   - constants whose suffix matches no member of the FB (state machine
     ids, vtable slots, sizes) are ignored — verification is opt-in by
     name, so a constant only needs to be correct when it IS a mirror.
 
-lenwidth is 1 today, 2 after the u16 string-ABI migration; it is a
-parameter here so the same tool verifies both worlds.
+lenwidth is 2 after the wide-format string-ABI migration.  It remains
+a parameter so the pre-migration world can be reconstructed when
+archaeologising older commits.
 """
 import re, subprocess, sys, glob
 from collections import defaultdict
 
 # prefix → builtin FB type, per rt file.  multi-FB files split by prefix.
 MAP = {
+    'ads.rs': {'ADS': 'FB_Ads', 'AD': 'FB_Ads'},
+    'aes70.rs': {'A7': 'FB_Aes70'},
+    'bacnet.rs': {'BAC': 'FB_Bacnet'},
+    'db.rs': {'DB': 'FB_Db'},
+    'dmx.rs': {'DX': 'FB_Dmx'},
+    'eip.rs': {'EIP': 'FB_Eip'},
+    'en_ocean.rs': {'ENO': 'FB_EnOcean'},
+    'event_log.rs': {'EV': 'FB_EventLog'},
     'ftp.rs': {'FTPC': 'FB_FtpConn', 'FTC': 'FB_FtpCmd', 'FTX': 'FB_FtpXfer'},
-    'smtp.rs': {'SMTP': 'FB_SmtpSend'},
+    'genibus.rs': {'GEN': 'FB_Genibus'},
+    'ha_api.rs': {'HA': 'FB_HaApi'},
     'http.rs': {'HTTP': 'FB_HttpRequest'},
-    'mqtt.rs': {'MQ': 'FB_Mqtt'},
+    'iec61850.rs': {'IEC': 'FB_Iec61850'},
+    'iec870.rs': {'I70C': 'FB_Iec870Conn', 'I70T': 'FB_Iec870Tx', 'I70R': 'FB_Iec870Rx', 'I70': 'FB_Iec870Conn'},
+    'iof.rs': {'IOF': 'FB_Iof', 'IO': 'FB_Iof'},
+    'mbus.rs': {'MBUS': 'FB_Mbus', 'MB': 'FB_Mbus'},
     'modbus.rs': {'MB': 'FB_Modbus'},
     'modbus_rtu.rs': {'MRT': 'FB_ModbusRtu', 'MB': 'FB_ModbusRtu'},
-    'socket.rs': {'SO': 'FB_Socket'},
-    'serial.rs': {'SER': 'FB_Serial', 'SE': 'FB_Serial'},
-    'ads.rs': {'ADS': 'FB_Ads', 'AD': 'FB_Ads'},
-    'bacnet.rs': {'BAC': 'FB_Bacnet'},
-    'pjlink.rs': {'PJL': 'FB_Pjlink'},
-    's7.rs': {'S7C': 'FB_S7Conn', 'S7I': 'FB_S7Io', 'S7': 'FB_S7Conn'},
-    's5.rs': {'S5C': 'FB_S5Conn', 'S5I': 'FB_S5Io', 'S5': 'FB_S5Conn'},
-    'iec870.rs': {'I70C': 'FB_Iec870Conn', 'I70T': 'FB_Iec870Tx', 'I70R': 'FB_Iec870Rx', 'I70': 'FB_Iec870Conn'},
-    'iec61850.rs': {'IEC': 'FB_Iec61850'},
-    'io_link.rs': {'IL': 'FB_IoLink'},
-    'profinet.rs': {'PN': 'FB_Profinet'},
-    'can_open.rs': {'CO': 'FB_CanOpen'},
-    'dmx.rs': {'DX': 'FB_Dmx'},
-    'en_ocean.rs': {'ENO': 'FB_EnOcean'},
-    'genibus.rs': {'GEN': 'FB_Genibus'},
-    'mbus.rs': {'MBUS': 'FB_Mbus', 'MB': 'FB_Mbus'},
-    'mpbus.rs': {'MPB': 'FB_MPbus'},
+    'mpbus.rs': {'MPB': 'FB_Mpbus'},
+    'mqtt.rs': {'MQ': 'FB_Mqtt'},
+    'nci_chan.rs': {'NC': 'FB_NciChan'},
     'ocpp.rs': {'OC': 'FB_Ocpp'},
+    'pjlink.rs': {'PJL': 'FB_Pjlink'},
+    'profinet.rs': {'PN': 'FB_Profinet'},
+    's5.rs': {'S5C': 'FB_S5Conn', 'S5I': 'FB_S5Io', 'S5': 'FB_S5Conn'},
+    's7.rs': {'S7C': 'FB_S7Conn', 'S7I': 'FB_S7Io', 'S7': 'FB_S7Conn'},
+    'sacn.rs': {'SRC': 'FB_SacnSource', 'SACN': 'FB_SacnSource'},  # RCV audited manually: input RCV_UNIVERSE collides with output UNIVERSE after prefix stripping
+    'serial.rs': {'SER': 'FB_Serial', 'SE': 'FB_Serial'},
+    'smtp.rs': {'SMTP': 'FB_SmtpSend'},
+    'socket.rs': {'SO': 'FB_Socket'},
+    'soe.rs': {'SOE': 'FB_Soe'},
+    'sym.rs': {'SY': 'FB_Sym'},
     'ua_client.rs': {'UA': 'FB_UaClient', 'UAV': 'FB_UaClient'},
-    'eip.rs': {'EIP': 'FB_Eip'},
-    'sacn.rs': {'SRC': 'FB_SacnSource', 'SACN': 'FB_SacnSource'},  # RCV_ constants are not plain member mirrors — pre-existing layout question
     'xml_srv.rs': {'XS': 'FB_XmlSrv'},
 }
 
+CONST_RE = re.compile(r'(?:pub\(crate\)\s+)?const\s+([A-Z][A-Z0-9]*)_([A-Z0-9_]+):\s*usize\s*=\s*(\d+);')
+
 def load_layouts():
     out = subprocess.run(['./compiler/target/debug/examples/dump_layouts'],
-                         capture_output=True, text=True).stdout
+                         capture_output=True, text=True, check=True).stdout
     lay = defaultdict(dict)
     for line in out.strip().split('\n'):
         fb, member, off, size, kind = line.split()
         lay[fb][member] = (int(off), int(size), kind)
     return lay
 
-def iter_constants(path):
-    txt = open(path).read()
-    for m in re.finditer(r'pub\(crate\) const ([A-Z][A-Z0-9]*)_([A-Z0-9_]+): usize = (\d+);', txt):
-        yield m, txt
+def norm(name):
+    """layout-member comparison key: hidden members are lowercase and
+    use leading/interior underscores differently from rt constants."""
+    return name.lower().replace('_', '')
+
+ALIASES = {
+    # rt constant shorthand -> layout member name
+    'TO': 'RCPT', 'PASS': 'PASSWORD',
+    'TLSCA': 'TLSCAFILE', 'TLSCERT': 'TLSCERTFILE', 'TLSKEY': 'TLSKEYFILE',
+}
+
+def find_member(lmembers, cname):
+    """Find the layout member mirrored by constant suffix cname.
+    Exact public names win; otherwise require a unique normalized hit."""
+    cname = ALIASES.get(cname, cname)
+    if cname in lmembers:
+        return cname
+    n = norm(cname)
+    hits = [m for m in lmembers if norm(m) == n]
+    if len(hits) == 1:
+        return hits[0]
+    return None
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else 'verify'
-    lenwidth = int(sys.argv[2]) if len(sys.argv) > 2 else 1
+    lenwidth = int(sys.argv[2]) if len(sys.argv) > 2 else 2
     lay = load_layouts()
     bad = checked = skipped = 0
     for path in sorted(glob.glob('compiler/tplc-rt/src/*.rs')):
@@ -86,68 +117,59 @@ def main():
         txt = open(path).read()
         out_txt = txt
         edits = []
-        for m in re.finditer(r'pub\(crate\) const ([A-Z][A-Z0-9]*)_([A-Z0-9_]+): usize = (\d+);', txt):
-            pref, member, val = m.group(1), m.group(2), int(m.group(3))
+        matches = list(CONST_RE.finditer(txt))
+        # constant suffixes present in this file, used to infer whether
+        # bare string constants are len-position or data-position mirrors.
+        suffixes = {m.group(2) for m in matches}
+        for m in matches:
+            pref, c_suffix, val = m.group(1), m.group(2), int(m.group(3))
             fb = fmap.get(pref)
             if not fb or fb not in lay:
                 continue
-            # _LEN suffix constants: string length byte position
-            # interpretation candidates, most specific first:
-            #   1. exact member name (DATA_LEN the scalar etc.)
-            #   2. len-position of a string member (foo_LEN where foo
-            #      is a string, OR a bare constant sitting at member+0)
-            #   3. data-position of a string member (member+lenwidth)
-            # a constant verifies when ANY interpretation matches; the
-            # report names the one used so write can preserve it.
-            # exact-match shortcut applies only to scalars — a constant
-            # named after a string member is never a plain mirror, it
-            # follows the len/data-position conventions below.
-            exact = member in lay[fb] and lay[fb][member][2] not in ('str', 'wstr')
-            is_len = member.endswith('_LEN') and member not in lay[fb]
-            base = member[:-4] if is_len else member
-            if not exact and base not in lay[fb]:
+            lmembers = lay[fb]
+
+            is_len = c_suffix.endswith('_LEN')
+            stem = c_suffix[:-4] if is_len else c_suffix
+            member = find_member(lmembers, stem)
+            # A *_LEN constant whose stem is a string is the string's
+            # length-position mirror even if a scalar member normalizes
+            # to the same name (VAL_LEN vs VALLEN).  Only when no such
+            # string exists is it a direct scalar mirror.
+            direct = find_member(lmembers, c_suffix)
+            if direct and lmembers[direct][2] not in ('str', 'wstr'):
+                # An exact scalar member always wins (MQTT genuinely has
+                # M5PUBCORR_LEN beside string M5PUBCORR).  Normalized
+                # scalar hits only win when the *_LEN stem is not a
+                # string (VAL_LEN/VALLEN-style internal mirrors).
+                exact_scalar = c_suffix in lmembers
+                string_stem = is_len and member and lmembers[member][2] in ('str', 'wstr')
+                if exact_scalar or not string_stem:
+                    member = direct
+                    is_len = False
+            if not member:
                 skipped += 1
                 continue
-            if exact:
-                off, size, kind = lay[fb][member]
-                checked += 1
-                if off != val:
-                    # exact-named scalar members must match exactly;
-                    # but if a string shares the base name the constant
-                    # may really be its len byte — accept that too.
-                    stem = member[:-4] if member.endswith('_LEN') else None
-                    if stem and stem in lay[fb] and lay[fb][stem][2] in ('str', 'wstr') \
-                       and lay[fb][stem][0] == val:
-                        continue
-                    bad += 1
-                    if mode == 'verify':
-                        print(f'{fname}:{pref}_{member} = {val}, layout says {off} ({fb}.{member})')
-                    else:
-                        edits.append((m.span(), val, off, f'{pref}_{member}'))
-                continue
-            off, size, kind = lay[fb][base]
-            # string members appear in two conventions in the rt:
-            #   len-position  — constant points at the length byte(s)
-            #                   (member+0), data is .add(1) in usage
-            #   data-position — constant points at the first char
-            #                   (member+lenwidth), with a paired _LEN
-            # scalar members mirror the offset exactly.  the type comes
-            # from the layout itself — never from naming heuristics.
-            expect = off
+            off, size, kind = lmembers[member]
+
             if kind in ('str', 'wstr'):
                 if is_len:
-                    expect = off            # _LEN constants: len position
-                elif val == off:
-                    expect = off            # len-position convention
+                    expect = off
+                elif (stem + '_LEN') not in suffixes:
+                    # files without paired *_LEN constants use the bare
+                    # constant as the string base/length position.
+                    expect = off
                 else:
-                    expect = off + lenwidth  # data-position convention
+                    expect = off + lenwidth
+            else:
+                expect = off
+
             checked += 1
             if expect != val:
                 bad += 1
                 if mode == 'verify':
-                    print(f'{fname}:{pref}_{member} = {val}, layout says {expect} ({fb}.{base})')
+                    print(f'{fname}:{pref}_{c_suffix} = {val}, layout says {expect} ({fb}.{member})')
                 else:
-                    edits.append((m.span(), val, expect, f'{pref}_{member}'))
+                    edits.append((m.span(), val, expect, f'{pref}_{c_suffix}'))
         if mode == 'write' and edits:
             # apply from the end backwards to keep spans valid
             for (s, e), old, new, nm in sorted(edits, reverse=True):

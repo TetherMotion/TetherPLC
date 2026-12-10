@@ -123,11 +123,15 @@ pub unsafe extern "C" fn __tplc_rt_FB_Dmx(this: *mut u8, ctx: *mut u8) -> i32 {
                      ru32(this.add(DX_CHANNEL)), ru32(this.add(DX_VALUE))));
         }
         5 => {
-            let n = (*this.add(DX_VALUES_LEN) as usize).min(255);
+            let n = crate::rslen(this, DX_VALUES_LEN)
+                .min(255)
+                .min(ru32(this.add(DX_COUNT)) as usize);
+            let mut values = [0u8; 256];
+            crate::sunits_to_bytes(this, DX_VALUES, values.as_mut_ptr(), n);
             let f: FDmxSetChannels = core::mem::transmute(dxfn(svc, DX_SVC_SETCHANNELS));
             set_rc(f(svc, ru32(this.add(DX_HANDLE)),
                      ru32(this.add(DX_START)),
-                     this.add(DX_VALUES), n.min(ru32(this.add(DX_COUNT)) as usize) as u32));
+                     values.as_ptr(), n as u32));
         }
         6 => {
             let f: FDmxSendFrame = core::mem::transmute(dxfn(svc, DX_SVC_SENDFRAME));

@@ -7,26 +7,26 @@ use crate::*;
 pub(crate) const NC_OP: usize = 0;
 pub(crate) const NC_CHAN: usize = 4;
 pub(crate) const NC_PATH_LEN: usize = 8;
-pub(crate) const NC_PATH: usize = 9;
-pub(crate) const NC_PROG_LEN: usize = 136;
-pub(crate) const NC_PROG: usize = 137;
-pub(crate) const NC_CMD: usize = 4232;
-pub(crate) const NC_STATUS: usize = 4236;
-pub(crate) const NC_ERRID: usize = 4240;
-pub(crate) const NC_STATE: usize = 4244;
-pub(crate) const NC_LINE: usize = 4248;
-pub(crate) const NC_TOTAL: usize = 4252;
-pub(crate) const NC_NERR: usize = 4256;
-pub(crate) const NC_PROGRESS: usize = 4260;
-pub(crate) const NC_DURATION: usize = 4264;
-pub(crate) const NC_AUX: usize = 4268;
-pub(crate) const NC_RVAL: usize = 4272;
-pub(crate) const NC_ZSX: usize = 4280;
-pub(crate) const NC_ZSY: usize = 4288;
-pub(crate) const NC_ZSZ: usize = 4296;
-pub(crate) const NC_MFUNC: usize = 4304;
-pub(crate) const NC_FIFOLEN: usize = 4308;
-pub(crate) const NC_FIFOSEQ: usize = 4312;
+pub(crate) const NC_PATH: usize = 10;
+pub(crate) const NC_PROG_LEN: usize = 264;
+pub(crate) const NC_PROG: usize = 266;
+pub(crate) const NC_CMD: usize = 8456;
+pub(crate) const NC_STATUS: usize = 8460;
+pub(crate) const NC_ERRID: usize = 8464;
+pub(crate) const NC_STATE: usize = 8468;
+pub(crate) const NC_LINE: usize = 8472;
+pub(crate) const NC_TOTAL: usize = 8476;
+pub(crate) const NC_NERR: usize = 8480;
+pub(crate) const NC_PROGRESS: usize = 8484;
+pub(crate) const NC_DURATION: usize = 8488;
+pub(crate) const NC_AUX: usize = 8492;
+pub(crate) const NC_RVAL: usize = 8496;
+pub(crate) const NC_ZSX: usize = 8504;
+pub(crate) const NC_ZSY: usize = 8512;
+pub(crate) const NC_ZSZ: usize = 8520;
+pub(crate) const NC_MFUNC: usize = 8528;
+pub(crate) const NC_FIFOLEN: usize = 8532;
+pub(crate) const NC_FIFOSEQ: usize = 8536;
 
 // tplc-nci service vtable offsets (TplcNciService):
 // struct_size@0 u32, abi@4 u32, host@8 ptr(8B), then fn ptrs.
@@ -93,7 +93,9 @@ pub unsafe extern "C" fn __tplc_rt_FB_NciChan(this: *mut u8, ctx: *mut u8) -> i3
             } else {
                 (NC_PATH_LEN, NC_PATH, 127usize)
             };
-            let n = (*this.add(len_off) as usize).min(cap);
+            let n = crate::rslen(this, len_off).min(cap);
+            let mut text = [0u8; 4096];
+            crate::sunits_to_bytes(this, data_off, text.as_mut_ptr(), n);
             let f: FNciLoadText = core::mem::transmute(ncifn(
                 svc,
                 if op == 1 {
@@ -102,7 +104,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_NciChan(this: *mut u8, ctx: *mut u8) -> i3
                     NC_SVC_LOAD_FILE
                 },
             ));
-            let rc = f(svc, ru32(this.add(NC_CHAN)), this.add(data_off), n as u32);
+            let rc = f(svc, ru32(this.add(NC_CHAN)), text.as_ptr(), n as u32);
             wi32(this.add(NC_STATUS), rc);
             wu32(this.add(NC_ERRID), (-rc).max(0) as u32);
         }
@@ -139,12 +141,14 @@ pub unsafe extern "C" fn __tplc_rt_FB_NciChan(this: *mut u8, ctx: *mut u8) -> i3
             }
         }
         5 => {
-            let n = (*this.add(NC_PROG_LEN) as usize).min(4095);
+            let n = crate::rslen(this, NC_PROG_LEN).min(4095);
+            let mut text = [0u8; 4096];
+            crate::sunits_to_bytes(this, NC_PROG, text.as_mut_ptr(), n);
             let f: FNciLoadText = core::mem::transmute(ncifn(svc, NC_SVC_FIFO));
             let rc = f(
                 svc,
                 ru32(this.add(NC_CHAN)),
-                this.add(NC_PROG),
+                text.as_ptr(),
                 n as u32,
             );
             wi32(this.add(NC_STATUS), rc);

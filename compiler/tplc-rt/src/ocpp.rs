@@ -145,20 +145,24 @@ pub unsafe extern "C" fn __tplc_rt_FB_Ocpp(this: *mut u8, ctx: *mut u8) -> i32 {
             let mut act = [0u8; 64];
             uacstr(this, OC_MSGID_LEN, OC_MSGID, 63, mid.as_mut_ptr());
             uacstr(this, OC_ACT_LEN, OC_ACT, 63, act.as_mut_ptr());
-            let n = (*this.add(OC_PAYLOAD_LEN) as usize).min(255);
+            let n = crate::rslen(this, OC_PAYLOAD_LEN).min(255);
+            let mut payload = [0u8; 256];
+            crate::sunits_to_bytes(this, OC_PAYLOAD, payload.as_mut_ptr(), n);
             let f: FOcppCall = core::mem::transmute(ocfn(svc, OC_SVC_CALL));
             let rc = f(svc, ru32(this.add(OC_HANDLE)),
                        mid.as_ptr(), act.as_ptr(),
-                       this.add(OC_PAYLOAD), n as u32);
+                       payload.as_ptr(), n as u32);
             set_rc(rc);
         }
         5 => {
             let mut mid = [0u8; 64];
             uacstr(this, OC_MSGID_LEN, OC_MSGID, 63, mid.as_mut_ptr());
-            let n = (*this.add(OC_PAYLOAD_LEN) as usize).min(255);
+            let n = crate::rslen(this, OC_PAYLOAD_LEN).min(255);
+            let mut payload = [0u8; 256];
+            crate::sunits_to_bytes(this, OC_PAYLOAD, payload.as_mut_ptr(), n);
             let f: FOcppResult = core::mem::transmute(ocfn(svc, OC_SVC_RESULT));
             let rc = f(svc, ru32(this.add(OC_HANDLE)),
-                       mid.as_ptr(), this.add(OC_PAYLOAD), n as u32);
+                       mid.as_ptr(), payload.as_ptr(), n as u32);
             set_rc(rc);
         }
         6 => {
@@ -168,11 +172,13 @@ pub unsafe extern "C" fn __tplc_rt_FB_Ocpp(this: *mut u8, ctx: *mut u8) -> i32 {
             uacstr(this, OC_MSGID_LEN, OC_MSGID, 63, mid.as_mut_ptr());
             uacstr(this, OC_CODE_LEN, OC_CODE, 63, code.as_mut_ptr());
             uacstr(this, OC_DESC_LEN, OC_DESC, 127, desc.as_mut_ptr());
-            let n = (*this.add(OC_PAYLOAD_LEN) as usize).min(255);
+            let n = crate::rslen(this, OC_PAYLOAD_LEN).min(255);
+            let mut payload = [0u8; 256];
+            crate::sunits_to_bytes(this, OC_PAYLOAD, payload.as_mut_ptr(), n);
             let f: FOcppCallError = core::mem::transmute(ocfn(svc, OC_SVC_CALLERROR));
             let rc = f(svc, ru32(this.add(OC_HANDLE)),
                        mid.as_ptr(), code.as_ptr(), desc.as_ptr(),
-                       this.add(OC_PAYLOAD), n as u32);
+                       payload.as_ptr(), n as u32);
             set_rc(rc);
         }
         7 => {
@@ -186,8 +192,10 @@ pub unsafe extern "C" fn __tplc_rt_FB_Ocpp(this: *mut u8, ctx: *mut u8) -> i32 {
             };
             wu(0, 63);
             wu(4, 255);
-            let ap = this.add(OC_RXACTION) as usize;
-            let pp = this.add(OC_RXPAYLOAD) as usize;
+            let mut astage = [0u8; 64];
+            let mut pstage = [0u8; 256];
+            let ap = astage.as_mut_ptr() as usize;
+            let pp = pstage.as_mut_ptr() as usize;
             core::ptr::copy_nonoverlapping(
                 ap.to_le_bytes().as_ptr(), rx.as_mut_ptr().add(24), 8);
             core::ptr::copy_nonoverlapping(
@@ -203,10 +211,11 @@ pub unsafe extern "C" fn __tplc_rt_FB_Ocpp(this: *mut u8, ctx: *mut u8) -> i32 {
                     u32::from_le_bytes(b)
                 };
                 let al = rd(8).min(63) as usize;
-                *this.add(OC_RXACTION_LEN) = al as u8;
-                *this.add(OC_RXACTION + al) = 0;
+                crate::bytes_to_sunits(this, OC_RXACTION_LEN, OC_RXACTION,
+                                       63, astage.as_ptr(), al);
                 let pl = rd(12).min(255) as usize;
-                *this.add(OC_RXPAYLOAD_LEN) = pl as u8;
+                crate::bytes_to_sunits(this, OC_RXPAYLOAD_LEN, OC_RXPAYLOAD,
+                                       255, pstage.as_ptr(), pl);
                 wu32(this.add(OC_RXMSGTYPE), rd(16));
             }
         }

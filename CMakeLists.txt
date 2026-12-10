@@ -829,6 +829,15 @@ add_test(NAME fault_injection COMMAND fault_injection)
 # skips (rc 77) when tplcc/python3 are unavailable. Native-only: tplcc
 # emits host-arch .so files that a cross-built tether-plc cannot load.
 if(NOT CMAKE_CROSSCOMPILING)
+  # post-255 STRING ABI regression: u16 length prefix, literal/concat/
+  # slice/compare behavior past the legacy one-byte ceiling
+  add_test(NAME string_wide_io
+    COMMAND ${CMAKE_COMMAND} -E env
+      "BUILD=$<TARGET_FILE_DIR:tether-plc>"
+      bash ${CMAKE_SOURCE_DIR}/tests/strings/string_wide_io.sh)
+  set_tests_properties(string_wide_io PROPERTIES
+    SKIP_RETURN_CODE 77 TIMEOUT 60 RESOURCE_LOCK plc_scan)
+
   add_test(NAME online_change_e2e
     COMMAND ${CMAKE_COMMAND} -E env
       "BUILD=$<TARGET_FILE_DIR:tether-plc>"

@@ -19,8 +19,8 @@ pub(crate) const SMTP_PASS_LEN: usize = 100;
 pub(crate) const SMTP_PASS: usize = 102;
 pub(crate) const SMTP_FROM_LEN: usize = 164;
 pub(crate) const SMTP_FROM: usize = 166;
-pub(crate) const SMTP_TO_LEN: usize = 148;
-pub(crate) const SMTP_TO: usize = 149;
+pub(crate) const SMTP_TO_LEN: usize = 292;
+pub(crate) const SMTP_TO: usize = 294;
 pub(crate) const SMTP_SUBJECT_LEN: usize = 420;
 pub(crate) const SMTP_SUBJECT: usize = 422;
 pub(crate) const SMTP_TIMEOUT: usize = 552;
@@ -28,12 +28,13 @@ pub(crate) const SMTP_HANDLE: usize = 560;
 pub(crate) const SMTP_STATUS: usize = 564;
 pub(crate) const SMTP_RESP_CODE: usize = 568;
 pub(crate) const SMTP_ERRID: usize = 572;
+pub(crate) const SMTP_BODY_LEN: usize = 576;
 pub(crate) const SMTP_BODY: usize = 578;
 pub(crate) const SMTP_EXEC: usize = 1088;
 pub(crate) const SMTP_BUSY: usize = 1089;
 pub(crate) const SMTP_DONE: usize = 1090;
-pub(crate) const SMTP_LAST_EXEC: usize = 563;
-pub(crate) const SMTP_FEED_DONE: usize = 564;
+pub(crate) const SMTP_LAST_EXEC: usize = 1091;
+pub(crate) const SMTP_FEED_DONE: usize = 1092;
 pub(crate) const SMTP_TLS_MODE: usize = 1096;
 pub(crate) const SMTP_TLS_FLAGS: usize = 1100;
 
@@ -203,13 +204,15 @@ pub unsafe extern "C" fn __tplc_rt_FB_SmtpSend(this: *mut u8, ctx: *mut u8) -> i
     BODY is a STRING[255] (len byte @SMTP_BODY, chars @+1) */
     let st = ri32(info.as_ptr());
     if st == 6 && !rb(this.add(SMTP_FEED_DONE)) {
-        let blen = (*this.add(SMTP_BODY) as usize).min(255);
+        let blen = crate::rslen(this, SMTP_BODY_LEN).min(255);
         if blen > 0 {
+            let mut body = [0u8; 256];
+            crate::sunits_to_bytes(this, SMTP_BODY, body.as_mut_ptr(), blen);
             let ff: FSmtpFeed = core::mem::transmute(smtpfn(svc, SMTP_SVC_FEED));
             ff(
                 svc,
                 ru32(this.add(SMTP_HANDLE)),
-                this.add(SMTP_BODY).add(1),
+                body.as_ptr(),
                 blen as u32,
             );
         }

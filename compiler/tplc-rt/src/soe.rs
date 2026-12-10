@@ -133,13 +133,12 @@ pub unsafe extern "C" fn __tplc_rt_FB_Soe(this: *mut u8, ctx: *mut u8) -> i32 {
                 wu32(this.add(SOE_AXFWBUILD), rd16(58));
                 wu32(this.add(SOE_CMDCTRL), rd16(60));
                 // diagmsg char[64] -> Str blob: u8 len + bytes
-                let mt = this.add(SOE_DIAGMSG);
                 let mut len = 0usize;
                 while len < 63 && *p.add(62 + len) != 0 {
                     len += 1;
                 }
-                *mt = len as u8;
-                core::ptr::copy_nonoverlapping(p.add(62), mt.add(1), len);
+                crate::bytes_to_sunits(this, SOE_DIAGMSG, SOE_DIAGMSG + 2,
+                                       63, p.add(62), len);
             }
         }
         2..=7 => {

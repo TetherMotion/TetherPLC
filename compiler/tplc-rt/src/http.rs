@@ -10,7 +10,7 @@ use crate::*;
 // FB_HttpRequest member offsets (see builtin_fb_layout("FB_HttpRequest"))
 // ---------------------------------------------------------------------------
 pub(crate) const HTTP_METHOD_LEN: usize = 0;
-pub(crate) const HTTP_METHOD: usize = 1;
+pub(crate) const HTTP_METHOD: usize = 2;
 pub(crate) const HTTP_URL_LEN: usize = 16;
 pub(crate) const HTTP_URL: usize = 18;
 pub(crate) const HTTP_HDRS_LEN: usize = 528;
@@ -22,11 +22,11 @@ pub(crate) const HTTP_TLS_FLAGS: usize = 1560;
 pub(crate) const HTTP_EXEC: usize = 1564;
 pub(crate) const HTTP_BUSY: usize = 1565;
 pub(crate) const HTTP_DONE: usize = 1566;
-pub(crate) const HTTP_LAST_EXEC: usize = 791;
-pub(crate) const HTTP_FEED_DONE: usize = 792;
+pub(crate) const HTTP_LAST_EXEC: usize = 1567;
+pub(crate) const HTTP_FEED_DONE: usize = 1568;
 pub(crate) const HTTP_HANDLE: usize = 1572;
 pub(crate) const HTTP_STATUS: usize = 1576;
-pub(crate) const HTTP_CODE: usize = 804;
+pub(crate) const HTTP_CODE: usize = 1580;
 pub(crate) const HTTP_ERRID: usize = 1584;
 pub(crate) const HTTP_RESP_HDRS_LEN: usize = 1588;
 pub(crate) const HTTP_RESP_HDRS: usize = 1590;
@@ -118,7 +118,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_HttpRequest(this: *mut u8, ctx: *mut u8) -
             1024,
         );
         /* body streams when the program provides one */
-        let blen = (*this.add(HTTP_BODY_LEN) as usize).min(255);
+        let blen = crate::rslen(this, HTTP_BODY_LEN).min(255);
         core::ptr::copy_nonoverlapping(
             if blen > 0 { 1u32 } else { 0u32 }.to_le_bytes().as_ptr(),
             req.as_mut_ptr().add(1288),
@@ -150,8 +150,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_HttpRequest(this: *mut u8, ctx: *mut u8) -
         wu32(this.add(HTTP_ERRID), 0);
         wu32(this.add(HTTP_CODE), 0);
         wi32(this.add(HTTP_STATUS), 0);
-        *this.add(HTTP_RESP_HDRS_LEN) = 0u8;
-        *this.add(HTTP_RESP_BODY_LEN) = 0u8;
+        wu16(this.add(HTTP_RESP_HDRS_LEN), 0);
+        wu16(this.add(HTTP_RESP_BODY_LEN), 0);
         wb(this.add(HTTP_BUSY), true);
     }
 
@@ -167,13 +167,15 @@ pub unsafe extern "C" fn __tplc_rt_FB_HttpRequest(this: *mut u8, ctx: *mut u8) -
     /* feed the request body once (small STRING bodies fit the
        service feed window in one shot) */
     if !rb(this.add(HTTP_FEED_DONE)) {
-        let blen = (*this.add(HTTP_BODY_LEN) as usize).min(255);
+        let blen = crate::rslen(this, HTTP_BODY_LEN).min(255);
         if blen > 0 {
+            let mut body = [0u8; 256];
+            crate::sunits_to_bytes(this, HTTP_BODY, body.as_mut_ptr(), blen);
             let ff: FHttpFeed = core::mem::transmute(httpfn(svc, HTTP_SVC_FEED));
             ff(
                 svc,
                 ru32(this.add(HTTP_HANDLE)),
-                this.add(HTTP_BODY).add(1),
+                body.as_ptr(),
                 blen as u32,
             );
         }
@@ -205,33 +207,24 @@ pub unsafe extern "C" fn __tplc_rt_FB_HttpRequest(this: *mut u8, ctx: *mut u8) -
 
     /* response headers: copy once when they arrive (cap 255) */
     let hlen = ru32(info.as_ptr().add(12)) as usize;
-    if hlen > 0 && *this.add(HTTP_RESP_HDRS_LEN) == 0 {
+    if hlen > 0 && crate::rslen(this, HTTP_RESP_HDRS_LEN) == 0 {
         let mut real = hlen;
         while real > 0 && *hdrbuf.as_ptr().add(real - 1) == 0 {
             real -= 1;
         }
         let take = real.min(255);
-        core::ptr::copy_nonoverlapping(hdrbuf.as_ptr(), this.add(HTTP_RESP_HDRS), take);
-        *this.add(HTTP_RESP_HDRS_LEN) = take as u8;
+        crate::bytes_to_sunits(this, HTTP_RESP_HDRS_LEN, HTTP_RESP_HDRS,
+                               255, hdrbuf.as_ptr(), take);
     }
 
     /* response body: append the chunk to RESP_BODY (cap 2047) */
     let chunk = ru32(info.as_ptr().add(24)) as usize;
     if chunk > 0 {
-        let cur = *this.add(HTTP_RESP_BODY_LEN) as usize;
-        let cap = 255usize;
-        if cur < cap {
-            let take = chunk.min(cap - cur);
-            core::ptr::copy_nonoverlapping(
-                chunkbuf.as_ptr(),
-                this.add(HTTP_RESP_BODY).add(cur),
-                take,
-            );
-            *this.add(HTTP_RESP_BODY_LEN) = (cur + take) as u8;
-            if take < chunk {
-                wb(this.add(HTTP_TRUNCATED), true);
-            }
-        } else {
+        let cur = crate::rslen(this, HTTP_RESP_BODY_LEN);
+        let take = crate::append_bytes_to_sunits(
+            this, HTTP_RESP_BODY_LEN, HTTP_RESP_BODY, 255,
+            chunkbuf.as_ptr(), chunk);
+        if take < chunk || cur >= 255 {
             wb(this.add(HTTP_TRUNCATED), true);
         }
     }

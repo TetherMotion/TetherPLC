@@ -14,9 +14,9 @@ pub(crate) const SY_IB: usize = 28;
 pub(crate) const SY_FB: usize = 32;
 pub(crate) const SY_BB: usize = 40;
 pub(crate) const SY_NAME_LEN: usize = 42;   /* Str member offset = len byte */
-pub(crate) const SY_NAME: usize = 43;
-pub(crate) const SY_VAL_LEN: usize = 106;
-pub(crate) const SY_VAL: usize = 107;
+pub(crate) const SY_NAME: usize = 44;
+pub(crate) const SY_VAL_LEN: usize = 170;
+pub(crate) const SY_VAL: usize = 172;
 
 // TplcSymService vtable: size@0 abi@4 host@8
 pub(crate) const SY_SVC_FIND: usize = 32;
@@ -106,8 +106,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_Sym(this: *mut u8, ctx: *mut u8) -> i32 {
         1 => {
             let (rc, n, ty, sz) = sym_fetch(svc, name.as_ptr(), &mut raw);
             if rc == 0 {
-                core::ptr::copy_nonoverlapping(raw.as_ptr(), this.add(SY_VAL), n as usize);
-                *this.add(SY_VAL_LEN) = n as u8;
+                crate::bytes_to_sunits(this, SY_VAL_LEN, SY_VAL,
+                                       255, raw.as_ptr(), n as usize);
                 wu32(this.add(SY_VALLEN), n);
                 wu32(this.add(SY_TYPE), ty);
                 wu32(this.add(SY_SIZE), sz);

@@ -161,6 +161,29 @@ pub(crate) unsafe fn bytes_to_sunits(
     }
 }
 
+/// append up to `n` bytes to a wide-format string; returns the
+/// number actually appended
+#[inline]
+pub(crate) unsafe fn append_bytes_to_sunits(
+    this: *mut u8,
+    len_off: usize,
+    ch_off: usize,
+    cap: usize,
+    src: *const u8,
+    n: usize,
+) -> usize {
+    let cur = rslen(this, len_off);
+    if cur >= cap {
+        return 0;
+    }
+    let take = n.min(cap - cur);
+    for i in 0..take {
+        wu16(this.add(ch_off + (cur + i) * 2), *src.add(i) as u16);
+    }
+    wu16(this.add(len_off), (cur + take) as u16);
+    take
+}
+
 
 mod std_fb;
 mod socket;

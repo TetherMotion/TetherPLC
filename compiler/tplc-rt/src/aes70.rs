@@ -10,22 +10,22 @@ use crate::*;
 pub(crate) const A7_OP: usize = 0;
 pub(crate) const A7_HANDLE: usize = 4;
 pub(crate) const A7_HOST_LEN: usize = 8;
-pub(crate) const A7_HOST: usize = 9;
-pub(crate) const A7_PORT: usize = 72;
-pub(crate) const A7_TARGET: usize = 76;
-pub(crate) const A7_METH: usize = 80;
-pub(crate) const A7_PARAMS_LEN: usize = 84;
-pub(crate) const A7_PARAMS: usize = 85;
-pub(crate) const A7_HANDLE2: usize = 340;
-pub(crate) const A7_STATUSCODE: usize = 344;
-pub(crate) const A7_RXPAYLOAD_LEN: usize = 348;
-pub(crate) const A7_RXPAYLOAD: usize = 349;
-pub(crate) const A7_STATE: usize = 604;
-pub(crate) const A7_RXTOT: usize = 608;
-pub(crate) const A7_TXTOT: usize = 612;
-pub(crate) const A7_LASTERR: usize = 616;
-pub(crate) const A7_STATUS: usize = 620;
-pub(crate) const A7_ERRID: usize = 624;
+pub(crate) const A7_HOST: usize = 10;
+pub(crate) const A7_PORT: usize = 136;
+pub(crate) const A7_TARGET: usize = 140;
+pub(crate) const A7_METH: usize = 144;
+pub(crate) const A7_PARAMS_LEN: usize = 148;
+pub(crate) const A7_PARAMS: usize = 150;
+pub(crate) const A7_HANDLE2: usize = 660;
+pub(crate) const A7_STATUSCODE: usize = 664;
+pub(crate) const A7_RXPAYLOAD_LEN: usize = 668;
+pub(crate) const A7_RXPAYLOAD: usize = 670;
+pub(crate) const A7_STATE: usize = 1180;
+pub(crate) const A7_RXTOT: usize = 1184;
+pub(crate) const A7_TXTOT: usize = 1188;
+pub(crate) const A7_LASTERR: usize = 1192;
+pub(crate) const A7_STATUS: usize = 1196;
+pub(crate) const A7_ERRID: usize = 1200;
 
 // tplc-aes70 service vtable offsets (TplcAes70Service):
 // struct_size@0 u32, abi@4 u32, host@8 ptr(8B), then fn ptrs.
@@ -123,12 +123,14 @@ pub unsafe extern "C" fn __tplc_rt_FB_Aes70(this: *mut u8, ctx: *mut u8) -> i32 
             }
         }
         4 => {
-            let n = (*this.add(A7_PARAMS_LEN) as usize).min(255);
+            let n = crate::rslen(this, A7_PARAMS_LEN).min(255);
+            let mut payload = [0u8; 256];
+            crate::sunits_to_bytes(this, A7_PARAMS, payload.as_mut_ptr(), n);
             let f: FAes70Call = core::mem::transmute(a7fn(svc, A7_SVC_CALL));
             let mut h2: u32 = 0;
             let rc = f(svc, ru32(this.add(A7_HANDLE)),
                        ru32(this.add(A7_TARGET)), ru32(this.add(A7_METH)),
-                       this.add(A7_PARAMS), n as u32, &mut h2);
+                       payload.as_ptr(), n as u32, &mut h2);
             set_rc(rc);
             if rc == 0 {
                 wu32(this.add(A7_HANDLE2), h2);
@@ -151,8 +153,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_Aes70(this: *mut u8, ctx: *mut u8) -> i32 
                 wu32(this.add(A7_HANDLE2), h2);
                 wu32(this.add(A7_STATUSCODE), sc);
                 let n = (rc as usize).min(255);
-                core::ptr::copy_nonoverlapping(out.as_ptr(), this.add(A7_RXPAYLOAD), n);
-                *this.add(A7_RXPAYLOAD_LEN) = n as u8;
+                crate::bytes_to_sunits(this, A7_RXPAYLOAD_LEN, A7_RXPAYLOAD,
+                                       255, out.as_ptr(), n);
             }
         }
         _ => {

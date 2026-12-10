@@ -7,22 +7,22 @@ use crate::*;
 pub(crate) const MPB_OP: usize = 0;
 pub(crate) const MPB_HANDLE: usize = 4;
 pub(crate) const MPB_PATH_LEN: usize = 8;
-pub(crate) const MPB_PATH: usize = 9;
-pub(crate) const MPB_DA: usize = 136;
-pub(crate) const MPB_CMD: usize = 140;
-pub(crate) const MPB_APDU_LEN: usize = 144;
-pub(crate) const MPB_APDU: usize = 145;
-pub(crate) const MPB_RDA: usize = 396;
-pub(crate) const MPB_RCMD: usize = 400;
-pub(crate) const MPB_RXAPDU_LEN: usize = 404;
-pub(crate) const MPB_RXAPDU: usize = 405;
-pub(crate) const MPB_STATE: usize = 656;
-pub(crate) const MPB_TXTOT: usize = 660;
-pub(crate) const MPB_RXTOT: usize = 664;
-pub(crate) const MPB_LASTERR: usize = 668;
-pub(crate) const MPB_STATUS: usize = 672;
-pub(crate) const MPB_ERRID: usize = 676;
-pub(crate) const MPB_RXB0: usize = 680;
+pub(crate) const MPB_PATH: usize = 10;
+pub(crate) const MPB_DA: usize = 264;
+pub(crate) const MPB_CMD: usize = 268;
+pub(crate) const MPB_APDU_LEN: usize = 272;
+pub(crate) const MPB_APDU: usize = 274;
+pub(crate) const MPB_RDA: usize = 776;
+pub(crate) const MPB_RCMD: usize = 780;
+pub(crate) const MPB_RXAPDU_LEN: usize = 784;
+pub(crate) const MPB_RXAPDU: usize = 786;
+pub(crate) const MPB_STATE: usize = 1288;
+pub(crate) const MPB_TXTOT: usize = 1292;
+pub(crate) const MPB_RXTOT: usize = 1296;
+pub(crate) const MPB_LASTERR: usize = 1300;
+pub(crate) const MPB_STATUS: usize = 1304;
+pub(crate) const MPB_ERRID: usize = 1308;
+pub(crate) const MPB_RXB0: usize = 1312;
 
 // TplcMpbusService vtable (tplc_mpbus.h): size@0 abi@4 host@8
 pub(crate) const MPB_SVC_OPEN: usize = 16;
@@ -111,11 +111,13 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mpbus(this: *mut u8, ctx: *mut u8) -> i32 
             let mut da: u32 = 0;
             let mut rc2: u32 = 0;
             let rc: i32 = if op == 4 {
-                let n = (*this.add(MPB_APDU_LEN) as usize).min(250);
+                let n = crate::rslen(this, MPB_APDU_LEN).min(250);
+                let mut apdu = [0u8; 251];
+                crate::sunits_to_bytes(this, MPB_APDU, apdu.as_mut_ptr(), n);
                 let f: FMpTransact = core::mem::transmute(mbusfn(svc, MPB_SVC_TRANSACT));
                 f(svc, ru32(this.add(MPB_HANDLE)),
                   ru32(this.add(MPB_DA)), ru32(this.add(MPB_CMD)),
-                  this.add(MPB_APDU), n as u32,
+                  apdu.as_ptr(), n as u32,
                   &mut da, &mut rc2, out.as_mut_ptr(), 250)
             } else {
                 let f: FMpReceive = core::mem::transmute(mbusfn(svc, MPB_SVC_RECEIVE));
@@ -128,8 +130,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mpbus(this: *mut u8, ctx: *mut u8) -> i32 
                 wu32(this.add(MPB_RDA), da);
                 wu32(this.add(MPB_RCMD), rc2);
                 let n = (rc as usize).min(250);
-                core::ptr::copy_nonoverlapping(out.as_ptr(), this.add(MPB_RXAPDU), n);
-                *this.add(MPB_RXAPDU_LEN) = n as u8;
+                crate::bytes_to_sunits(this, MPB_RXAPDU_LEN, MPB_RXAPDU,
+                                       250, out.as_ptr(), n);
                 wu32(this.add(MPB_RXB0), if n > 0 { out[0] as u32 } else { 0 });
             }
         }

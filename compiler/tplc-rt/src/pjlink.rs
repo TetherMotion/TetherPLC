@@ -13,8 +13,8 @@ pub(crate) const PJL_CMD_LEN: usize = 40;
 pub(crate) const PJL_CMD: usize = 42;
 pub(crate) const PJL_PARAM_LEN: usize = 50;
 pub(crate) const PJL_PARAM: usize = 52;
-pub(crate) const PJL_PASS_LEN: usize = 160;
-pub(crate) const PJL_PASS: usize = 161;
+pub(crate) const PJL_PASS_LEN: usize = 308;
+pub(crate) const PJL_PASS: usize = 310;
 pub(crate) const PJL_TIMEOUT: usize = 376;
 pub(crate) const PJL_HANDLE: usize = 384;
 pub(crate) const PJL_STATUS: usize = 388;
@@ -29,7 +29,7 @@ pub(crate) const PJL_AUTHED: usize = 668;
 pub(crate) const PJL_EXEC: usize = 669;
 pub(crate) const PJL_BUSY: usize = 670;
 pub(crate) const PJL_DONE: usize = 671;
-pub(crate) const PJL_LAST_EXEC: usize = 368;
+pub(crate) const PJL_LAST_EXEC: usize = 672;
 
 pub(crate) const PJL_SVC_BEGIN: usize = 16;
 pub(crate) const PJL_SVC_POLL: usize = 24;
@@ -97,19 +97,15 @@ pub unsafe extern "C" fn __tplc_rt_FB_Pjlink(this: *mut u8, ctx: *mut u8) -> i32
         reserved @18, cls u32 @20, cmd[5] @24, param[129] @29,
         timeout_ms u16 @158, reserved2 @160, password[33] @162 */
         let mut req = [0u8; 196];
-        let hn = (*this.add(PJL_HOST_LEN) as usize).min(15);
-        core::ptr::copy_nonoverlapping(this.add(PJL_HOST), req.as_mut_ptr(), hn);
+        let hn = crate::rslen(this, PJL_HOST_LEN).min(15);
+        crate::sunits_to_bytes(this, PJL_HOST, req.as_mut_ptr(), hn);
         let port = ru32(this.add(PJL_PORT)) as u16;
         req[16..18].copy_from_slice(&port.to_le_bytes());
         req[20..24].copy_from_slice(&ru32(this.add(PJL_CLS)).to_le_bytes());
-        let cn = (*this.add(PJL_CMD_LEN) as usize).min(4);
-        if cn > 0 {
-            core::ptr::copy_nonoverlapping(this.add(PJL_CMD), req.as_mut_ptr().add(24), cn);
-        }
-        let pn = (*this.add(PJL_PARAM_LEN) as usize).min(128);
-        if pn > 0 {
-            core::ptr::copy_nonoverlapping(this.add(PJL_PARAM), req.as_mut_ptr().add(29), pn);
-        }
+        let cn = crate::rslen(this, PJL_CMD_LEN).min(4);
+        crate::sunits_to_bytes(this, PJL_CMD, req.as_mut_ptr().add(24), cn);
+        let pn = crate::rslen(this, PJL_PARAM_LEN).min(128);
+        crate::sunits_to_bytes(this, PJL_PARAM, req.as_mut_ptr().add(29), pn);
         let tns = ri(this.add(PJL_TIMEOUT));
         let tms = if tns > 0 {
             (tns / 1_000_000).min(65535) as u16
@@ -117,10 +113,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_Pjlink(this: *mut u8, ctx: *mut u8) -> i32
             0
         };
         req[158..160].copy_from_slice(&tms.to_le_bytes());
-        let wn = (*this.add(PJL_PASS_LEN) as usize).min(32);
-        if wn > 0 {
-            core::ptr::copy_nonoverlapping(this.add(PJL_PASS), req.as_mut_ptr().add(162), wn);
-        }
+        let wn = crate::rslen(this, PJL_PASS_LEN).min(32);
+        crate::sunits_to_bytes(this, PJL_PASS, req.as_mut_ptr().add(162), wn);
         let mut h: u32 = 0;
         let f: FPjBegin = core::mem::transmute(pjlfn(svc, PJL_SVC_BEGIN));
         let rc = f(svc, req.as_ptr(), &mut h);
@@ -170,10 +164,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_Pjlink(this: *mut u8, ctx: *mut u8) -> i32
     while vl < 127 && vbuf[vl] != 0 {
         vl += 1;
     }
-    *this.add(PJL_R_VALUE_LEN) = vl as u8;
-    if vl > 0 {
-        core::ptr::copy_nonoverlapping(vbuf.as_ptr(), this.add(PJL_R_VALUE), vl);
-    }
+    crate::bytes_to_sunits(this, PJL_R_VALUE_LEN, PJL_R_VALUE,
+                           127, vbuf.as_ptr(), vl);
     if st != 0 {
         wb(this.add(PJL_BUSY), false);
         wb(this.add(PJL_DONE), true);

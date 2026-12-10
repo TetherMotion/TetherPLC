@@ -127,12 +127,14 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mbus(this: *mut u8, ctx: *mut u8) -> i32 {
                      ru32(this.add(MBUS_CONTROL)), ru32(this.add(MBUS_ADDRESS))));
         }
         5 => {
-            let n = (*this.add(MBUS_DATA_LEN) as usize).min(255);
+            let n = crate::rslen(this, MBUS_DATA_LEN).min(255);
+            let mut data = [0u8; 256];
+            crate::sunits_to_bytes(this, MBUS_DATA, data.as_mut_ptr(), n);
             let f: FMbusLong = core::mem::transmute(mbusfn(svc, MB_SVC_LONG));
             set_rc(f(svc, ru32(this.add(MBUS_HANDLE)),
                      ru32(this.add(MBUS_CONTROL)), ru32(this.add(MBUS_ADDRESS)),
                      ru32(this.add(MBUS_CI)),
-                     this.add(MBUS_DATA), n as u32));
+                     data.as_ptr(), n as u32));
         }
         6 => {
             let mut out = [0u8; 255];
@@ -145,8 +147,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mbus(this: *mut u8, ctx: *mut u8) -> i32 {
             if rc >= 0 {
                 wu32(this.add(MBUS_KIND), kind);
                 let n = (rc as usize).min(255);
-                core::ptr::copy_nonoverlapping(out.as_ptr(), this.add(MBUS_RXPAYLOAD), n);
-                *this.add(MBUS_RXPAYLOAD_LEN) = n as u8;
+                crate::bytes_to_sunits(this, MBUS_RXPAYLOAD_LEN, MBUS_RXPAYLOAD,
+                                       255, out.as_ptr(), n);
             }
         }
         _ => {

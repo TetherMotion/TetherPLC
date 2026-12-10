@@ -13,9 +13,9 @@ pub(crate) const IO_FOUND: usize = 24;
 pub(crate) const IO_STATUS: usize = 28;
 pub(crate) const IO_ERRID: usize = 32;
 pub(crate) const IO_NAME_LEN: usize = 36;
-pub(crate) const IO_NAME: usize = 37;
-pub(crate) const IO_VAL_LEN: usize = 100;
-pub(crate) const IO_VAL: usize = 101;
+pub(crate) const IO_NAME: usize = 38;
+pub(crate) const IO_VAL_LEN: usize = 164;
+pub(crate) const IO_VAL: usize = 166;
 
 // TplcSymService vtable: count@16 at@24 find@32
 pub(crate) const IOF_SVC_COUNT: usize = 16;
@@ -92,8 +92,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iof(this: *mut u8, ctx: *mut u8) -> i32 {
                         while n < 63 && vd8(p, n) != 0 {
                             n += 1;
                         }
-                        core::ptr::copy_nonoverlapping(p, this.add(IO_NAME), n);
-                        *this.add(IO_NAME_LEN) = n as u8;
+                        crate::bytes_to_sunits(this, IO_NAME_LEN, IO_NAME,
+                                               63, p, n);
                         wu32(this.add(IO_REGION), vd8(p, 42) as u32);
                         wu32(this.add(IO_UNIT), vd8(p, 43) as u32);
                         wu32(this.add(IO_ADDR), vd32(p, 44));
@@ -123,8 +123,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iof(this: *mut u8, ctx: *mut u8) -> i32 {
         }
         5 => {
             let nm = b"Local";
-            core::ptr::copy_nonoverlapping(nm.as_ptr(), this.add(IO_VAL), nm.len());
-            *this.add(IO_VAL_LEN) = nm.len() as u8;
+            crate::bytes_to_sunits(this, IO_VAL_LEN, IO_VAL,
+                                   255, nm.as_ptr(), nm.len());
             0
         }
         _ => -1,

@@ -62,8 +62,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_XmlSrv(this: *mut u8, ctx: *mut u8) -> i32
             let rc = f(svc, path.as_ptr(), xp.as_ptr(), out.as_mut_ptr(),
                        255, &mut n);
             if rc == 0 {
-                core::ptr::copy_nonoverlapping(out.as_ptr(), this.add(XS_VAL), n as usize);
-                *this.add(XS_VAL_LEN) = n as u8;
+                crate::bytes_to_sunits(this, XS_VAL_LEN, XS_VAL,
+                                       255, out.as_ptr(), n as usize);
                 wu32(this.add(XS_VALLEN), n);
             }
             rc

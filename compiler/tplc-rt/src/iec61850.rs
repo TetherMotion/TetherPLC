@@ -197,9 +197,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iec61850(this: *mut u8, ctx: *mut u8) -> i
             wu32(this.add(IEC_ERRID), (-rc).max(0) as u32);
             if rc >= 0 {
                 let n = (rc as usize).min(255);
-                core::ptr::copy_nonoverlapping(out.as_ptr(), this.add(IEC_VAL), n);
-                *this.add(IEC_VAL_LEN) = n as u8;
-                *this.add(IEC_VAL + n) = 0;
+                crate::bytes_to_sunits(this, IEC_VAL_LEN, IEC_VAL,
+                                       255, out.as_ptr(), n);
             }
         }
         5 => {
@@ -207,11 +206,13 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iec61850(this: *mut u8, ctx: *mut u8) -> i
             let mut ibuf = [0u8; 128];
             uacstr(this, IEC_DOMAIN_LEN, IEC_DOMAIN, 63, dbuf.as_mut_ptr());
             uacstr(this, IEC_ITEM_LEN, IEC_ITEM, 127, ibuf.as_mut_ptr());
-            let n = (*this.add(IEC_VAL_LEN) as usize).min(255);
+            let n = crate::rslen(this, IEC_VAL_LEN).min(255);
+            let mut val = [0u8; 256];
+            crate::sunits_to_bytes(this, IEC_VAL, val.as_mut_ptr(), n);
             let f: FIecWrite = core::mem::transmute(iecfn(svc, IEC_SVC_WRITE));
             let rc = f(svc, ru32(this.add(IEC_HANDLE)),
                        dbuf.as_ptr(), ibuf.as_ptr(),
-                       this.add(IEC_VAL), n as u32);
+                       val.as_ptr(), n as u32);
             wi32(this.add(IEC_STATUS), rc);
             wu32(this.add(IEC_ERRID), (-rc).max(0) as u32);
         }
@@ -227,9 +228,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iec61850(this: *mut u8, ctx: *mut u8) -> i
             if rc >= 0 {
                 let mut n = 0usize;
                 while n < 255 && out[n] != 0 { n += 1; }
-                core::ptr::copy_nonoverlapping(out.as_ptr(), this.add(IEC_VAL), n);
-                *this.add(IEC_VAL_LEN) = n as u8;
-                *this.add(IEC_VAL + n) = 0;
+                crate::bytes_to_sunits(this, IEC_VAL_LEN, IEC_VAL,
+                                       255, out.as_ptr(), n);
             }
         }
         7 => {
@@ -251,9 +251,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iec61850(this: *mut u8, ctx: *mut u8) -> i
                 let wr_str = |dst_len: usize, dst: usize, src: usize, cap: usize| {
                     let mut n = 0usize;
                     while n < cap && rcb[src + n] != 0 { n += 1; }
-                    core::ptr::copy_nonoverlapping(rcb.as_ptr().add(src), this.add(dst), n);
-                    *this.add(dst_len) = n as u8;
-                    *this.add(dst + n) = 0;
+                    crate::bytes_to_sunits(this, dst_len, dst, cap,
+                                           rcb.as_ptr().add(src), n);
                 };
                 wr_str(IEC_RPTID_LEN, IEC_RPTID, 0, 31);
                 wr_str(IEC_DATASET_LEN, IEC_DATASET, 32, 63);
@@ -293,9 +292,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iec61850(this: *mut u8, ctx: *mut u8) -> i
             if rc >= 0 {
                 wu32(this.add(IEC_RCNT), rc as u32);
                 let n = (rc as usize).min(255);
-                core::ptr::copy_nonoverlapping(out.as_ptr(), this.add(IEC_VAL), n);
-                *this.add(IEC_VAL_LEN) = n as u8;
-                *this.add(IEC_VAL + n) = 0;
+                crate::bytes_to_sunits(this, IEC_VAL_LEN, IEC_VAL,
+                                       255, out.as_ptr(), n);
             }
         }
         10 => {
@@ -315,9 +313,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iec61850(this: *mut u8, ctx: *mut u8) -> i
             if rc == 0 {
                 let mut n = 0usize;
                 while n < 64 && out[n] != 0 { n += 1; }
-                core::ptr::copy_nonoverlapping(out.as_ptr(), this.add(IEC_VAL), n);
-                *this.add(IEC_VAL_LEN) = n as u8;
-                *this.add(IEC_VAL + n) = 0;
+                crate::bytes_to_sunits(this, IEC_VAL_LEN, IEC_VAL,
+                                       255, out.as_ptr(), n);
             }
         }
         11 => {
@@ -360,9 +357,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iec61850(this: *mut u8, ctx: *mut u8) -> i
                 wu32(this.add(IEC_DSCOUNT), rc as u32);
                 let mut n = 0usize;
                 while n < 255 && out[n] != 0 { n += 1; }
-                core::ptr::copy_nonoverlapping(out.as_ptr(), this.add(IEC_VAL), n);
-                *this.add(IEC_VAL_LEN) = n as u8;
-                *this.add(IEC_VAL + n) = 0;
+                crate::bytes_to_sunits(this, IEC_VAL_LEN, IEC_VAL,
+                                       255, out.as_ptr(), n);
             }
         }
         14 => {
@@ -370,10 +366,12 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iec61850(this: *mut u8, ctx: *mut u8) -> i
             // optional "name=" prefixes) -> STATUS only
             let mut rbuf = [0u8; 128];
             uacstr(this, IEC_DSREF_LEN, IEC_DSREF, 127, rbuf.as_mut_ptr());
-            let n = (*this.add(IEC_VAL_LEN) as usize).min(255);
+            let n = crate::rslen(this, IEC_VAL_LEN).min(255);
+            let mut val = [0u8; 256];
+            crate::sunits_to_bytes(this, IEC_VAL, val.as_mut_ptr(), n);
             let f: FIecDsRead = core::mem::transmute(iecfn(svc, IEC_SVC_DS_WRITE));
             let rc = f(svc, ru32(this.add(IEC_HANDLE)),
-                       rbuf.as_ptr(), this.add(IEC_VAL), n as u32);
+                       rbuf.as_ptr(), val.as_mut_ptr(), n as u32);
             wi32(this.add(IEC_STATUS), rc);
             wu32(this.add(IEC_ERRID), (-rc).max(0) as u32);
         }
@@ -382,10 +380,12 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iec61850(this: *mut u8, ctx: *mut u8) -> i
             // FCDA refs) -> STATUS only
             let mut rbuf = [0u8; 128];
             uacstr(this, IEC_DSREF_LEN, IEC_DSREF, 127, rbuf.as_mut_ptr());
-            let n = (*this.add(IEC_VAL_LEN) as usize).min(255);
+            let n = crate::rslen(this, IEC_VAL_LEN).min(255);
+            let mut val = [0u8; 256];
+            crate::sunits_to_bytes(this, IEC_VAL, val.as_mut_ptr(), n);
             let f: FIecDsRead = core::mem::transmute(iecfn(svc, IEC_SVC_DS_CREATE));
             let rc = f(svc, ru32(this.add(IEC_HANDLE)),
-                       rbuf.as_ptr(), this.add(IEC_VAL), n as u32);
+                       rbuf.as_ptr(), val.as_mut_ptr(), n as u32);
             wi32(this.add(IEC_STATUS), rc);
             wu32(this.add(IEC_ERRID), (-rc).max(0) as u32);
         }

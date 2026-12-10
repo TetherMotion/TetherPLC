@@ -130,9 +130,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_Eip(this: *mut u8, ctx: *mut u8) -> i32 {
             if rc == 0 {
                 let mut n = 0usize;
                 while n < 255 && out[n] != 0 { n += 1; }
-                core::ptr::copy_nonoverlapping(out.as_ptr(), this.add(EIP_DATA), n);
-                *this.add(EIP_DATA_LEN) = n as u8;
-                *this.add(EIP_DATA + n) = 0;
+                crate::bytes_to_sunits(this, EIP_DATA_LEN, EIP_DATA,
+                                       255, out.as_ptr(), n);
             }
         }
         5 => {
@@ -145,19 +144,20 @@ pub unsafe extern "C" fn __tplc_rt_FB_Eip(this: *mut u8, ctx: *mut u8) -> i32 {
             wu32(this.add(EIP_ERRID), (-rc).max(0) as u32);
             if rc >= 0 {
                 let n = (rc as usize).min(255);
-                core::ptr::copy_nonoverlapping(buf.as_ptr(), this.add(EIP_DATA), n);
-                *this.add(EIP_DATA_LEN) = n as u8;
-                *this.add(EIP_DATA + n) = 0;
+                crate::bytes_to_sunits(this, EIP_DATA_LEN, EIP_DATA,
+                                       255, buf.as_ptr(), n);
                 wu32(this.add(EIP_DATALEN), n as u32);
             }
         }
         6 => {
-            let n = (*this.add(EIP_DATA_LEN) as usize).min(255);
+            let n = crate::rslen(this, EIP_DATA_LEN).min(255);
+            let mut data = [0u8; 256];
+            crate::sunits_to_bytes(this, EIP_DATA, data.as_mut_ptr(), n);
             let f: FEipSetAttr = core::mem::transmute(eipfn(svc, EIP_SVC_SET_ATTR));
             let rc = f(svc, ru32(this.add(EIP_HANDLE)),
                        ru32(this.add(EIP_CLS)), ru32(this.add(EIP_INST)),
                        ru32(this.add(EIP_ATTR)),
-                       this.add(EIP_DATA), n as u32);
+                       data.as_ptr(), n as u32);
             wi32(this.add(EIP_STATUS), rc);
             wu32(this.add(EIP_ERRID), (-rc).max(0) as u32);
         }

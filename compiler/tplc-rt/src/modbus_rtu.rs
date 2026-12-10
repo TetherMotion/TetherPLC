@@ -24,7 +24,7 @@ pub(crate) const MRT_ERRID: usize = 440;
 pub(crate) const MRT_EXEC: usize = 444;
 pub(crate) const MRT_BUSY: usize = 445;
 pub(crate) const MRT_DONE: usize = 446;
-pub(crate) const MRT_LAST_EXEC: usize = 383;
+pub(crate) const MRT_LAST_EXEC: usize = 447;
 
 pub(crate) const MB_SVC_BEGIN_RTU: usize = 48;
 
@@ -71,8 +71,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_ModbusRtu(this: *mut u8, ctx: *mut u8) -> 
         func u8 @73, parity u8 @74, databits u8 @75, stopbits u8 @76,
         req_len u16le @78, req ptr u64le @80 */
         let mut req = [0u8; 88];
-        let dn = (*this.add(MRT_DEV_LEN) as usize).min(63);
-        core::ptr::copy_nonoverlapping(this.add(MRT_DEV), req.as_mut_ptr(), dn);
+        let dn = crate::rslen(this, MRT_DEV_LEN).min(63);
+        crate::sunits_to_bytes(this, MRT_DEV, req.as_mut_ptr(), dn);
         req[64..68].copy_from_slice(&ru32(this.add(MRT_BAUD)).to_le_bytes());
         let tns = ri(this.add(MRT_TIMEOUT));
         let tms = if tns > 0 {

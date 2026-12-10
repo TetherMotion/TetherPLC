@@ -43,7 +43,7 @@ pub(crate) const BAC_ERRID: usize = 716;
 pub(crate) const BAC_EXEC: usize = 720;
 pub(crate) const BAC_BUSY: usize = 721;
 pub(crate) const BAC_DONE: usize = 722;
-pub(crate) const BAC_LAST_EXEC: usize = 707;
+pub(crate) const BAC_LAST_EXEC: usize = 723;
 
 pub(crate) const BAC_SVC_BEGIN: usize = 16;
 pub(crate) const BAC_SVC_POLL: usize = 24;
@@ -114,8 +114,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_Bacnet(this: *mut u8, ctx: *mut u8) -> i32
         u16 @58, val[256] @60 */
         let mut req = [0u8; 316];
         req[0..4].copy_from_slice(&ru32(this.add(BAC_FUNC)).to_le_bytes());
-        let hn = (*this.add(BAC_HOST_LEN) as usize).min(15);
-        core::ptr::copy_nonoverlapping(this.add(BAC_HOST), req.as_mut_ptr().add(4), hn);
+        let hn = crate::rslen(this, BAC_HOST_LEN).min(15);
+        crate::sunits_to_bytes(this, BAC_HOST, req.as_mut_ptr().add(4), hn);
         let port = ru32(this.add(BAC_PORT)) as u16;
         req[20..22].copy_from_slice(&port.to_le_bytes());
         req[24..28].copy_from_slice(&ru32(this.add(BAC_OBJ_TYPE)).to_le_bytes());

@@ -340,8 +340,9 @@ Consequences that matter when touching anything string-adjacent:
   received but never latch — the entity exists yet can't be toggled.
 - HA validates unit/device_class pairs on MQTT discovery (temperature
   needs `°C`/`°F`/`K`, NOT `degC`); the python fakes don't. Discovery
-  JSON must fit STRING[255] — every optional segment is length-guarded;
-  truncating mid-structure produces invalid JSON that HA drops silently.
+  JSON now rides the widened STRING ABI (the bridge assembly buffer is
+  STRING[511] and the MQTT channel payload is STRING[511]); truncating
+  mid-structure still produces invalid JSON that HA drops silently.
   `tests/homeassistant/ha_docker_e2e.sh` (real HA + mosquitto in
   docker, automated onboarding via /api/onboarding + REST config flow
   for the mqtt integration) is the honest end-to-end gate.

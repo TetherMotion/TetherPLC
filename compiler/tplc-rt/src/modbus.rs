@@ -25,7 +25,7 @@ pub(crate) const MB_ERRID: usize = 328;
 pub(crate) const MB_EXEC: usize = 332;
 pub(crate) const MB_BUSY: usize = 333;
 pub(crate) const MB_DONE: usize = 334;
-pub(crate) const MB_LAST_EXEC: usize = 319;
+pub(crate) const MB_LAST_EXEC: usize = 335;
 pub(crate) const MB_UDP: usize = 336;
 
 // mirrored TplcModbusService result codes, shifted so ERRID 2 stays
@@ -119,8 +119,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_Modbus(this: *mut u8, ctx: *mut u8) -> i32
         @16, timeout_ms u16le @18, unit u8 @20, func u8 @21,
         req_len u16le @22, req ptr u64le @24 */
         let mut req = [0u8; 32];
-        let hn = (*this.add(MB_HOST_LEN) as usize).min(15);
-        core::ptr::copy_nonoverlapping(this.add(MB_HOST), req.as_mut_ptr(), hn);
+        let hn = crate::rslen(this, MB_HOST_LEN).min(15);
+        crate::sunits_to_bytes(this, MB_HOST, req.as_mut_ptr(), hn);
         let port = ru32(this.add(MB_PORT)) as u16;
         req[16..18].copy_from_slice(&port.to_le_bytes());
         let tns = ri(this.add(MB_TIMEOUT));

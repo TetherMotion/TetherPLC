@@ -21,39 +21,39 @@ const HA_LAST_EXEC: usize = 7;
 const HA_ERRID: usize = 8;
 const HA_HTTPCODE: usize = 12;
 const HA_HOST: usize = 16; // str cap63: len@16 data@17
-const HA_PORT: usize = 80;
-const HA_TIMEOUT: usize = 88;
-const HA_CYCLE: usize = 96;
-const HA_TOKEN: usize = 104; // str cap255
-const HA_ENTITY: usize = 360; // str cap63
-const HA_DOMAIN: usize = 424; // str cap31
-const HA_SERVICE: usize = 456; // str cap31
-const HA_VALJSON: usize = 488; // str cap63
-const HA_ATTRS: usize = 552; // str cap255
-const HA_STATE: usize = 808; // str cap127
-const HA_OUTVALUE: usize = 936;
-const HA_OUTBVAL: usize = 944;
-const HA_OUTTXT: usize = 946; // str cap127
-const HA_HANDLE: usize = 1076;
+const HA_PORT: usize = 144;
+const HA_TIMEOUT: usize = 152;
+const HA_CYCLE: usize = 160;
+const HA_TOKEN: usize = 168; // str cap255
+const HA_ENTITY: usize = 680; // str cap63
+const HA_DOMAIN: usize = 808; // str cap31
+const HA_SERVICE: usize = 872; // str cap31
+const HA_VALJSON: usize = 936; // str cap63
+const HA_ATTRS: usize = 1064; // str cap255
+const HA_STATE: usize = 1576; // str cap127
+const HA_OUTVALUE: usize = 1832;
+const HA_OUTBVAL: usize = 1840;
+const HA_OUTTXT: usize = 1842; // str cap127
+const HA_HANDLE: usize = 2100;
 #[allow(dead_code)]
-const HA_RESULT: usize = 1080;
-const HA_PHASE: usize = 1084;
-const HA_DEADLINE: usize = 1088;
-const HA_RECVD: usize = 1100;
-const HA_RLEN: usize = 1104;
-const HA_STARTED: usize = 1117;
-const HA_NEXT: usize = 1120;
-const HA_RESP: usize = 1128; // byte array 2048
-const HA_REQ: usize = 3176; // byte array 1024
+const HA_RESULT: usize = 2104;
+const HA_PHASE: usize = 2108;
+const HA_DEADLINE: usize = 2112;
+const HA_RECVD: usize = 2124;
+const HA_RLEN: usize = 2128;
+const HA_STARTED: usize = 2141;
+const HA_NEXT: usize = 2144;
+const HA_RESP: usize = 2152; // byte array 2048
+const HA_REQ: usize = 4200; // byte array 1024
 /* websocket/event additions */
-const HA_PATH: usize = 4200; // str cap63
-const HA_RXENTITY: usize = 4264; // str cap63
-const HA_RXSTATE: usize = 4328; // str cap127
-const HA_EVENT: usize = 4456;
-const HA_WSSTATE: usize = 4460;
-const HA_WSID: usize = 4464;
+const HA_PATH: usize = 5224; // str cap63
+const HA_RXENTITY: usize = 5352; // str cap63
+const HA_RXSTATE: usize = 5480; // str cap127
+const HA_EVENT: usize = 5736;
+const HA_WSSTATE: usize = 5740;
+const HA_WSID: usize = 5744;
 #[allow(dead_code)]
-const HA_FRAG: usize = 4472;
+const HA_FRAG: usize = 5752;
 
 const RESP_CAP: usize = 2048;
 const REQ_CAP: usize = 1024;
@@ -89,18 +89,14 @@ fn lower(c: u8) -> u8 {
 
 /// len-prefixed ST string byte length (clamped to cap)
 unsafe fn slen(this: *const u8, off: usize, cap: usize) -> usize {
-    (at(this, off) as usize).min(cap)
+    crate::rslen(this, off).min(cap)
 }
 
 /// copy an ST string member into a byte buffer; returns length
 
 /// write bytes into a len-prefixed ST string member (truncating)
 unsafe fn swrite(this: *mut u8, off: usize, cap: usize, src: *const u8, n: usize) {
-    let m = n.min(cap);
-    *this.add(off) = m as u8;
-    if m > 0 {
-        core::ptr::copy_nonoverlapping(src, this.add(off + 1), m);
-    }
+    crate::bytes_to_sunits(this, off, off + 2, cap, src, n);
 }
 
 /// append bytes to a byte-array region; returns new length or None on overflow
@@ -388,7 +384,7 @@ unsafe fn ha_body(this: *mut u8, op: i32, out: *mut u8, cap: usize) -> usize {
             let n = slen(this, HA_ENTITY, 63);
             if n > 0 {
                 let mut t = [0u8; 64];
-                core::ptr::copy_nonoverlapping(this.add(HA_ENTITY + 1), t.as_mut_ptr(), n);
+                crate::sunits_to_bytes(this, HA_ENTITY + 2, t.as_mut_ptr(), n);
                 let slice = core::slice::from_raw_parts(t.as_ptr(), n);
                 cat(out, &mut len, cap, slice);
             }
@@ -399,7 +395,7 @@ unsafe fn ha_body(this: *mut u8, op: i32, out: *mut u8, cap: usize) -> usize {
             let n = slen(this, HA_VALJSON, 63);
             if n > 0 {
                 let mut t = [0u8; 64];
-                core::ptr::copy_nonoverlapping(this.add(HA_VALJSON + 1), t.as_mut_ptr(), n);
+                crate::sunits_to_bytes(this, HA_VALJSON + 2, t.as_mut_ptr(), n);
                 let slice = core::slice::from_raw_parts(t.as_ptr(), n);
                 cat(out, &mut len, cap, slice);
             } else {
@@ -409,7 +405,7 @@ unsafe fn ha_body(this: *mut u8, op: i32, out: *mut u8, cap: usize) -> usize {
             let an = slen(this, HA_ATTRS, 255);
             if an > 0 {
                 let mut t = [0u8; 256];
-                core::ptr::copy_nonoverlapping(this.add(HA_ATTRS + 1), t.as_mut_ptr(), an);
+                crate::sunits_to_bytes(this, HA_ATTRS + 2, t.as_mut_ptr(), an);
                 let slice = core::slice::from_raw_parts(t.as_ptr(), an);
                 cat(out, &mut len, cap, slice);
             }
@@ -419,7 +415,7 @@ unsafe fn ha_body(this: *mut u8, op: i32, out: *mut u8, cap: usize) -> usize {
             let an = slen(this, HA_ATTRS, 255);
             if an > 0 {
                 let mut t = [0u8; 256];
-                core::ptr::copy_nonoverlapping(this.add(HA_ATTRS + 1), t.as_mut_ptr(), an);
+                crate::sunits_to_bytes(this, HA_ATTRS + 2, t.as_mut_ptr(), an);
                 let slice = core::slice::from_raw_parts(t.as_ptr(), an);
                 cat(out, &mut len, cap, slice);
             } else {
@@ -471,7 +467,7 @@ unsafe fn ha_rest(this: *mut u8, ctx: *mut u8, now: i64, op: i32, exec: bool, la
         let mut ul = 0usize;
         let hn = slen(this, HA_HOST, 63);
         let mut hbuf = [0u8; 64];
-        core::ptr::copy_nonoverlapping(this.add(HA_HOST + 1), hbuf.as_mut_ptr(), hn);
+        crate::sunits_to_bytes(this, HA_HOST + 2, hbuf.as_mut_ptr(), hn);
         let has_scheme = hn >= 3 && {
             let hs = core::slice::from_raw_parts(hbuf.as_ptr(), hn);
             hs.windows(3).any(|w| w == b"://")
@@ -519,32 +515,32 @@ unsafe fn ha_rest(this: *mut u8, ctx: *mut u8, now: i64, op: i32, exec: bool, la
                 ucat(&mut url, &mut ul, b"/api/states/");
                 let n = slen(this, HA_ENTITY, 63);
                 let mut t = [0u8; 64];
-                core::ptr::copy_nonoverlapping(this.add(HA_ENTITY + 1), t.as_mut_ptr(), n);
+                crate::sunits_to_bytes(this, HA_ENTITY + 2, t.as_mut_ptr(), n);
                 ucat(&mut url, &mut ul, &t[..n]);
             }
             2 => {
                 ucat(&mut url, &mut ul, b"/api/services/");
                 let n = slen(this, HA_DOMAIN, 31);
                 let mut t = [0u8; 32];
-                core::ptr::copy_nonoverlapping(this.add(HA_DOMAIN + 1), t.as_mut_ptr(), n);
+                crate::sunits_to_bytes(this, HA_DOMAIN + 2, t.as_mut_ptr(), n);
                 ucat(&mut url, &mut ul, &t[..n]);
                 ucat(&mut url, &mut ul, b"/");
                 let n2 = slen(this, HA_SERVICE, 31);
-                core::ptr::copy_nonoverlapping(this.add(HA_SERVICE + 1), t.as_mut_ptr(), n2);
+                crate::sunits_to_bytes(this, HA_SERVICE + 2, t.as_mut_ptr(), n2);
                 ucat(&mut url, &mut ul, &t[..n2]);
             }
             3 => {
                 ucat(&mut url, &mut ul, b"/api/states/");
                 let n = slen(this, HA_ENTITY, 63);
                 let mut t = [0u8; 64];
-                core::ptr::copy_nonoverlapping(this.add(HA_ENTITY + 1), t.as_mut_ptr(), n);
+                crate::sunits_to_bytes(this, HA_ENTITY + 2, t.as_mut_ptr(), n);
                 ucat(&mut url, &mut ul, &t[..n]);
             }
             4 => {
                 ucat(&mut url, &mut ul, b"/api/events/");
                 let n = slen(this, HA_DOMAIN, 31);
                 let mut t = [0u8; 32];
-                core::ptr::copy_nonoverlapping(this.add(HA_DOMAIN + 1), t.as_mut_ptr(), n);
+                crate::sunits_to_bytes(this, HA_DOMAIN + 2, t.as_mut_ptr(), n);
                 ucat(&mut url, &mut ul, &t[..n]);
             }
             _ => {}
@@ -563,7 +559,7 @@ unsafe fn ha_rest(this: *mut u8, ctx: *mut u8, now: i64, op: i32, exec: bool, la
         let tn = slen(this, HA_TOKEN, 255);
         if tn > 0 {
             let mut t = [0u8; 256];
-            core::ptr::copy_nonoverlapping(this.add(HA_TOKEN + 1), t.as_mut_ptr(), tn);
+            crate::sunits_to_bytes(this, HA_TOKEN + 2, t.as_mut_ptr(), tn);
             hcat(&mut hdrs, &mut hl, &t[..tn]);
         }
         hcat(&mut hdrs, &mut hl, b"\r\nAccept: application/json\r\n");
@@ -778,7 +774,7 @@ unsafe fn ws_event(this: *mut u8, payload: *const u8, plen: usize) {
         matches = true;
         let mut i = 0usize;
         while i < en {
-            if at(this.add(HA_ENTITY + 1), i) != ent[i] {
+            if ru16(this.add(HA_ENTITY + 2 + i * 2)) as u8 != ent[i] {
                 matches = false;
                 break;
             }
@@ -856,7 +852,7 @@ unsafe fn ha_ws(this: *mut u8, ctx: *mut u8, now: i64) -> i32 {
             return 0;
         }
         let mut hbuf = [0u8; 64];
-        core::ptr::copy_nonoverlapping(this.add(HA_HOST + 1), hbuf.as_mut_ptr(), hn);
+        crate::sunits_to_bytes(this, HA_HOST + 2, hbuf.as_mut_ptr(), hn);
         let has_scheme = hn >= 3 && {
             let hs = core::slice::from_raw_parts(hbuf.as_ptr(), hn);
             hs.windows(3).any(|w| w == b"://")
@@ -897,7 +893,7 @@ unsafe fn ha_ws(this: *mut u8, ctx: *mut u8, now: i64) -> i32 {
         let pln = slen(this, HA_PATH, 63);
         if pln > 0 {
             let mut t = [0u8; 64];
-            core::ptr::copy_nonoverlapping(this.add(HA_PATH + 1), t.as_mut_ptr(), pln);
+            crate::sunits_to_bytes(this, HA_PATH + 2, t.as_mut_ptr(), pln);
             ucat(&mut url, &mut ul, &t[..pln]);
         } else {
             ucat(&mut url, &mut ul, b"/api/websocket");
@@ -968,8 +964,9 @@ unsafe fn ha_ws(this: *mut u8, ctx: *mut u8, now: i64) -> i32 {
                 cl += head.len();
                 let tn = slen(this, HA_TOKEN, 255);
                 if tn > 0 {
-                    core::ptr::copy_nonoverlapping(
-                        this.add(HA_TOKEN + 1),
+                    crate::sunits_to_bytes(
+                        this,
+                        HA_TOKEN + 2,
                         cmd.as_mut_ptr().add(cl),
                         tn,
                     );

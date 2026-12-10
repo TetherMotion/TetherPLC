@@ -138,9 +138,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_Profinet(this: *mut u8, ctx: *mut u8) -> i
             while nl < 31 && nbuf[nl] != 0 {
                 nl += 1;
             }
-            let nm = this.add(PN_NAME);
-            *nm = nl as u8;
-            core::ptr::copy_nonoverlapping(nbuf.as_ptr(), nm.add(1), nl);
+            crate::bytes_to_sunits(this, PN_NAME, PN_NAME + 2,
+                                   31, nbuf.as_ptr(), nl);
             wu32(this.add(PN_VENDOR), vendor);
             wu32(this.add(PN_DEVID), device);
             wu32(this.add(PN_ROLE), role);

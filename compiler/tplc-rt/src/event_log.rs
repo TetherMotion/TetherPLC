@@ -21,12 +21,12 @@ pub(crate) const EV_DROPPED: usize = 56;
 pub(crate) const EV_STATUS: usize = 60;
 pub(crate) const EV_ERRID: usize = 64;
 pub(crate) const EV_TEXT_LEN: usize = 68;
-pub(crate) const EV_TEXT: usize = 69;
-pub(crate) const EV_TXTO_LEN: usize = 150;
-pub(crate) const EV_TXTO: usize = 151;
-pub(crate) const EV_TSTAMP: usize = 232;
-pub(crate) const EV_CSTAMP: usize = 240;
-pub(crate) const EV_FSTAMP: usize = 248;
+pub(crate) const EV_TEXT: usize = 70;
+pub(crate) const EV_TXTO_LEN: usize = 230;
+pub(crate) const EV_TXTO: usize = 232;
+pub(crate) const EV_TSTAMP: usize = 392;
+pub(crate) const EV_CSTAMP: usize = 400;
+pub(crate) const EV_FSTAMP: usize = 408;
 
 // TplcEventlogService vtable: size@0 abi@4 host@8
 pub(crate) const EV_SVC_RAISE: usize = 16;
@@ -122,8 +122,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_EventLog(this: *mut u8, ctx: *mut u8) -> i
                 wu64(this.add(EV_CSTAMP), rd64(112));
                 wu64(this.add(EV_FSTAMP), rd64(120));
                 let n = info[100].min(80) as usize;
-                core::ptr::copy_nonoverlapping(info.as_ptr().add(20), this.add(EV_TXTO), n);
-                *this.add(EV_TXTO_LEN) = n as u8;
+                crate::bytes_to_sunits(this, EV_TXTO_LEN, EV_TXTO,
+                                       80, info.as_ptr().add(20), n);
             } else {
                 wu32(this.add(EV_ERRID), (-rc).max(0) as u32);
             }

@@ -25,8 +25,8 @@ pub(crate) const I70C_CLOSE: usize = 76;
 pub(crate) const I70C_EXEC: usize = 77;
 pub(crate) const I70C_BUSY: usize = 78;
 pub(crate) const I70C_DONE: usize = 79;
-pub(crate) const I70C_LAST_EXEC: usize = 64;
-pub(crate) const I70C_LAST_CLOSE: usize = 65;
+pub(crate) const I70C_LAST_EXEC: usize = 80;
+pub(crate) const I70C_LAST_CLOSE: usize = 81;
 
 // FB_Iec870Tx member offsets (see builtin_fb_layout("FB_Iec870Tx"))
 pub(crate) const I70T_CONN_HANDLE: usize = 0;
@@ -175,10 +175,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iec870Conn(this: *mut u8, ctx: *mut u8) ->
         @16, ca_size u16 @18, cot_size u16 @20, reserved u16 @22,
         timeout_ms u32 @24, keepalive_ms u32 @28, reserved2 @32 */
         let mut req = [0u8; 36];
-        let hn = (*this.add(I70C_HOST_LEN) as usize).min(15);
-        if hn > 0 {
-            core::ptr::copy_nonoverlapping(this.add(I70C_HOST), req.as_mut_ptr(), hn);
-        }
+        let hn = crate::rslen(this, I70C_HOST_LEN).min(15);
+        crate::sunits_to_bytes(this, I70C_HOST, req.as_mut_ptr(), hn);
         let mut w16 = |off: usize, v: u16| {
             core::ptr::copy_nonoverlapping(v.to_le_bytes().as_ptr(), req.as_mut_ptr().add(off), 2);
         };

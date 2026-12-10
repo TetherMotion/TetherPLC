@@ -32,9 +32,9 @@ pub(crate) const SE_ERRID: usize = 696;
 pub(crate) const SE_EXEC: usize = 700;
 pub(crate) const SE_BUSY: usize = 701;
 pub(crate) const SE_DONE: usize = 702;
-pub(crate) const SE_LAST_EXEC: usize = 383;
-pub(crate) const SE_DEADLINE: usize = 384;
-pub(crate) const SE_SENT: usize = 392;
+pub(crate) const SE_LAST_EXEC: usize = 703;
+pub(crate) const SE_DEADLINE: usize = 704;
+pub(crate) const SE_SENT: usize = 712;
 
 pub(crate) const SER_OP_OPEN: i32 = 1;
 pub(crate) const SER_OP_WRITE: i32 = 2;
@@ -71,9 +71,7 @@ pub(crate) unsafe fn ser_done(this: *mut u8, result: i32) {
 
 /// copy the len-prefixed DEV member into a NUL-terminated buffer
 pub(crate) unsafe fn dev_cstr(this: *const u8, out: *mut u8) {
-    let n = (*this.add(SE_DEV_LEN) as usize).min(63);
-    core::ptr::copy_nonoverlapping(this.add(SE_DEV), out, n);
-    *out.add(n) = 0;
+    uacstr(this, SE_DEV_LEN, SE_DEV, 63, out);
 }
 
 /// resolve the tplc-serial service table through ctx->svc->get_service
@@ -167,8 +165,10 @@ pub unsafe extern "C" fn __tplc_rt_FB_Serial(this: *mut u8, ctx: *mut u8) -> i32
         }
         SER_OP_WRITE => {
             let dlen = ru32(this.add(SE_DLEN)) as usize;
-            let slen = (*this.add(SE_DATA_LEN) as usize).min(256);
+            let slen = crate::rslen(this, SE_DATA_LEN).min(256);
             let total = if dlen > 0 { dlen.min(256) } else { slen };
+            let mut data = [0u8; 256];
+            crate::sunits_to_bytes(this, SE_DATA, data.as_mut_ptr(), total);
             let mut sent = ru32(this.add(SE_SENT)) as usize;
             let f: FSerWrite = core::mem::transmute(serfn(ser, SER_WRITE));
             for _ in 0..8 {
@@ -179,7 +179,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Serial(this: *mut u8, ctx: *mut u8) -> i32
                 match f(
                     ser,
                     ru32(this.add(SE_HANDLE)),
-                    this.add(SE_DATA).add(sent),
+                    data.as_ptr().add(sent),
                     (total - sent) as u32,
                     &mut done,
                 ) {
@@ -203,16 +203,18 @@ pub unsafe extern "C" fn __tplc_rt_FB_Serial(this: *mut u8, ctx: *mut u8) -> i32
         }
         SER_OP_READ => {
             let mut done: u32 = 0;
+            let mut data = [0u8; 256];
             let f: FSerRead = core::mem::transmute(serfn(ser, SER_READ));
             match f(
                 ser,
                 ru32(this.add(SE_HANDLE)),
-                this.add(SE_DATA),
+                data.as_mut_ptr(),
                 256,
                 &mut done,
             ) {
                 0 => {
-                    *this.add(SE_DATA_LEN) = done.min(256) as u8;
+                    crate::bytes_to_sunits(this, SE_DATA_LEN, SE_DATA,
+                                           256, data.as_ptr(), done as usize);
                     wu32(this.add(SE_DLEN), done);
                     ser_done(this, done as i32);
                 }

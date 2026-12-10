@@ -160,13 +160,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_UaClient(this: *mut u8, ctx: *mut u8) -> i
                             n2 += 1;
                         }
                         let n = n2.min(255);
-                        core::ptr::copy_nonoverlapping(
-                            v.as_ptr().add(UAV_STR),
-                            this.add(UA_SVAL),
-                            n,
-                        );
-                        *this.add(UA_SVAL_LEN) = n as u8;
-                        *this.add(UA_SVAL + n) = 0;
+                        crate::bytes_to_sunits(this, UA_SVAL_LEN, UA_SVAL,
+                                               255, v.as_ptr().add(UAV_STR), n);
                     }
                     _ => {}
                 }
@@ -194,12 +189,9 @@ pub unsafe extern "C" fn __tplc_rt_FB_UaClient(this: *mut u8, ctx: *mut u8) -> i
                 ),
             }
             if vt == 5 {
-                let sn = (*this.add(UA_SVAL_LEN) as usize).min(231);
-                core::ptr::copy_nonoverlapping(
-                    this.add(UA_SVAL),
-                    v.as_mut_ptr().add(UAV_STR),
-                    sn,
-                );
+                let sn = crate::rslen(this, UA_SVAL_LEN).min(231);
+                crate::sunits_to_bytes(this, UA_SVAL,
+                                       v.as_mut_ptr().add(UAV_STR), sn);
                 *v.as_mut_ptr().add(UAV_STR + sn) = 0;
             }
             let f: FUaWrite = core::mem::transmute(uafn(svc, UA_SVC_WRITE));

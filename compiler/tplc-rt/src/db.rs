@@ -12,13 +12,13 @@ pub(crate) const DB_ERRLEN: usize = 20;
 pub(crate) const DB_STATUS: usize = 24;
 pub(crate) const DB_ERRID: usize = 28;
 pub(crate) const DB_PATH_LEN: usize = 32;
-pub(crate) const DB_PATH: usize = 33;
-pub(crate) const DB_SQL_LEN: usize = 160;
-pub(crate) const DB_SQL: usize = 161;
-pub(crate) const DB_BUF_LEN: usize = 416;
-pub(crate) const DB_BUF: usize = 417;
-pub(crate) const DB_ERR_LEN: usize = 672;
-pub(crate) const DB_ERR: usize = 673;
+pub(crate) const DB_PATH: usize = 34;
+pub(crate) const DB_SQL_LEN: usize = 288;
+pub(crate) const DB_SQL: usize = 290;
+pub(crate) const DB_BUF_LEN: usize = 800;
+pub(crate) const DB_BUF: usize = 802;
+pub(crate) const DB_ERR_LEN: usize = 1312;
+pub(crate) const DB_ERR: usize = 1314;
 
 // TplcDbService vtable: size@0 abi@4 host@8
 pub(crate) const DB_SVC_OPEN: usize = 16;
@@ -104,8 +104,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_Db(this: *mut u8, ctx: *mut u8) -> i32 {
                 wu32(this.add(DB_ROWS), rows);
                 wu32(this.add(DB_COLS), cols);
                 let n = (0..256).position(|i| out[i] == 0).unwrap_or(255);
-                core::ptr::copy_nonoverlapping(out.as_ptr(), this.add(DB_BUF), n);
-                *this.add(DB_BUF_LEN) = n as u8;
+                crate::bytes_to_sunits(this, DB_BUF_LEN, DB_BUF,
+                                       255, out.as_ptr(), n);
             }
         }
         4 => {
@@ -120,8 +120,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_Db(this: *mut u8, ctx: *mut u8) -> i32 {
                        127, &mut n);
             set_rc(rc);
             if rc == 0 {
-                core::ptr::copy_nonoverlapping(out.as_ptr(), this.add(DB_ERR), n as usize);
-                *this.add(DB_ERR_LEN) = n as u8;
+                crate::bytes_to_sunits(this, DB_ERR_LEN, DB_ERR,
+                                       127, out.as_ptr(), n as usize);
                 wu32(this.add(DB_ERRLEN), n);
             }
         }

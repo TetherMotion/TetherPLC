@@ -30,9 +30,9 @@ pub(crate) const AD_ERRID: usize = 600;
 pub(crate) const AD_EXEC: usize = 604;
 pub(crate) const AD_BUSY: usize = 605;
 pub(crate) const AD_DONE: usize = 606;
-pub(crate) const AD_LAST_EXEC: usize = 335;
-pub(crate) const AD_DEADLINE: usize = 336;
-pub(crate) const AD_SENT: usize = 344;
+pub(crate) const AD_LAST_EXEC: usize = 607;
+pub(crate) const AD_DEADLINE: usize = 608;
+pub(crate) const AD_SENT: usize = 616;
 
 pub(crate) const ADS_OP_OPEN: i32 = 1;
 pub(crate) const ADS_OP_READ: i32 = 2;
@@ -70,9 +70,7 @@ pub(crate) unsafe fn ads_done(this: *mut u8, result: i32) {
 
 /// copy the len-prefixed HOST member into a NUL-terminated buffer
 pub(crate) unsafe fn ad_host_cstr(this: *const u8, out: *mut u8) {
-    let n = (*this.add(AD_HOST_LEN) as usize).min(15);
-    core::ptr::copy_nonoverlapping(this.add(AD_HOST), out, n);
-    *out.add(n) = 0;
+    uacstr(this, AD_HOST_LEN, AD_HOST, 15, out);
 }
 
 /// resolve the tplc-ads service table through ctx->svc->get_service
@@ -158,6 +156,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Ads(this: *mut u8, ctx: *mut u8) -> i32 {
             let req_len = ru32(this.add(AD_DLEN)).min(256);
             let mut rlen: u32 = 0;
             let mut adserr: u32 = 0;
+            let mut data = [0u8; 256];
             let f: FAdsRead = core::mem::transmute(adsfn(ads, ADS_READ));
             let rc = f(
                 ads,
@@ -165,14 +164,15 @@ pub unsafe extern "C" fn __tplc_rt_FB_Ads(this: *mut u8, ctx: *mut u8) -> i32 {
                 ru32(this.add(AD_IDXGRP)),
                 ru32(this.add(AD_IDXOFF)),
                 req_len,
-                this.add(AD_DATA),
+                data.as_mut_ptr(),
                 256,
                 &mut rlen,
                 &mut adserr,
             );
             match rc {
                 0 => {
-                    *this.add(AD_DATA_LEN) = rlen.min(256) as u8;
+                    crate::bytes_to_sunits(this, AD_DATA_LEN, AD_DATA,
+                                           256, data.as_ptr(), rlen as usize);
                     wu32(this.add(AD_DLEN), rlen);
                     ads_done(this, adserr as i32);
                 }
@@ -182,8 +182,10 @@ pub unsafe extern "C" fn __tplc_rt_FB_Ads(this: *mut u8, ctx: *mut u8) -> i32 {
         }
         ADS_OP_WRITE => {
             let dlen = ru32(this.add(AD_DLEN)) as usize;
-            let slen = (*this.add(AD_DATA_LEN) as usize).min(256);
+            let slen = crate::rslen(this, AD_DATA_LEN).min(256);
             let total = if dlen > 0 { dlen.min(256) } else { slen };
+            let mut data = [0u8; 256];
+            crate::sunits_to_bytes(this, AD_DATA, data.as_mut_ptr(), total);
             let mut adserr: u32 = 0;
             let f: FAdsWrite = core::mem::transmute(adsfn(ads, ADS_WRITE));
             let rc = f(
@@ -191,7 +193,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Ads(this: *mut u8, ctx: *mut u8) -> i32 {
                 ru32(this.add(AD_HANDLE)),
                 ru32(this.add(AD_IDXGRP)),
                 ru32(this.add(AD_IDXOFF)),
-                this.add(AD_DATA),
+                data.as_ptr(),
                 total as u32,
                 &mut adserr,
             );

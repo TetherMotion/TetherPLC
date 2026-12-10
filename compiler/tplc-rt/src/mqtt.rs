@@ -51,12 +51,12 @@ pub(crate) const MQ_WILLRETAIN: usize = 4040;
 // data@1429 cap127, TLSKEYFILE u8len@1556+data@1557 cap127.
 pub(crate) const MQ_USETLS: usize = 4044;
 pub(crate) const MQ_TLSINSECURE: usize = 4048;
-pub(crate) const MQ_TLSCA_LEN: usize = 1300;
-pub(crate) const MQ_TLSCA: usize = 1301;
-pub(crate) const MQ_TLSCERT_LEN: usize = 1428;
-pub(crate) const MQ_TLSCERT: usize = 1429;
-pub(crate) const MQ_TLSKEY_LEN: usize = 1556;
-pub(crate) const MQ_TLSKEY: usize = 1557;
+pub(crate) const MQ_TLSCA_LEN: usize = 4052;
+pub(crate) const MQ_TLSCA: usize = 4054;
+pub(crate) const MQ_TLSCERT_LEN: usize = 4308;
+pub(crate) const MQ_TLSCERT: usize = 4310;
+pub(crate) const MQ_TLSKEY_LEN: usize = 4564;
+pub(crate) const MQ_TLSKEY: usize = 4566;
 // LASTMSGSINCE (appended): udint@1684.
 pub(crate) const MQ_LASTMSGSINCE: usize = 4820;
 // Backoff members (appended): BACKOFFMIN@1688, BACKOFFMAX@1692,
@@ -82,9 +82,10 @@ pub(crate) const MQ_M5PUBCTYPE: usize = 4870;
 pub(crate) const MQ_M5PUBRTOPIC_LEN: usize = 5124;
 pub(crate) const MQ_M5PUBRTOPIC: usize = 5126;
 pub(crate) const MQ_M5PUBCORR_LEN: usize = 5636;
+pub(crate) const MQ_M5PUBCORR_SLEN: usize = 5380;
 pub(crate) const MQ_M5PUBCORR: usize = 5382;
 #[allow(dead_code)] // reserved ABI slot
-pub(crate) const MQ_M5PUBCORRDLEN: usize = 2116;
+pub(crate) const MQ_M5PUBCORRDLEN: usize = 5636;
 pub(crate) const MQ_M5PUBUPROPS_LEN: usize = 5640;
 pub(crate) const MQ_M5PUBUPROPS: usize = 5642;
 // MQTT5 subscribe-prop members (appended): M5SUBNOLOCAL@2376,
@@ -108,8 +109,9 @@ pub(crate) const MQ_M5RXRTOPIC_LEN: usize = 6820;
 pub(crate) const MQ_M5RXRTOPIC: usize = 6822;
 pub(crate) const MQ_M5RXUPROPS_LEN: usize = 7076;
 pub(crate) const MQ_M5RXUPROPS: usize = 7078;
-pub(crate) const MQ_M5RXCORRDLEN: usize = 3108;
+pub(crate) const MQ_M5RXCORRDLEN: usize = 7588;
 pub(crate) const MQ_M5RXCORR_LEN: usize = 7588;
+pub(crate) const MQ_M5RXCORR_SLEN: usize = 7592;
 pub(crate) const MQ_M5RXCORR: usize = 7594;
 // Connect extras (appended): CONNECTMS@3240,
 // USERNAME Str[63] len@3244 data@3245, PASSWORD Str[127]
@@ -457,9 +459,10 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
                        rbuf.as_mut_ptr());
                 pptr(16, rbuf.as_ptr());
             }
-            if crate::rslen(this, MQ_M5PUBCORR_LEN) > 0 {
-                let cn = uacstr(this, MQ_M5PUBCORR_LEN, MQ_M5PUBCORR,
-                                127, xbuf.as_mut_ptr());
+            let cn = ru32(this.add(MQ_M5PUBCORR_LEN)).min(127) as usize;
+            if cn > 0 {
+                crate::sunits_to_bytes(this, MQ_M5PUBCORR, xbuf.as_mut_ptr(), cn);
+                *xbuf.as_mut_ptr().add(cn) = 0;
                 pptr(24, xbuf.as_ptr());
                 pw(32, cn as i32);
             }
@@ -572,7 +575,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
                 // correlation data @516, len @512 (binary)
                 let cn = rd(512).min(127) as usize;
                 wu32(this.add(MQ_M5RXCORRDLEN), cn as u32);
-                crate::bytes_to_sunits(this, MQ_M5RXCORR_LEN, MQ_M5RXCORR,
+                crate::bytes_to_sunits(this, MQ_M5RXCORR_SLEN, MQ_M5RXCORR,
                                        127, rx.as_ptr().add(516), cn);
             }
         }

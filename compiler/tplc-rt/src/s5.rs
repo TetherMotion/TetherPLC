@@ -20,8 +20,8 @@ pub(crate) const S5C_CLOSE: usize = 60;
 pub(crate) const S5C_EXEC: usize = 61;
 pub(crate) const S5C_BUSY: usize = 62;
 pub(crate) const S5C_DONE: usize = 63;
-pub(crate) const S5C_LAST_EXEC: usize = 48;
-pub(crate) const S5C_LAST_CLOSE: usize = 49;
+pub(crate) const S5C_LAST_EXEC: usize = 64;
+pub(crate) const S5C_LAST_CLOSE: usize = 65;
 
 // FB_S5Io member offsets (see builtin_fb_layout("FB_S5Io"))
 pub(crate) const S5I_CONN_HANDLE: usize = 0;
@@ -147,10 +147,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_S5Conn(this: *mut u8, ctx: *mut u8) -> i32
         reserved u16 @18, timeout_ms u32 @20, reserved2 u32 @24,
         reserved3 u32 @28 */
         let mut req = [0u8; 32];
-        let hn = (*this.add(S5C_HOST_LEN) as usize).min(15);
-        if hn > 0 {
-            core::ptr::copy_nonoverlapping(this.add(S5C_HOST), req.as_mut_ptr(), hn);
-        }
+        let hn = crate::rslen(this, S5C_HOST_LEN).min(15);
+        crate::sunits_to_bytes(this, S5C_HOST, req.as_mut_ptr(), hn);
         req[16..18].copy_from_slice(&(ru32(this.add(S5C_PORT)) as u16).to_le_bytes());
         req[20..24].copy_from_slice(&s7_timeout_ms(ri(this.add(S5C_TIMEOUT))).to_le_bytes());
         let mut h: u32 = 0;

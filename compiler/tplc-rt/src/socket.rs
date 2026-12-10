@@ -36,10 +36,10 @@ pub(crate) const SO_ERRID: usize = 580;
 pub(crate) const SO_EXEC: usize = 584;
 pub(crate) const SO_BUSY: usize = 585;
 pub(crate) const SO_DONE: usize = 586;
-pub(crate) const SO_LAST_EXEC: usize = 315;
-pub(crate) const SO_DEADLINE: usize = 320;
-pub(crate) const SO_SENT: usize = 328;
-pub(crate) const SO_PHASE: usize = 336;
+pub(crate) const SO_LAST_EXEC: usize = 587;
+pub(crate) const SO_DEADLINE: usize = 592;
+pub(crate) const SO_SENT: usize = 600;
+pub(crate) const SO_PHASE: usize = 608;
 
 pub(crate) const SOCK_OP_CONNECT: i32 = 1;
 pub(crate) const SOCK_OP_LISTEN: i32 = 2;
@@ -87,9 +87,7 @@ pub(crate) unsafe fn sock_done(this: *mut u8, result: i32) {
 
 /// copy the len-prefixed HOST member into a NUL-terminated buffer
 pub(crate) unsafe fn host_cstr(this: *const u8, out: *mut u8) {
-    let n = (*this.add(SO_HOST_LEN) as usize).min(15);
-    core::ptr::copy_nonoverlapping(this.add(SO_HOST), out, n);
-    *out.add(n) = 0;
+    uacstr(this, SO_HOST_LEN, SO_HOST, 15, out);
 }
 
 /// resolve the tplc-net service table through ctx->svc->get_service
@@ -205,8 +203,10 @@ pub unsafe extern "C" fn __tplc_rt_FB_Socket(this: *mut u8, ctx: *mut u8) -> i32
         }
         SOCK_OP_SEND => {
             let dlen = ru32(this.add(SO_DLEN)) as usize;
-            let slen = (*this.add(SO_DATA_LEN) as usize).min(256);
+            let slen = crate::rslen(this, SO_DATA_LEN).min(256);
             let total = if dlen > 0 { dlen.min(256) } else { slen };
+            let mut data = [0u8; 256];
+            crate::sunits_to_bytes(this, SO_DATA, data.as_mut_ptr(), total);
             let mut sent = ru32(this.add(SO_SENT)) as usize;
             let f: FNetSend = core::mem::transmute(netfn(net, NET_TCP_SEND));
             for _ in 0..8 {
@@ -217,7 +217,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Socket(this: *mut u8, ctx: *mut u8) -> i32
                 match f(
                     net,
                     ru32(this.add(SO_HANDLE)),
-                    this.add(SO_DATA).add(sent),
+                    data.as_ptr().add(sent),
                     (total - sent) as u32,
                     &mut done,
                 ) {
@@ -244,16 +244,18 @@ pub unsafe extern "C" fn __tplc_rt_FB_Socket(this: *mut u8, ctx: *mut u8) -> i32
             // full DATA capacity so a re-armed op cannot inherit a
             // stale cap from the previous transfer.
             let mut done: u32 = 0;
+            let mut data = [0u8; 256];
             let f: FNetRecv = core::mem::transmute(netfn(net, NET_TCP_RECV));
             match f(
                 net,
                 ru32(this.add(SO_HANDLE)),
-                this.add(SO_DATA),
+                data.as_mut_ptr(),
                 256,
                 &mut done,
             ) {
                 0 => {
-                    *this.add(SO_DATA_LEN) = done.min(256) as u8;
+                    crate::bytes_to_sunits(this, SO_DATA_LEN, SO_DATA,
+                                           256, data.as_ptr(), done as usize);
                     wu32(this.add(SO_DLEN), done);
                     sock_done(this, done as i32);
                 }
@@ -281,8 +283,10 @@ pub unsafe extern "C" fn __tplc_rt_FB_Socket(this: *mut u8, ctx: *mut u8) -> i32
         SOCK_OP_UDP_SENDTO => {
             host_cstr(this, hbuf.as_mut_ptr());
             let dlen = ru32(this.add(SO_DLEN)) as usize;
-            let slen = (*this.add(SO_DATA_LEN) as usize).min(256);
+            let slen = crate::rslen(this, SO_DATA_LEN).min(256);
             let total = if dlen > 0 { dlen.min(256) } else { slen };
+            let mut data = [0u8; 256];
+            crate::sunits_to_bytes(this, SO_DATA, data.as_mut_ptr(), total);
             let mut done: u32 = 0;
             let f: FNetSendTo = core::mem::transmute(netfn(net, NET_UDP_SENDTO));
             let rc = f(
@@ -290,7 +294,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Socket(this: *mut u8, ctx: *mut u8) -> i32
                 ru32(this.add(SO_HANDLE)),
                 hbuf.as_ptr(),
                 ru32(this.add(SO_PORT)) as u16,
-                this.add(SO_DATA),
+                data.as_ptr(),
                 total as u32,
                 &mut done,
             );
@@ -303,26 +307,28 @@ pub unsafe extern "C" fn __tplc_rt_FB_Socket(this: *mut u8, ctx: *mut u8) -> i32
             let mut peer = [0u8; 16];
             let mut pport: u16 = 0;
             let mut done: u32 = 0;
+            let mut data = [0u8; 256];
             let f: FNetRecvFrom = core::mem::transmute(netfn(net, NET_UDP_RECVFROM));
             match f(
                 net,
                 ru32(this.add(SO_HANDLE)),
-                this.add(SO_DATA),
+                data.as_mut_ptr(),
                 256,
                 peer.as_mut_ptr(),
                 &mut pport,
                 &mut done,
             ) {
                 0 => {
-                    *this.add(SO_DATA_LEN) = done.min(256) as u8;
+                    crate::bytes_to_sunits(this, SO_DATA_LEN, SO_DATA,
+                                           256, data.as_ptr(), done as usize);
                     wu32(this.add(SO_DLEN), done);
                     // peer endpoint -> HOST string + AUX port
                     let mut n = 0usize;
                     while n < 15 && peer[n] != 0 {
                         n += 1;
                     }
-                    *this.add(SO_HOST_LEN) = n as u8;
-                    core::ptr::copy_nonoverlapping(peer.as_ptr(), this.add(SO_HOST), n);
+                    crate::bytes_to_sunits(this, SO_HOST_LEN, SO_HOST,
+                                           15, peer.as_ptr(), n);
                     wu32(this.add(SO_AUX), pport as u32);
                     sock_done(this, done as i32);
                 }

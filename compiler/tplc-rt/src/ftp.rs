@@ -26,8 +26,8 @@ pub(crate) const FTPC_CLOSE: usize = 188;
 pub(crate) const FTPC_EXEC: usize = 189;
 pub(crate) const FTPC_BUSY: usize = 190;
 pub(crate) const FTPC_DONE: usize = 191;
-pub(crate) const FTPC_LAST_EXEC: usize = 112;
-pub(crate) const FTPC_LAST_CLOSE: usize = 113;
+pub(crate) const FTPC_LAST_EXEC: usize = 192;
+pub(crate) const FTPC_LAST_CLOSE: usize = 193;
 
 // FB_FtpCmd member offsets
 pub(crate) const FTC_CONN_HANDLE: usize = 0;
@@ -43,7 +43,7 @@ pub(crate) const FTC_TEXT: usize = 290;
 pub(crate) const FTC_EXEC: usize = 544;
 pub(crate) const FTC_BUSY: usize = 545;
 pub(crate) const FTC_DONE: usize = 546;
-pub(crate) const FTC_LAST_EXEC: usize = 291;
+pub(crate) const FTC_LAST_EXEC: usize = 547;
 
 // FB_FtpXfer member offsets
 pub(crate) const FTX_CONN_HANDLE: usize = 0;
@@ -64,8 +64,8 @@ pub(crate) const FTX_UP_DATA: usize = 816;
 pub(crate) const FTX_EXEC: usize = 1328;
 pub(crate) const FTX_BUSY: usize = 1329;
 pub(crate) const FTX_DONE: usize = 1330;
-pub(crate) const FTX_LAST_EXEC: usize = 1203;
-pub(crate) const FTX_FEED_DONE: usize = 1204;
+pub(crate) const FTX_LAST_EXEC: usize = 1331;
+pub(crate) const FTX_FEED_DONE: usize = 1332;
 
 // TplcFtpService vtable offsets (struct_size@0, abi@4, host@8)
 pub(crate) const FTP_SVC_OPEN: usize = 16;
@@ -116,10 +116,8 @@ pub(crate) unsafe fn ftp_str_to_buf(
     dst: *mut u8,
     dst_cap: usize,
 ) {
-    let n = (*this.add(len_off) as usize).min(str_cap).min(dst_cap - 1);
-    if n > 0 {
-        core::ptr::copy_nonoverlapping(this.add(ch_off), dst, n);
-    }
+    let n = crate::rslen(this, len_off).min(str_cap).min(dst_cap - 1);
+    crate::sunits_to_bytes(this, ch_off, dst, n);
     *dst.add(n) = 0;
 }
 
@@ -367,10 +365,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_FtpCmd(this: *mut u8, ctx: *mut u8) -> i32
     while tl < 127 && tbuf[tl] != 0 {
         tl += 1;
     }
-    *this.add(FTC_TEXT_LEN) = tl as u8;
-    if tl > 0 {
-        core::ptr::copy_nonoverlapping(tbuf.as_ptr(), this.add(FTC_TEXT), tl);
-    }
+    crate::bytes_to_sunits(this, FTC_TEXT_LEN, FTC_TEXT,
+                           127, tbuf.as_ptr(), tl);
     if st != 0 {
         wb(this.add(FTC_BUSY), false);
         wb(this.add(FTC_DONE), true);

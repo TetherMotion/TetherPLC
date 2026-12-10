@@ -112,12 +112,14 @@ pub unsafe extern "C" fn __tplc_rt_FB_EnOcean(this: *mut u8, ctx: *mut u8) -> i3
             }
         }
         4 => {
-            let n = (*this.add(ENO_DATA_LEN) as usize).min(255);
+            let n = crate::rslen(this, ENO_DATA_LEN).min(255);
+            let mut data = [0u8; 256];
+            crate::sunits_to_bytes(this, ENO_DATA, data.as_mut_ptr(), n);
             let f: FEnoSend = core::mem::transmute(mbusfn(svc, ENO_SVC_SEND));
             set_rc(f(svc, ru32(this.add(ENO_HANDLE)),
                      ru32(this.add(ENO_ORG)), ru32(this.add(ENO_SENDER)),
                      ru32(this.add(ENO_DEST)),
-                     this.add(ENO_DATA), n as u32));
+                     data.as_ptr(), n as u32));
         }
         5 => {
             let mut out = [0u8; 255];
@@ -135,8 +137,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_EnOcean(this: *mut u8, ctx: *mut u8) -> i3
                 wu32(this.add(ENO_RORG), org);
                 wu32(this.add(ENO_RSENDER), sender);
                 let n = (rc as usize).min(255);
-                core::ptr::copy_nonoverlapping(out.as_ptr(), this.add(ENO_RXPAYLOAD), n);
-                *this.add(ENO_RXPAYLOAD_LEN) = n as u8;
+                crate::bytes_to_sunits(this, ENO_RXPAYLOAD_LEN, ENO_RXPAYLOAD,
+                                       255, out.as_ptr(), n);
                 wu32(this.add(ENO_RXB0), if n > 0 { out[0] as u32 } else { 0 });
             }
         }
