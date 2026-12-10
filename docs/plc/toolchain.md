@@ -164,14 +164,18 @@ TPLCC=compiler/target/release/tplcc tests/perf/compile_time.sh -n 5
 ```
 
 The quick suite covers trivial check/build, STRING-heavy scaling and a
-numeric library build; `--full` adds the multi-second Home Assistant
-library/application cases. Every case invokes `tplcc --json --time`,
+numeric library build; `--full` adds the Home Assistant library and
+application cases. Every case invokes `tplcc --json --time`,
 so the report contains both external process wall time and the internal
 per-stage `timings_ms` breakdown.
 
-First phase-1 validation on this host (release compiler, trivial ST):
-the first uncached runtime-archive build was ~920 ms, a warm rt-cache
-build ~19 ms with `rt_prepare` ~0.23 ms, and a compile-cache hit
+Validation on this host (release compiler, uncached compile/package
+path but warm runtime-archive cache): a trivial build is ~30 ms wall,
+the 10-statement `STRING[255]` equality case ~43 ms, the Home
+Assistant bridge library ~331 ms, and the HA demo application using
+library bitcode ~406 ms. Before the string/aggregate lowering work the
+HA cases were roughly 9.4/10.5 s; the remaining time is mostly normal
+`emit_object` backend work plus the final link. A compile-cache hit is
 ~0.4 ms inside `tplcc` (process wall time remains a few milliseconds).
 Treat these as evidence of shape, not guaranteed cross-host numbers.
 

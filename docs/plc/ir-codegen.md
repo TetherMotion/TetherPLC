@@ -4,6 +4,26 @@
 > retired plan chapters; this document is authoritative (see
 > `architecture.md` §7).
 
+## String/aggregate lowering
+
+String stores preserve the blob representation invariant (length unit,
+live code units, zero padding) through memory operations rather than
+`extractvalue`/`insertvalue` aggregate reconstruction. Cross-capacity
+stores zero the destination capacity, copy the bounded source payload,
+and clamp the length unit when truncating. `=`/`<>` compare the length
+unit and then scan only the live units in a bounded runtime loop; the
+loop is allocation-free and libc-free. This avoids O(capacity) SSA
+chains for ordinary `STRING[255]`/`STRING[511]` programs while keeping
+the exact truncation and comparison semantics.
+
+Object emission runs LLVM's narrow `memcpyopt` pass on a cloned module
+before invoking the target backend. Aggregate load/store copies are
+legal IR but instruction selection scalarizes them element-by-element,
+which made DAG combining dominate large string/FB programs; `memcpyopt`
+recognizes those copies while they are still cheap IR patterns. This is
+not a full optimization pipeline and the canonical package bitcode is
+still emitted before the object-only transformation.
+
 ## Online-change emission (online-change.md)
 
 - `tplc-mir/migrate.rs` decodes LAYD/SMAP/TYPC from a predecessor
