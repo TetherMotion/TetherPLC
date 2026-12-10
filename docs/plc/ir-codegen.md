@@ -24,6 +24,29 @@ recognizes those copies while they are still cheap IR patterns. This is
 not a full optimization pipeline and the canonical package bitcode is
 still emitted before the object-only transformation.
 
+## Library object linking
+
+A compatible host-target library package has two roles during an
+application build. Its `IrBitcode` is linked into the application
+package's retained bitcode so the `.tplc` remains a complete,
+retargetable interchange artifact. Its relocatable `TargetObj` is
+linked directly into the native `.so`, avoiding a second LLVM backend
+compilation of unchanged library bodies. These paths are deliberately
+separate: object linking is a native-link optimization, not a reduction
+of the package contract.
+
+The driver scans object symbol tables in-process for defined and
+undefined `__tplc_pou_*` symbols, seeds the closure from call sites in
+the application module, and links only library objects that provide a
+needed symbol. `objcopy` localizes unexported POU definitions plus the
+library-local `tplc_abi_version`; this prevents same-named baked-in
+helper POUs in different libraries from colliding while preserving each
+object's internal implementation. Whole unused library objects are
+omitted, but the current monolithic object granularity cannot strip
+unused functions from an otherwise-needed object. Missing, non-ELF, or
+endian-incompatible objects select the legacy whole-module bitcode
+pipeline instead.
+
 ## Online-change emission (online-change.md)
 
 - `tplc-mir/migrate.rs` decodes LAYD/SMAP/TYPC from a predecessor

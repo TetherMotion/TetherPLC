@@ -112,6 +112,21 @@ name; default is the output file stem) round out the compat-library
 flow — see `plan/21-twincat-libraries.md` §8 C0 and
 `compat/README.md` for the compat layer status;
 `compat/twincat/INDEX.md` indexes the per-library catalog.
+
+For a native host-target application build, compatible library packages
+are consumed as binary artifacts: their relocatable objects link
+directly with the application object instead of sending unchanged
+library bodies through the LLVM backend again. The package bitcode is
+still completed with library bitcode for inspection, migration, and
+retargeting; foreign targets, missing/non-ELF objects, and endianness
+mismatches fall back to the older whole-module bitcode path. Object
+linking computes the referenced-provider closure and omits wholly
+unreferenced library objects. Because a library object is currently
+monolithic, unreferenced POUs inside a *used* library can still occupy
+native `.so` space even though they are hidden/localized and are dead
+stripped from the retained bitcode; finer per-POU objects are future
+work. `--json` reports `"library_object_link":true` when this path is
+active, and `--time` reports `lib_object_prepare`.
 St spans carry
 `file/offset/len/line/col`;
 Fbd spans carry `sheet/node/pin`; non-frontend failures (LLVM verify,
@@ -170,14 +185,18 @@ so the report contains both external process wall time and the internal
 per-stage `timings_ms` breakdown.
 
 Validation on this host (release compiler, uncached compile/package
-path but warm runtime-archive cache): a trivial build is ~30 ms wall,
-the 10-statement `STRING[255]` equality case ~43 ms, the Home
-Assistant bridge library ~331 ms, and the HA demo application using
-library bitcode ~406 ms. Before the string/aggregate lowering work the
-HA cases were roughly 9.4/10.5 s; the remaining time is mostly normal
-`emit_object` backend work plus the final link. A compile-cache hit is
-~0.4 ms inside `tplcc` (process wall time remains a few milliseconds).
-Treat these as evidence of shape, not guaranteed cross-host numbers.
+path but warm runtime-archive cache): a trivial build is ~35 ms wall,
+the 10-statement `STRING[255]` equality case ~45 ms, the numeric ATC
+library ~156 ms, the Home Assistant bridge library ~354 ms, and the HA
+demo application linking the two library objects ~104 ms. Before the
+string/aggregate lowering work the HA cases were roughly 9.4/10.5 s;
+after that lowering but before direct object linking the HA application
+was still ~400 ms because unchanged library bitcode went through the
+backend again. The remaining application time is mostly the final link,
+retained-package bitcode linking, frontend/sema, and normal application
+`emit_object` work. A compile-cache hit is ~0.4 ms inside `tplcc`
+(process wall time remains a few milliseconds). Treat these as evidence
+of shape, not guaranteed cross-host numbers.
 
 ## 2. Why `.tplc` carries both bitcode and native code
 

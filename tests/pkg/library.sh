@@ -197,5 +197,91 @@ cp "$LIB_ST" "$WORK/installed_st/"
     && ok "target mismatch falls back to source inclusion" \
     || ok "target mismatch skipped (no aarch64 backend)"
 
+# --- direct object linking --------------------------------------------
+# Native compatible packages link their relocatable objects directly.
+# The JSON flag exposes that path; the final TargetObj is the linked .so.
+"$TPLCC" build "$WORK/main_one.st" --lib "$WORK/libmath.tplc" \
+    -o "$WORK/demo_obj.tplc" --json >"$WORK/demo_obj.json" 2>/dev/null \
+    && grep -q '"library_object_link":true' "$WORK/demo_obj.json" \
+    && ok "native consumer uses library object link" \
+    || bad "native consumer uses library object link"
+
+# A passed-but-unreferenced library package is not an explicit linker
+# input: object linking must behave like selective library ingestion,
+# not like blindly concatenating every --lib artifact.
+cat > "$WORK/unused.st" <<'EOF'
+FUNCTION_BLOCK FB_NotNeeded
+VAR_OUTPUT Q : DINT; END_VAR
+    Q := 99;
+END_FUNCTION_BLOCK
+EOF
+"$TPLCC" build --library --name UnusedLib "$WORK/unused.st" \
+    -o "$WORK/unused.tplc" >/dev/null 2>&1
+"$TPLCC" build "$WORK/main_one.st" \
+    --lib "$WORK/libmath.tplc" --lib "$WORK/unused.tplc" \
+    -o "$WORK/demo_obj_selective.tplc" >/dev/null 2>&1 \
+    && "$PKG" pkg get "$WORK/demo_obj_selective.tplc" TargetObj \
+        "$WORK/demo_obj_selective.so" >/dev/null 2>&1 \
+    && ! nm "$WORK/demo_obj_selective.so" 2>/dev/null | grep -q '__tplc_pou_FB_NotNeeded' \
+    && ok "unreferenced library object omitted" \
+    || bad "unreferenced library object omitted"
+
+# Two libraries may bake in a same-named helper POU with different
+# implementations. Object-level linking localizes the duplicate instead
+# of failing with a multiple definition; each exported FB must still
+# execute against its own object-local helper.
+cat > "$WORK/dupa.st" <<'EOF'
+FUNCTION F_Shared : DINT
+VAR_INPUT X : DINT; END_VAR
+    F_Shared := X + 1;
+END_FUNCTION
+FUNCTION_BLOCK FB_DupA
+VAR_OUTPUT Q : DINT; END_VAR
+    Q := F_Shared(10);
+END_FUNCTION_BLOCK
+EOF
+cat > "$WORK/dupb.st" <<'EOF'
+FUNCTION F_Shared : DINT
+VAR_INPUT X : DINT; END_VAR
+    F_Shared := X + 10;
+END_FUNCTION
+FUNCTION_BLOCK FB_DupB
+VAR_OUTPUT Q : DINT; END_VAR
+    Q := F_Shared(20);
+END_FUNCTION_BLOCK
+EOF
+cat > "$WORK/dupmain.st" <<'EOF'
+PROGRAM DupDemo
+VAR
+    a : FB_DupA;
+    b : FB_DupB;
+    outv AT %QD0 : DINT;
+END_VAR
+    a();
+    b();
+    outv := a.Q * 100 + b.Q;
+END_PROGRAM
+EOF
+"$TPLCC" build --library --name DupA "$WORK/dupa.st" -o "$WORK/dupa.tplc" >/dev/null 2>&1 \
+    && "$TPLCC" build --library --name DupB "$WORK/dupb.st" -o "$WORK/dupb.tplc" >/dev/null 2>&1 \
+    && "$TPLCC" build "$WORK/dupmain.st" --lib "$WORK/dupa.tplc" --lib "$WORK/dupb.tplc" \
+        -o "$WORK/dupapp.tplc" --json >"$WORK/dupapp.json" 2>/dev/null \
+    && grep -q '"library_object_link":true' "$WORK/dupapp.json" \
+    && ok "duplicate baked-in helper POUs link" \
+    || bad "duplicate baked-in helper POUs link"
+
+if [ -x ./build/tether-plc-sim ] && [ -x ./build/tether-plc ] && [ -f "$WORK/dupapp.tplc" ]; then
+    # 11*100 + 30 = 1130 decimal = 0x46a, little-endian DINT bytes.
+    printf 'step 0  time=0  expect 0=6a040000\n' >"$WORK/dupsteps.txt"
+    ./build/tether-plc-sim --image /tplc_pkg_dup_test --package "$WORK/dupapp.tplc" \
+        --steps "$WORK/dupsteps.txt" --plc ./build/tether-plc \
+        >"$WORK/dupsim.log" 2>&1 \
+        && grep -q 'all matched' "$WORK/dupsim.log" \
+        && ok "object-linked duplicate helper runtime behavior" \
+        || bad "object-linked duplicate helper runtime behavior"
+else
+    echo "SKIP duplicate helper runtime replay (no sim binaries)"
+fi
+
 echo "== $pass pass, $fail fail"
 [ "$fail" -eq 0 ]

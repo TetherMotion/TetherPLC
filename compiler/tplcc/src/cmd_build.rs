@@ -1,5 +1,8 @@
+use crate::helpers::*;
+use crate::libs;
 use inkwell::context::Context;
 use inkwell::module::Linkage;
+use inkwell::values::{CallSiteValue, InstructionOpcode};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -11,8 +14,6 @@ use tplc_mir::desc;
 use tplc_mir::ir::{AtRegion, IoBind, Pou, PouKind, Prov};
 use tplc_pkg::format::SectionType;
 use tplc_pkg::writer::PackageWriter;
-use crate::helpers::*;
-use crate::libs;
 
 /* Per-invocation build scratch dir.  This used to be the fixed path
    /tmp/tplcc_build shared by every tplcc process — under parallel
@@ -48,6 +49,403 @@ impl Drop for BuildTmp {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// A compatible library package's precompiled artifacts. Bitcode is
+/// still linked into the package's retained IR (simulation/retargeting
+/// consume a complete module); the relocatable object is used only for
+/// native linking, avoiding a second backend compilation of unchanged
+/// library bodies.
+struct PrecompiledLib {
+    path: String,
+    bitcode: Vec<u8>,
+    object: Option<Vec<u8>>,
+}
+
+/// Link precompiled library bitcode into `llmod` and drop unreferenced
+/// library POUs. Used both for the legacy whole-module path and for the
+/// package bitcode companion of object-linked native builds.
+fn link_library_bitcode(
+    llmod: &inkwell::module::Module<'_>,
+    libs: &[PrecompiledLib],
+    triple: &str,
+) -> Result<(), String> {
+    for lib in libs {
+        /* inkwell's memory-buffer ctors require a trailing NUL
+        (one-past-end sentinel, not part of the buffer) */
+        let mut bc_nul = lib.bitcode.clone();
+        bc_nul.push(0);
+        let buf = inkwell::memory_buffer::MemoryBuffer::create_from_memory_range_copy(
+            &bc_nul, "tplc_lib",
+        );
+        let libm = inkwell::module::Module::parse_bitcode_from_buffer(&buf, llmod.get_context())
+            .map_err(|e| format!("{}: library bitcode parse: {e:?}", lib.path))?;
+        /* Duplicate definitions (tplc_abi_version, or a POU the
+        program/an earlier lib already defines — e.g. two library
+        packages that each baked in a shared dep) would fail the
+        link as multiply-defined. Privatize+rename the incoming
+        copy: lib-internal call sites retarget it automatically,
+        and a same-source POU is layout-compatible by construction
+        so the private duplicate is code-identical. */
+        let prog_defs: std::collections::HashSet<String> = llmod
+            .get_functions()
+            .filter(|f| f.get_first_basic_block().is_some())
+            .filter_map(|f| f.get_name().to_str().ok().map(|s| s.to_string()))
+            .collect();
+        let lib_fns: Vec<_> = libm.get_functions().collect();
+        for f in lib_fns {
+            if f.get_first_basic_block().is_none() {
+                continue;
+            }
+            let Ok(n) = f.get_name().to_str() else {
+                continue;
+            };
+            if prog_defs.contains(n) {
+                f.set_linkage(Linkage::Private);
+                let mut uniq = format!("{n}.libdup");
+                while llmod.get_function(&uniq).is_some() || libm.get_function(&uniq).is_some() {
+                    uniq.push('x');
+                }
+                /* FunctionValue lacks set_name in inkwell 0.9 —
+                FFI directly; renaming updates lib-internal use
+                sites automatically. */
+                unsafe {
+                    inkwell::llvm_sys::core::LLVMSetValueName2(
+                        inkwell::values::AsValueRef::as_value_ref(&f),
+                        uniq.as_ptr().cast(),
+                        uniq.len(),
+                    );
+                }
+            }
+        }
+        llmod
+            .link_in_module(libm)
+            .map_err(|e| format!("{}: library bitcode link: {e:?}", lib.path))?;
+    }
+    /* Internalize every defined __tplc_* function so unreferenced
+    library POUs die in globaldce — the exports map already hides
+    them at .so level; this removes the code outright. */
+    for f in llmod.get_functions() {
+        let n = f.get_name().to_str().unwrap_or_default();
+        if n.starts_with("__tplc_") && f.get_first_basic_block().is_some() {
+            f.set_linkage(Linkage::Internal);
+        }
+    }
+    let tm = target_machine(triple)?;
+    llmod
+        .run_passes(
+            "globaldce",
+            &tm,
+            inkwell::passes::PassBuilderOptions::create(),
+        )
+        .map_err(|e| format!("globaldce: {e:?}"))?;
+    Ok(())
+}
+
+/// Defined and undefined `__tplc_pou_*` symbols in a relocatable object.
+/// This is the small ELF symtab read needed here; keeping it in-process
+/// avoids two process spawns per library on every application build.
+fn scan_object_pou_symbols(
+    obj: &[u8],
+) -> Result<(Vec<String>, std::collections::HashSet<String>), String> {
+    fn ru16(d: &[u8], o: usize) -> Result<u16, String> {
+        d.get(o..o + 2)
+            .map(|b| u16::from_le_bytes(b.try_into().unwrap()))
+            .ok_or_else(|| "truncated ELF u16".to_string())
+    }
+    fn ru32(d: &[u8], o: usize) -> Result<u32, String> {
+        d.get(o..o + 4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            .ok_or_else(|| "truncated ELF u32".to_string())
+    }
+    fn ru64(d: &[u8], o: usize) -> Result<u64, String> {
+        d.get(o..o + 8)
+            .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+            .ok_or_else(|| "truncated ELF u64".to_string())
+    }
+    if obj.len() < 52 || obj[..4] != [0x7f, b'E', b'L', b'F'] {
+        return Err("library target object is not an ELF object".into());
+    }
+    if obj[5] != 1 {
+        return Err("only little-endian ELF objects are supported".into());
+    }
+    let is64 = match obj[4] {
+        1 => false,
+        2 => true,
+        _ => return Err("bad ELF class".into()),
+    };
+    let (shoff, shentsize, shnum) = if is64 {
+        if obj.len() < 64 {
+            return Err("truncated ELF64 header".into());
+        }
+        (
+            ru64(obj, 40)? as usize,
+            ru16(obj, 58)? as usize,
+            ru16(obj, 60)? as usize,
+        )
+    } else {
+        (
+            ru32(obj, 32)? as usize,
+            ru16(obj, 46)? as usize,
+            ru16(obj, 48)? as usize,
+        )
+    };
+    if shoff == 0 || shnum == 0 || shentsize == 0 {
+        return Err("ELF object has no section table".into());
+    }
+    struct Sec {
+        sh_type: u32,
+        link: usize,
+        offset: usize,
+        size: usize,
+        entsize: usize,
+    }
+    let mut secs = Vec::with_capacity(shnum);
+    for i in 0..shnum {
+        let o = shoff
+            .checked_add(
+                i.checked_mul(shentsize)
+                    .ok_or_else(|| "ELF section index overflow".to_string())?,
+            )
+            .ok_or_else(|| "ELF section offset overflow".to_string())?;
+        let (sh_type, link, offset, size, entsize) = if is64 {
+            (
+                ru32(obj, o + 4)?,
+                ru32(obj, o + 40)? as usize,
+                ru64(obj, o + 24)? as usize,
+                ru64(obj, o + 32)? as usize,
+                ru64(obj, o + 56)? as usize,
+            )
+        } else {
+            (
+                ru32(obj, o + 4)?,
+                ru32(obj, o + 24)? as usize,
+                ru32(obj, o + 16)? as usize,
+                ru32(obj, o + 20)? as usize,
+                ru32(obj, o + 36)? as usize,
+            )
+        };
+        secs.push(Sec {
+            sh_type,
+            link,
+            offset,
+            size,
+            entsize,
+        });
+    }
+    const SHT_SYMTAB: u32 = 2;
+    let symsec = secs
+        .iter()
+        .find(|s| s.sh_type == SHT_SYMTAB)
+        .ok_or_else(|| "ELF object has no symbol table".to_string())?;
+    let strsec = secs
+        .get(symsec.link)
+        .ok_or_else(|| "ELF symbol string table index out of range".to_string())?;
+    let sym_end = symsec
+        .offset
+        .checked_add(symsec.size)
+        .ok_or_else(|| "ELF symbol table overflow".to_string())?;
+    let str_end = strsec
+        .offset
+        .checked_add(strsec.size)
+        .ok_or_else(|| "ELF string table overflow".to_string())?;
+    if sym_end > obj.len() || str_end > obj.len() {
+        return Err("ELF symbol/string table out of bounds".into());
+    }
+    let entsize = symsec.entsize.max(if is64 { 24 } else { 16 });
+    if entsize == 0 {
+        return Err("ELF symbol table has zero entsize".into());
+    }
+    let mut defined = Vec::new();
+    let mut undefined = std::collections::HashSet::new();
+    for off in (symsec.offset..sym_end).step_by(entsize) {
+        if off + entsize > sym_end {
+            break;
+        }
+        let (name_off, shndx) = if is64 {
+            (ru32(obj, off)? as usize, ru16(obj, off + 6)?)
+        } else {
+            (ru32(obj, off)? as usize, ru16(obj, off + 14)?)
+        };
+        if name_off == 0 {
+            continue;
+        }
+        let name_start = strsec
+            .offset
+            .checked_add(name_off)
+            .ok_or_else(|| "ELF symbol name overflow".to_string())?;
+        if name_start >= str_end {
+            return Err("ELF symbol name out of bounds".into());
+        }
+        let name_end = obj[name_start..str_end]
+            .iter()
+            .position(|b| *b == 0)
+            .map(|n| name_start + n)
+            .ok_or_else(|| "unterminated ELF symbol name".to_string())?;
+        let name = std::str::from_utf8(&obj[name_start..name_end])
+            .map_err(|_| "non-utf8 ELF symbol name".to_string())?;
+        if !name.starts_with("__tplc_pou_") {
+            continue;
+        }
+        if shndx == 0 {
+            undefined.insert(name.to_string());
+        } else {
+            defined.push(name.to_string());
+        }
+    }
+    Ok((defined, undefined))
+}
+
+/// Extract and normalize library objects for direct native linking.
+///
+/// Every POU not needed outside its own object is localized. This keeps
+/// duplicate baked-in helper POUs from colliding and preserves each
+/// library's internal implementation, while the first library in link
+/// order exports the symbols actually referenced by the program or by
+/// another library object. `tplc_abi_version` is localized for the same
+/// reason (old library objects carry a strong definition).
+fn prepare_library_objects(
+    tmp: &std::path::Path,
+    llmod: &inkwell::module::Module<'_>,
+    libs: &[PrecompiledLib],
+) -> Result<Vec<PathBuf>, String> {
+    /* Seed the closure with POU symbols actually called by the
+    application/module bodies. Library extern declarations exist for
+    every visible library API, whether or not the program uses it;
+    treating declarations as roots would link every passed library even
+    when unreferenced. */
+    let mut queue: Vec<String> = Vec::new();
+    let mut queued: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut app_defined: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for f in llmod.get_functions() {
+        if let Ok(n) = f.get_name().to_str() {
+            if f.get_first_basic_block().is_some() && n.starts_with("__tplc_pou_") {
+                app_defined.insert(n.to_string());
+            }
+        }
+        if f.get_first_basic_block().is_none() {
+            continue;
+        }
+        for bb in f.get_basic_block_iter() {
+            for ins in bb.get_instructions() {
+                if ins.get_opcode() != InstructionOpcode::Call {
+                    continue;
+                }
+                let Ok(call) = CallSiteValue::try_from(ins) else {
+                    continue;
+                };
+                let Some(callee) = call.get_called_fn_value() else {
+                    continue;
+                };
+                if callee.get_first_basic_block().is_some() {
+                    continue;
+                }
+                let Ok(name) = callee.get_name().to_str() else {
+                    continue;
+                };
+                if name.starts_with("__tplc_pou_") && queued.insert(name.to_string()) {
+                    queue.push(name.to_string());
+                }
+            }
+        }
+    }
+
+    struct ScannedLib {
+        input: PathBuf,
+        defined: Vec<String>,
+        undefined: std::collections::HashSet<String>,
+    }
+    let mut scanned = Vec::new();
+    for (i, lib) in libs.iter().enumerate() {
+        let input = tmp.join(format!("lib{i}.o"));
+        let obj = lib
+            .object
+            .as_ref()
+            .ok_or_else(|| format!("{}: missing library target object", lib.path))?;
+        std::fs::write(&input, obj).map_err(|e| format!("write {}: {e}", input.display()))?;
+        let (defined, undefined) = scan_object_pou_symbols(obj)?;
+        scanned.push(ScannedLib {
+            input,
+            defined,
+            undefined,
+        });
+    }
+
+    /* Objects are explicit linker inputs, not archive members: including
+    one pulls in all of its undefined references. Compute the provider
+    closure before objcopy so wholly unreferenced libraries are omitted
+    rather than accidentally imposing their dependencies on the link.
+    When several objects define the same helper POU, the first provider
+    in --lib order exports it; the others keep a local copy for their
+    own internal calls. */
+    let mut included: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut providers: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut qi = 0;
+    while qi < queue.len() {
+        let sym = queue[qi].clone();
+        qi += 1;
+        if app_defined.contains(&sym) || providers.contains_key(&sym) {
+            continue;
+        }
+        let provider = scanned
+            .iter()
+            .enumerate()
+            .find(|(i, s)| included.contains(i) && s.defined.iter().any(|d| d == &sym))
+            .map(|(i, _)| i)
+            .or_else(|| {
+                scanned
+                    .iter()
+                    .enumerate()
+                    .find(|(_, s)| s.defined.iter().any(|d| d == &sym))
+                    .map(|(i, _)| i)
+            });
+        let Some(provider) = provider else {
+            continue;
+        };
+        providers.insert(sym, provider);
+        if included.insert(provider) {
+            for dep in &scanned[provider].undefined {
+                if !app_defined.contains(dep) && queued.insert(dep.clone()) {
+                    queue.push(dep.clone());
+                }
+            }
+        }
+    }
+
+    let mut out_paths = Vec::new();
+    for (i, scan) in scanned.iter().enumerate() {
+        if !included.contains(&i) {
+            continue;
+        }
+        let mut exports = std::collections::HashSet::new();
+        for sym in &scan.defined {
+            if providers.get(sym) == Some(&i) {
+                exports.insert(sym.clone());
+            }
+        }
+        let output = scan.input.with_extension("link.o");
+        let mut cmd = std::process::Command::new("objcopy");
+        cmd.arg("--localize-symbol=tplc_abi_version");
+        for sym in &scan.defined {
+            if !exports.contains(sym) {
+                cmd.arg(format!("--localize-symbol={sym}"));
+            }
+        }
+        let out = cmd
+            .arg(&scan.input)
+            .arg(&output)
+            .output()
+            .map_err(|e| format!("objcopy {}: {e}", scan.input.display()))?;
+        if !out.status.success() {
+            return Err(format!(
+                "objcopy {}: {}",
+                scan.input.display(),
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        out_paths.push(output);
+    }
+    Ok(out_paths)
 }
 
 /// FB type names referenced by any POU interface/GVL that neither the
@@ -206,8 +604,9 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     bitcode was built for THIS target additionally take the
     precompiled-link path: their POU bodies link from IrBitcode and
     unreferenced ones are dropped by globaldce. */
-    let eff_triple = target.clone().unwrap_or_else(host_triple);
-    let mut lib_bitcode: Vec<Vec<u8>> = Vec::new();
+    let host = host_triple();
+    let eff_triple = target.clone().unwrap_or_else(|| host.clone());
+    let mut precompiled_libs: Vec<PrecompiledLib> = Vec::new();
     let mut extern_pous: std::collections::HashSet<String> = std::collections::HashSet::new();
     let t_lib_ingest = std::time::Instant::now();
     for lp in &lib_pkgs {
@@ -216,8 +615,28 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
             if meta.kind == "library" {
                 if meta.triple == eff_triple {
                     if let Some(bc) = libs::pkg_bitcode(std::path::Path::new(lp)) {
-                        extern_pous.extend(meta.pous);
-                        lib_bitcode.push(bc);
+                        extern_pous.extend(meta.pous.iter().cloned());
+                        /* Native hosted builds can link the library's
+                        relocatable object directly. Foreign targets keep
+                        the bitcode path: their package object is a raw
+                        monolithic object and there is no target link step
+                        here to merge additional ET_REL inputs. TPLB blobs
+                        are likewise not direct linker inputs. */
+                        let object = if eff_triple == host {
+                            libs::pkg_target_obj(std::path::Path::new(lp)).filter(|obj| {
+                                obj.len() > 6
+                                    && obj[..4] == [0x7f, b'E', b'L', b'F']
+                                    && obj[5] == 1
+                                    && (obj[4] == 1 || obj[4] == 2)
+                            })
+                        } else {
+                            None
+                        };
+                        precompiled_libs.push(PrecompiledLib {
+                            path: lp.clone(),
+                            bitcode: bc,
+                            object,
+                        });
                     }
                 } else if !meta.triple.is_empty() {
                     eprintln!(
@@ -230,6 +649,15 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         ls.extend(std::mem::take(&mut srcs));
         srcs = ls;
     }
+    /* Object-level linking is all-or-nothing for the precompiled set in
+    this first implementation: mixing direct objects with bitcode-linked
+    libraries would require two different definitions of overlapping POU
+    symbols in one link. Host builds normally have objects for every
+    package; any missing/non-ELF object selects the established bitcode
+    path for the whole set instead. */
+    let use_lib_objects = !precompiled_libs.is_empty()
+        && eff_triple == host
+        && precompiled_libs.iter().all(|l| l.object.is_some());
     if !lib_pkgs.is_empty() {
         timings.record("lib_package_ingest", t_lib_ingest);
     }
@@ -689,111 +1117,44 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     }
     timings.record("llvm_verify_target", t_verify);
 
-    /* precompiled library link: each library package's IrBitcode
-    module joins this one — its __tplc_pou_* bodies satisfy the extern
-    declarations emit left for library POUs (emit_program_for_target
-    skips their codegen). Unreferenced library POUs are then dropped
-    by globaldce, so the .so carries only the POUs the program
-    actually calls — compile libraries once, link only what's used. */
+    /* Precompiled libraries have two distinct artifact roles:
+    - native object link: extract their relocatable objects and link
+      those directly with the application object (no backend recompile)
+    - retained package bitcode: link their IrBitcode into a complete
+      module for simulation, inspection, migration, and retargeting.
+    When object linking is unavailable the legacy whole-module bitcode
+    path compiles library bodies into the application object as before. */
     let t_liblink = std::time::Instant::now();
-    if !lib_bitcode.is_empty() {
-        for bc in &lib_bitcode {
-            /* inkwell's memory-buffer ctors require a trailing NUL
-            (one-past-end sentinel, not part of the buffer) */
-            let mut bc_nul = bc.clone();
-            bc_nul.push(0);
-            let buf = inkwell::memory_buffer::MemoryBuffer::create_from_memory_range_copy(
-                &bc_nul, "tplc_lib",
-            );
-            let libm =
-                match inkwell::module::Module::parse_bitcode_from_buffer(&buf, &lctx) {
-                    Ok(m) => m,
-                    Err(e) => {
-                        eprintln!("tplcc: library bitcode parse: {e:?}");
-                        return ExitCode::FAILURE;
-                    }
-                };
-            /* Duplicate definitions (tplc_abi_version, or a POU the
-            program/an earlier lib already defines — e.g. two library
-            packages that each baked in a shared dep) would fail the
-            link as multiply-defined. Privatize+rename the incoming
-            copy: lib-internal call sites retarget it automatically,
-            and a same-source POU is layout-compatible by construction
-            so the private duplicate is code-identical. */
-            let prog_defs: std::collections::HashSet<String> = llmod
-                .get_functions()
-                .filter(|f| f.get_first_basic_block().is_some())
-                .filter_map(|f| {
-                    f.get_name().to_str().ok().map(|s| s.to_string())
-                })
-                .collect();
-            let lib_fns: Vec<_> = libm.get_functions().collect();
-            for f in lib_fns {
-                if f.get_first_basic_block().is_none() {
-                    continue;
-                }
-                let Ok(n) = f.get_name().to_str() else {
-                    continue;
-                };
-                if prog_defs.contains(n) {
-                    f.set_linkage(Linkage::Private);
-                    let mut uniq = format!("{n}.libdup");
-                    while llmod.get_function(&uniq).is_some()
-                        || libm.get_function(&uniq).is_some()
-                    {
-                        uniq.push('x');
-                    }
-                    /* FunctionValue lacks set_name in inkwell 0.9 —
-                    FFI directly; renaming updates lib-internal use
-                    sites automatically. */
-                    unsafe {
-                        inkwell::llvm_sys::core::LLVMSetValueName2(
-                            inkwell::values::AsValueRef::as_value_ref(&f),
-                            uniq.as_ptr().cast(),
-                            uniq.len(),
-                        );
-                    }
-                }
-            }
-            if let Err(e) = llmod.link_in_module(libm) {
-                eprintln!("tplcc: library bitcode link: {e:?}");
-                return ExitCode::FAILURE;
-            }
-        }
-        /* Internalize every defined __tplc_* function so unreferenced
-        library POUs die in globaldce — the exports map already hides
-        them at .so level; this removes the code outright. */
-        for f in llmod.get_functions() {
-            let n = f.get_name().to_str().unwrap_or_default();
-            if n.starts_with("__tplc_") && f.get_first_basic_block().is_some() {
-                f.set_linkage(Linkage::Internal);
-            }
-        }
-        let tm = match target_machine(&triple) {
-            Ok(t) => t,
-            Err(e) => {
-                eprintln!("tplcc: {e}");
-                return ExitCode::FAILURE;
-            }
-        };
-        if let Err(e) = llmod.run_passes(
-            "globaldce",
-            &tm,
-            inkwell::passes::PassBuilderOptions::create(),
-        ) {
-            eprintln!("tplcc: globaldce: {e:?}");
+    if !use_lib_objects && !precompiled_libs.is_empty() {
+        if let Err(e) = link_library_bitcode(&llmod, &precompiled_libs, &triple) {
+            eprintln!("tplcc: {e}");
             return ExitCode::FAILURE;
         }
-    }
-    if !lib_bitcode.is_empty() {
         timings.record("lib_bitcode_link", t_liblink);
     }
     let tmp = BuildTmp::new();
     let bc = tmp.join("prog.bc");
     let obj = tmp.join("prog.o");
-    timings.time("emit_bitcode", || emit_bitcode(&llmod, &bc).unwrap());
-    timings.time("emit_object", || emit_object(&llmod, &obj, &triple).unwrap());
-    let bc_bytes = std::fs::read(&bc).unwrap();
+    let bc_bytes = if use_lib_objects {
+        timings.time("emit_object", || {
+            emit_object(&llmod, &obj, &triple).unwrap()
+        });
+        let t_pkg_bc = std::time::Instant::now();
+        let bcmod = llmod.clone();
+        if let Err(e) = link_library_bitcode(&bcmod, &precompiled_libs, &triple) {
+            eprintln!("tplcc: package bitcode: {e}");
+            return ExitCode::FAILURE;
+        }
+        timings.record("lib_bitcode_link", t_pkg_bc);
+        timings.time("emit_bitcode", || emit_bitcode(&bcmod, &bc).unwrap());
+        std::fs::read(&bc).unwrap()
+    } else {
+        timings.time("emit_bitcode", || emit_bitcode(&llmod, &bc).unwrap());
+        timings.time("emit_object", || {
+            emit_object(&llmod, &obj, &triple).unwrap()
+        });
+        std::fs::read(&bc).unwrap()
+    };
 
     /* link .o + tplc-rt → deployable .so (doc 01 §5: shared object) —
     native triple only; a non-host target_obj is the raw object */
@@ -820,12 +1181,29 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
 ",
         )
         .unwrap();
+        let lib_link_objs = if use_lib_objects {
+            let t_objprep = std::time::Instant::now();
+            match prepare_library_objects(&tmp, &llmod, &precompiled_libs) {
+                Ok(paths) => {
+                    timings.record("lib_object_prepare", t_objprep);
+                    paths
+                }
+                Err(e) => {
+                    eprintln!("tplcc: library object prepare: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        } else {
+            Vec::new()
+        };
         let so = tmp.join("prog.so");
         let t_link = std::time::Instant::now();
-        let cc = std::process::Command::new("cc")
-            .args(["-shared", "-o"])
-            .arg(&so)
-            .arg(&obj)
+        let mut cc_cmd = std::process::Command::new("cc");
+        cc_cmd.args(["-shared", "-o"]).arg(&so).arg(&obj);
+        for lo in &lib_link_objs {
+            cc_cmd.arg(lo);
+        }
+        cc_cmd
             .arg(&rt_lib)
             .arg(format!("-Wl,--version-script={}", map.display()))
             /* gc unreferenced archive members: rustc 1.99+ core/
@@ -834,9 +1212,8 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
                dead weight the hidden-state scan rightfully rejects.
                exported tplc_* entry points are the gc roots, so live
                rt builtins survive transitively. */
-            .arg("-Wl,--gc-sections")
-            .output()
-            .unwrap();
+            .arg("-Wl,--gc-sections");
+        let cc = cc_cmd.output().unwrap();
         timings.record("link", t_link);
         if !cc.status.success() {
             if json_mode {
@@ -1020,6 +1397,9 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         let mut report = diag_report(&diags, &srcs, 0, Some(&out_path));
         if cache_key.is_some() {
             report["cache_hit"] = serde_json::json!(false);
+        }
+        if use_lib_objects {
+            report["library_object_link"] = serde_json::json!(true);
         }
         if time_mode {
             timings.attach_json(&mut report);

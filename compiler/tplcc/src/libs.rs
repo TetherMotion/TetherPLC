@@ -179,6 +179,14 @@ pub fn pkg_bitcode(path: &Path) -> Option<Vec<u8>> {
         .map(|s| s.data.to_vec())
 }
 
+/// TargetObj bytes of a `.tplc`, if present.
+pub fn pkg_target_obj(path: &Path) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(path).ok()?;
+    let pkg = Package::parse(&bytes).ok()?;
+    pkg.section(SectionType::TargetObj)
+        .map(|s| s.data.to_vec())
+}
+
 /* ---------------- libdir indexing + resolution --------------------- */
 
 /// Where an indexed POU name resolves to.
