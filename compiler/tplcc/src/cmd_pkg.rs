@@ -6,9 +6,11 @@ use tplc_pkg::writer::PackageWriter;
 ///   tplcc pkg add-section <in.tplc> --type <u32|0xHEX> --file <F>
 ///       [-o <out.tplc>]
 ///
-/// Copies every section of <in.tplc> then appends --file's bytes as a
-/// new section of --type. Note this invalidates any signature —
-/// re-sign afterwards.
+/// Copies every section of <in.tplc> except an existing section of
+/// --type, then appends --file's bytes. Package TOCs are type-unique,
+/// so adding a type that is already present must replace it — this is
+/// what makes a hand-written DEPLOY_MAP an override of the compiler-
+/// generated one. Note this invalidates any signature — re-sign afterwards.
 pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
     if args.first().map(|s| s.as_str()) != Some("add-section") {
         eprintln!("usage: tplcc pkg add-section <in.tplc> --type <T> --file <F> [-o out]");
@@ -68,6 +70,9 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
     let mut w = PackageWriter::new();
     w.uuid_raw(pkg.header.uuid);
     for s in pkg.sections() {
+        if s.section_type == stype {
+            continue;
+        }
         let _ = w.add_section_raw(
             s.section_type,
             s.data.to_vec(),

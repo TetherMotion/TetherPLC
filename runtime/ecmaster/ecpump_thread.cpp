@@ -62,7 +62,7 @@ std::vector<Piece> parseMap(const std::string& path,
             else if (k == "size") size = static_cast<uint32_t>(std::stoul(v));
             else if (k == "pdo")  pdo  = v;
         }
-        if (off == UINT64_MAX || size == 0 || pdo.empty()) continue;
+        if (off == UINT64_MAX || pdo.empty()) continue;
 
         /* split pdo target into bus prefix + endpoint key */
         std::string epbus, key = pdo;
@@ -79,7 +79,7 @@ std::vector<Piece> parseMap(const std::string& path,
                 Piece p;
                 p.is_input = is_input;
                 p.img_off  = off;
-                p.size     = size < b.length ? size : b.length;
+                p.size     = size == 0 ? b.length : (size < b.length ? size : b.length);
                 p.ec_off   = b.offset;
                 p.slave    = b.slave;
                 p.key      = key;

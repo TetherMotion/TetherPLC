@@ -290,6 +290,29 @@ static int do_gen_map(const std::string& pkg_path,
         return 1;
     }
     tplc::Package pkg = std::move(pres.value);
+
+    /* Current tplcc builds already carry the compiler-owned DEPLOY_MAP.
+       Prefer those bytes over re-deriving a second, divergent map here:
+       --gen-map is then an extraction/inspection utility, while the
+       IO_MAP draft below remains only for legacy packages. */
+    tplc::PkgSection embedded;
+    if (pkg.section(TPLC_SEC_DEPLOY_MAP, embedded) && embedded.size) {
+        std::string text(reinterpret_cast<const char*>(embedded.data),
+                         embedded.size);
+        if (!out_path.empty()) {
+            FILE* f = fopen(out_path.c_str(), "w");
+            if (!f) { perror("out"); return 1; }
+            fwrite(text.data(), 1, text.size(), f);
+            fclose(f);
+            TETHER_LOGI(TAG,
+                "gen-map: extracted compiler-generated DEPLOY_MAP → {}",
+                out_path);
+        } else {
+            fputs(text.c_str(), stdout);
+        }
+        return 0;
+    }
+
     tplc::PkgSection sec;
     if (!pkg.section(TPLC_SEC_IO_MAP, sec)) {
         TETHER_LOGE(TAG,
@@ -586,39 +609,6 @@ int main(int argc, char** argv) {
     }
     tplc::IoMap map = std::move(mres.value);
 
-    /* In-process EtherCAT: channels whose pdo bus is owned by the
-       PLC's internal master must NOT be copied through files here —
-       there is no external pump writing them, and copying would fight
-       the pump thread for the %I/%Q regions.  --skip-pdo carries a
-       comma-separated bus list ("default" = root bus, unprefixed
-       endpoints; "all" = every pdo channel).  Validation below still
-       runs so broken endpoint claims surface as before.            */
-    if (!skip_pdo.empty()) {
-        std::vector<std::string> skip;
-        for (size_t s = 0, e; s <= skip_pdo.size(); s = e + 1) {
-            e = skip_pdo.find(',', s);
-            if (e == std::string::npos) e = skip_pdo.size();
-            if (e > s) skip.push_back(skip_pdo.substr(s, e - s));
-            if (e == skip_pdo.size()) break;
-        }
-        const bool all = std::find(skip.begin(), skip.end(), "all") != skip.end();
-        auto owned = [&](const std::string& pdo) {
-            if (all) return true;
-            const auto slash = pdo.find('/');
-            const std::string bus = slash == std::string::npos ? "default" : pdo.substr(0, slash);
-            return std::find(skip.begin(), skip.end(), bus) != skip.end();
-        };
-        auto& ch = map.channels;
-        const size_t before = ch.size();
-        ch.erase(std::remove_if(ch.begin(), ch.end(),
-                 [&](const tplc::MapChannel& c) { return !c.pdo.empty() && owned(c.pdo); }),
-                 ch.end());
-        if (ch.size() != before)
-            TETHER_LOGI(TAG, "in-process buses '{}': {} pdo channel(s) owned by the PLC, skipped",
-                        skip_pdo, before - ch.size());
-    }
-
-
     /* pdo= channels validate against the live bus catalogs the pumps
        publish as <simdir>/.bus (default bus) and
        <simdir>/<bus>/.bus (named buses, endpoints qualified
@@ -653,6 +643,45 @@ int main(int argc, char** argv) {
             "the map (see docs/plc/io-mapping.md) or re-scan the bus",
             viol.size());
         return 1;
+    }
+
+    /* Materialize compiler-omitted pdo sizes/image extents before the
+       file pump and image creation consume the map. Validation above
+       used the same inferred geometry; explicit v1 values are unchanged. */
+    tplc::infer_map_geometry(map, busp);
+
+    /* In-process EtherCAT: channels whose pdo bus is owned by the
+       PLC's internal master must NOT be copied through files here —
+       there is no external pump writing them, and copying would fight
+       the pump thread for the %I/%Q regions.  --skip-pdo carries a
+       comma-separated bus list ("default" = root bus, unprefixed
+       endpoints; "all" = every pdo channel).  Filter only AFTER the
+       whole-map validation above: AT coverage, bind targets, and the
+       epoch hash all describe the deployed semantic map, not the
+       file-copy subset.                                             */
+    if (!skip_pdo.empty()) {
+        std::vector<std::string> skip;
+        for (size_t s = 0, e; s <= skip_pdo.size(); s = e + 1) {
+            e = skip_pdo.find(',', s);
+            if (e == std::string::npos) e = skip_pdo.size();
+            if (e > s) skip.push_back(skip_pdo.substr(s, e - s));
+            if (e == skip_pdo.size()) break;
+        }
+        const bool all = std::find(skip.begin(), skip.end(), "all") != skip.end();
+        auto owned = [&](const std::string& pdo) {
+            if (all) return true;
+            const auto slash = pdo.find('/');
+            const std::string bus = slash == std::string::npos ? "default" : pdo.substr(0, slash);
+            return std::find(skip.begin(), skip.end(), bus) != skip.end();
+        };
+        auto& ch = map.channels;
+        const size_t before = ch.size();
+        ch.erase(std::remove_if(ch.begin(), ch.end(),
+                 [&](const tplc::MapChannel& c) { return !c.pdo.empty() && owned(c.pdo); }),
+                 ch.end());
+        if (ch.size() != before)
+            TETHER_LOGI(TAG, "in-process buses '{}': {} pdo channel(s) owned by the PLC, skipped",
+                        skip_pdo, before - ch.size());
     }
 
     /* the image ABI requires nonzero regions, but a map may honestly

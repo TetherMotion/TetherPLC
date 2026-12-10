@@ -261,13 +261,19 @@ its artifacts namespaced by a per-bus simdir:
 
 ## Map validator (io-mapping.md §2.2)
 
-- Map schema v1: `image`/`in`/`out` channels + `type=` (bool/u8…f64),
-  `safe=` policy, `bind <at> <key|*>` program bindings,
-  `safety <key>` endpoint classification, and an optional
-  `hash <sha256>` epoch stamp. A channel names its transport either
-  with `key=<file>` (any simdir file) or `pdo=<endpoint>` (a live bus
-  PDO, mutually exclusive with `key=`); `pdo=` resolves to
-  `<endpoint>.tx` for `in` and `<endpoint>.rx` for `out`.
+- Map schema: `in`/`out` channels + `type=` (bool/u8…f64),
+  `safe=` policy, optional `bind <at> <key|*>` program bindings,
+  `safety <key>` endpoint classification, optional `image` extents,
+  and an optional legacy `hash <sha256>` epoch stamp. A channel names
+  its transport either with `key=<file>` (any simdir file) or
+  `pdo=<endpoint>` (a live bus PDO, mutually exclusive with `key=`);
+  `pdo=` resolves to `<endpoint>.tx` for `in` and `<endpoint>.rx` for
+  `out`. Compiler-generated maps use the simplified form: no `image`,
+  no `bind`, no `hash`, and no `size=` on `pdo=` channels. Runtime
+  inference resolves the PDO payload size from the Tether-generated
+  `.bus` catalog (or in-process endpoint layout) and infers image
+  extents from the resolved channels. Explicit v1 values are still
+  accepted and validated exactly.
 - `map_hash` is SHA-256 over a canonical serialization of the map's
   semantic content (image sizes, channels, bindings, safety keys —
   formatting and the stamp itself excluded). `tether-plc-bridge

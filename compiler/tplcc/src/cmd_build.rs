@@ -1377,6 +1377,10 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         0,
     )
     .unwrap();
+    if let Some(deploy_map) = crate::deploymap::generate(&srcs, &out.io_bindings) {
+        w.add_section(SectionType::DeployMap, deploy_map.into_bytes(), false, 1, 0)
+            .unwrap();
+    }
     if let Some(m) = migd {
         w.add_section(SectionType::MigrateDesc, m.encode(), true, 1, 0)
             .unwrap();

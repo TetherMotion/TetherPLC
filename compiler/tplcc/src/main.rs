@@ -22,6 +22,7 @@ mod cmd_sign;
 mod cmd_src;
 mod cmd_vectors;
 mod compile_cache;
+mod deploymap;
 mod helpers;
 mod libpkg_cache;
 mod libs;

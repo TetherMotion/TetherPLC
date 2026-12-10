@@ -389,17 +389,20 @@ browser `localStorage` (`tether.plc.project.v1`).
 PLC logic only sees `%I`/`%Q`/`%M`. The **deploy map** (bridge text
 format, section `0x31` of the package) binds image bytes to transport
 channels — `key=` files for the sim transport, `pdo=` endpoints for the
-live EtherCAT bus. Generate/validate:
+live EtherCAT bus. `tplcc build` generates and embeds this map for
+device-backed FBD projects; PDO sizes and image extents are resolved at
+runtime from the Tether bus topology rather than duplicated in the text.
+Inspect/validate:
 
 ```bash
-./build/tether-plc-bridge --gen-map app.tplc --bus simdir/.bus -o map.txt
+./build/tether-plc-bridge --gen-map app.tplc -o map.txt  # extract embedded map
 ./build/tether-plc-bridge --validate map.txt --bus simdir/.bus
-./build/tether-plc-bridge --map-hash map.txt   # epoch stamp
+./build/tether-plc-bridge --map-hash map.txt   # legacy explicit-map epoch stamp
 ```
 
-The WebUI's Deploy pane does the same graphically (channel/binding
-grid, overlap/AT/PDO diagnostics). Spec:
-[`docs/plc/io-mapping.md`](docs/plc/io-mapping.md).
+The WebUI's Deploy pane can draft/edit an explicit override (validation,
+overlap/AT/PDO diagnostics), but normal deploys use the compiler-owned
+section. Spec: [`docs/plc/io-mapping.md`](docs/plc/io-mapping.md).
 
 ### EtherCAT (EK1100 couplers + EL terminals)
 

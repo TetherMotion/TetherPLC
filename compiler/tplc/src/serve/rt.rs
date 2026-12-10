@@ -105,8 +105,8 @@ const TERM_GRACE: Duration = Duration::from_secs(5);
 /// A bridge child dead this soon after spawn = startup rejection
 /// (map validation, missing bus catalog) — count toward bridge_fails.
 const FAST_DEATH: Duration = Duration::from_secs(10);
-/// DEPLOY_MAP section id — a raw u32 section injected by
-/// `tplcc pkg add-section --type 0x31`, not in tplc-pkg's SectionType.
+/// DEPLOY_MAP section id. tplcc emits it for device-backed projects;
+/// `pkg add-section --type 0x31` is the manual-override path.
 const DEPLOY_MAP_SECTION: u32 = 0x31;
 
 /// Extract the bridge-format deploy map embedded in a .tplc package.

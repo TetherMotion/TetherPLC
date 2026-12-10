@@ -39,6 +39,7 @@ struct MapBinding {
 
 struct IoMap {
     uint32_t in_size = 0, out_size = 0;
+    bool     has_in_size = false, has_out_size = false; /* explicit image line */
     std::vector<MapChannel> channels;
     std::vector<MapBinding> bindings;
     std::vector<std::string> safety_keys;  /* safety-classified eps */
@@ -97,6 +98,13 @@ Result<BusCatalog> parse_bus_catalog(const std::string& text);
 Result<BusCatalog> load_bus_catalog(const std::string& sim_dir,
                                     std::string* warnings = nullptr);
 
+/* Resolve compiler-generated omitted geometry in place: zero-sized
+   pdo= channels take the endpoint payload size from the Tether-generated
+   bus catalog, and zero image extents grow to the end of the channels
+   in each direction. Explicit sizes/extents are preserved (validation
+   reports mismatches instead of silently rewriting them).           */
+void infer_map_geometry(IoMap& m, const BusCatalog* bus = nullptr);
+
 /* Canonical map hash (TPLC_E_MAP_EPOCH): SHA-256 over a canonical
    serialization of {image, channels, bindings, safety} — cosmetic
    formatting and the `hash` directive itself are excluded.  Stamp a
@@ -109,14 +117,15 @@ std::string map_hash(const IoMap& m);
 std::vector<MapViolation> validate_map(const IoMap& m,
                                        const BusCatalog* bus = nullptr);
 
-/* line format (v1 dev map):
-     image in <in_size> out <out_size>
+/* line format:
+     image in <in_size> out <out_size>      (optional; inferred when 0)
      in  off=<n> size=<n> key=<name> [safe=zero|last|defined <hex>]
      out off=<n> size=<n> key=<name> [safe=…]
-     in|out off=<n> size=<n> pdo=<endpoint> [safe=…]   (bus channel)
-     hash <sha256-hex>                  (epoch stamp, optional)
+     in|out off=<n> [size=<n>] pdo=<endpoint> [safe=…]   (bus channel)
+     hash <sha256-hex>                  (epoch stamp, optional legacy)
    '#' comments; %Q writer overlap + range checked (doc 09 §2.2).
-   pdo= and key= are mutually exclusive on a channel.               */
+   pdo= and key= are mutually exclusive on a channel. pdo size may be
+   omitted: the live Tether bus catalog supplies the endpoint span.   */
 Result<IoMap> parse_map(const std::string& text);
 
 class MapRunner {

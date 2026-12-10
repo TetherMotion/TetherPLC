@@ -239,7 +239,7 @@ WebSocket: `GET /ws` upgrades to a per-client ctl UDS connection
   | `compile` | `build:bool`, `files:[{name,content}]` | `{compile, exit, package?b64}` |
   | `blocks` | `refresh?:bool` | merged `tplcc blocks --json` over every `--libdir` (cached) |
   | `libsrc` | `lib:<name\|index>`, `file:<name>` | `{text}` — direct `.st` or extracted from a `.tplc` |
-  | `pkgmap` | `package:<b64>`, `map:<text>` | `{package:<b64>}` — `tplcc pkg add-section` injects the deploy map |
+  | `pkgmap` | `package:<b64>`, `map:<text>` | `{package:<b64>}` — `tplcc pkg add-section` replaces/embeds the deploy-map override |
   | `deployed` | `package:<b64>` | `{}` — records the explicitly activated package as the auto-runtime crash-recovery artifact |
   | `ha_discover` | `url:<http(s)://…>`, `token:<long-lived>` | `{entities:[…]}` — normalized Home Assistant entities (read-only) |
   | `ha_probe` | `url:<http(s)://…>`, `token:<long-lived>` | `{connected, detail, http?, elapsed_ms}` — lightweight `GET /api/config`; validates reachability + token without a full entity scan |

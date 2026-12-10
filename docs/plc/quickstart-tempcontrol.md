@@ -113,21 +113,34 @@ The curve table can equally come from a generated
 
 ## 4. Deploy map (image ↔ PDO)
 
-The `.tplc` carries an `IO_MAP` section; the bridge needs a
-`DEPLOY_MAP` binding image channels to bus PDO keys:
+`tplcc build` now embeds a `DEPLOY_MAP` automatically when FBD device
+blocks declare external I/O. Endpoint-backed pins become one simplified
+channel per direction, for example:
+
+```
+out off=0 pdo=EtherCAT/el2004.c1 safe=zero
+```
+
+The generated map intentionally omits the PDO byte size, image extents,
+`bind` lines, and the old epoch hash. Those are deployment facts: the
+bridge resolves the endpoint size from the pump's Tether-generated
+`<simdir>/.bus` catalog (or the in-process master's Tether endpoint
+layout) and then sizes the process image to the resolved channels.
+Manual v1 maps with explicit `image`, `size=`, `bind`, and `hash` lines
+remain valid.
+
+To inspect or validate the deployed text:
 
 ```bash
-# generate from the package's IO_MAP + the live bus catalog
+# validate an existing/edited map against the live bus catalog
 # (<simdir>/.bus is written by tplc-ec-pump at startup)
-tether-plc-bridge --gen-map cell.tplc --bus /tmp/tplc_sim/.bus -o cell.map
-# or validate an existing/edited map
 tether-plc-bridge --validate cell.map --bus /tmp/tplc_sim/.bus
 ```
 
-The WebUI **io-map** card does the same graphically: *generate from
-bindings*, *validate*, *save for deploy* — the saved map is injected
-as a `DEPLOY_MAP` section during build/deploy (the `pkgmap` meta-op
-over `/ws`). `safe=zero` on output channels defines the fault-state policy.
+The WebUI **io-map** card can still draft/edit a custom override;
+*save for deploy* replaces the compiler-generated section through the
+`pkgmap` meta-op. `safe=zero` on output channels defines the fault-state
+policy.
 
 ## 5. Run
 

@@ -84,10 +84,16 @@ Wire constants + error codes shared by both implementations:
   (`<dir>/<hex-keyid>.pub`, 32 raw bytes); `tether-plc
   --sig-policy open|require|require-trusted --trust-dir D` enforces
   policy at every package load path (errors `TPLC_E_SIG_*`).
-- `DEPLOY_MAP` (0x31) carries the bridge-format deploy map text
-  (`in|out|safety` lines) injected at deploy time via
-  `tplcc pkg add-section`; `tether-plc` parses its `safety` lines to
-  deny `DBG_WRITE`/`DBG_FORCE` on safety-backed blob ranges (doc 15 §2).
+- `DEPLOY_MAP` (0x31) carries the bridge-format deploy map text.
+  `tplcc build` emits it when FBD device blocks declare external I/O:
+  endpoint-backed pins become simplified `pdo=` channels and other
+  device image runs become `key=` file channels. Generated maps omit
+  PDO sizes, image extents, `bind` lines, and the legacy epoch hash;
+  the runtime resolves sizes/extents from the Tether-generated bus
+  topology/catalog. A saved hand-written map can still replace the
+  compiler-generated section via `tplcc pkg add-section` (the WebUI
+  `pkgmap` override path). `tether-plc` parses `safety` lines to deny
+  `DBG_WRITE`/`DBG_FORCE` on safety-backed blob ranges (doc 15 §2).
   Distinct from `IO_MAP` (0x30), which is the compiler-emitted JSON
   binding table.
 - `TOOLCHAIN` (0x70) is emitted by `tplcc build`: JSON

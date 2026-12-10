@@ -1,6 +1,7 @@
 #include <tplc/bridge/MapRunner.hpp>
 #include <tplc/bridge/ImageServer.hpp>
 #include <tplc/tplc_image.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
@@ -48,8 +49,14 @@ Result<IoMap> parse_map(const std::string& text) {
         if (t.empty()) continue;
         if (t[0] == "image") {
             for (size_t k = 1; k + 1 < t.size(); k += 2) {
-                if (t[k] == "in")  m.in_size  = (uint32_t)strtoul(t[k+1].c_str(),0,0);
-                if (t[k] == "out") m.out_size = (uint32_t)strtoul(t[k+1].c_str(),0,0);
+                if (t[k] == "in") {
+                    m.in_size = (uint32_t)strtoul(t[k+1].c_str(),0,0);
+                    m.has_in_size = true;
+                }
+                if (t[k] == "out") {
+                    m.out_size = (uint32_t)strtoul(t[k+1].c_str(),0,0);
+                    m.has_out_size = true;
+                }
             }
             continue;
         }
@@ -101,8 +108,10 @@ Result<IoMap> parse_map(const std::string& text) {
             if (c.pdo.empty()) return bad("pdo= needs an endpoint name");
             c.key = c.pdo + (c.is_input ? ".tx" : ".rx");
         }
-        if (c.size == 0 || c.key.empty())
-            return bad("channel needs size>0 and key");
+        if (c.key.empty())
+            return bad("channel needs key");
+        if (c.size == 0 && c.pdo.empty())
+            return bad("file channel needs size>0");
         m.channels.push_back(std::move(c));
     }
     return Result<IoMap>::Ok(std::move(m));
@@ -343,8 +352,35 @@ std::string map_hash(const IoMap& m) {
     return out;
 }
 
-std::vector<MapViolation> validate_map(const IoMap& m,
+void infer_map_geometry(IoMap& m, const BusCatalog* bus) {
+    for (auto& c : m.channels) {
+        if (c.pdo.empty() || c.size != 0 || !bus) continue;
+        for (const auto& e : bus->endpoints) {
+            if (e.key == c.pdo && e.is_tx == c.is_input) {
+                c.size = e.size;
+                break;
+            }
+        }
+    }
+    auto extent = [&](bool input) {
+        uint32_t end = 0;
+        for (const auto& c : m.channels)
+            if (c.is_input == input)
+                end = std::max(end, c.image_off + c.size);
+        return end;
+    };
+    if (!m.has_in_size)  m.in_size  = extent(true);
+    if (!m.has_out_size) m.out_size = extent(false);
+}
+
+std::vector<MapViolation> validate_map(const IoMap& m0,
                                        const BusCatalog* bus) {
+    /* Validate the resolved geometry, not the abbreviated on-disk form.
+       The epoch hash remains over the explicit semantic content exactly
+       as written — inference must not make an old stamped map drift. */
+    IoMap inferred = m0;
+    infer_map_geometry(inferred, bus);
+    const IoMap& m = inferred;
     std::vector<MapViolation> v;
     auto add = [&](int code, const char* rule,
                    const std::string& detail) {
@@ -354,10 +390,10 @@ std::vector<MapViolation> validate_map(const IoMap& m,
     /* epoch stamp: a declared `hash` must match the canonical hash of
        the map's current content — drift means the file was edited
        after stamping (TPLC_E_MAP_EPOCH)                        */
-    if (!m.hash.empty() && m.hash != map_hash(m))
+    if (!m0.hash.empty() && m0.hash != map_hash(m0))
         add(TPLC_E_MAP_EPOCH, "MAP_EPOCH",
-            "map hash " + m.hash.substr(0, 12) + "… != canonical " +
-            map_hash(m).substr(0, 12) + "… (content drifted)");
+            "map hash " + m0.hash.substr(0, 12) + "… != canonical " +
+            map_hash(m0).substr(0, 12) + "… (content drifted)");
     for (auto& c : m.channels) {
         uint32_t lim = c.is_input ? m.in_size : m.out_size;
         if (c.image_off + c.size > lim)

@@ -279,8 +279,8 @@ pub struct Block {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
     /// device blocks: bus PDO endpoint key (e.g. `el1014.c1`) the
-    /// deploy map binds `pdo=` channels to. Transport metadata — the
-    /// compiler ignores it; the WebUI deploy-map generator consumes it.
+    /// compiler turns into `pdo=` channels in the generated DEPLOY_MAP.
+    /// Bus payload sizing/topology stays runtime/Tether-owned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
 }

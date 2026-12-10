@@ -333,6 +333,24 @@ EOF
         && ok "TPLC_E_MAP_PDO size mismatch" \
         || bad "MAP_PDO size: $out"
 
+    # simplified compiler map: pdo size and image extents are omitted and
+    # resolved from the Tether-generated bus catalog.  This is the shape
+    # tplcc embeds in DEPLOY_MAP; explicit v1 size/image lines above remain
+    # the compatibility path.
+    cat > "$WORK/v2.map" <<'EOF'
+out off=0 pdo=el2004.c1 safe=zero
+EOF
+    printf 'rx el2004.c1 1\n' > "$SIMPDO/.bus"
+    out=$(timeout 2 "$BUILD"/tether-plc-bridge --image /tplc_ep_v2 \
+          --map "$WORK/v2.map" --simdir "$SIMPDO" --no-plc 2>&1 || true)
+    if echo "$out" | grep -q "MAP_"; then
+        bad "simplified map validation false positive: $out"
+    elif echo "$out" | grep -q "process image /tplc_ep_v2 open (0 in / 1 out bytes)"; then
+        ok "simplified pdo map infers size + image extent"
+    else
+        bad "simplified map never reached run: $out"
+    fi
+
     # MAP_EPOCH (-609): a `hash <sha256>` stamp pins the map's
     # canonical content hash; drift after stamping is a violation.
     cat > "$WORK/epoch.map" <<'EOF'
@@ -364,6 +382,79 @@ EOF
     echo "$out" | grep -q "MAP_EPOCH (-609)" \
         && ok "TPLC_E_MAP_EPOCH on content drift" \
         || bad "MAP_EPOCH drift: $out"
+
+    # --skip-pdo regression: in-process buses are removed only from the
+    # file-copy path, AFTER validation.  Validating the truncated map
+    # used to erase the pdo channel before checking AT coverage, bind
+    # targets, and the epoch hash — exactly the false positives a raw
+    # in-process EtherCAT deploy hit.
+    cat > "$WORK/skip.map" <<'EOF'
+image in 0 out 1
+out off=0 size=1 pdo=EtherCAT/el2004.c1 safe=zero
+bind %QX0.0 EtherCAT/el2004.c1.rx
+bind %QX0.1 EtherCAT/el2004.c1.rx
+bind %QX0.2 EtherCAT/el2004.c1.rx
+bind %QX0.3 EtherCAT/el2004.c1.rx
+EOF
+    SKH=$("$BUILD"/tether-plc-bridge --map-hash "$WORK/skip.map")
+    echo "hash $SKH" >> "$WORK/skip.map"
+    SIMSKIP=$WORK/sim_skip; mkdir -p "$SIMSKIP/EtherCAT"
+    printf 'rx el2004.c1 1\n' > "$SIMSKIP/EtherCAT/.bus"
+    out=$(timeout 2 "$BUILD"/tether-plc-bridge --image /tplc_ep_skip \
+          --map "$WORK/skip.map" --simdir "$SIMSKIP" \
+          --skip-pdo EtherCAT --no-plc 2>&1 || true)
+    if echo "$out" | grep -Eq 'MAP_(EPOCH|AT|BIND)'; then
+        bad "--skip-pdo validated truncated map: $out"
+    elif echo "$out" | grep -q "in-process buses 'EtherCAT': 1 pdo channel(s)" \
+         && echo "$out" | grep -q "process image"; then
+        ok "--skip-pdo validates full map then filters file copies"
+    else
+        bad "--skip-pdo clean map never reached run: $out"
+    fi
+
+    # compiler-owned generation: an FBD device endpoint becomes a
+    # simplified pdo channel embedded as DEPLOY_MAP; no client-side bind
+    # lines, image directive, or epoch hash.  Virtual/file-transport
+    # device pins in the same project still become key= channels.
+    python3 - "$WORK/dev_ec.fbd.json" <<'PY'
+import json, sys
+d = json.load(open('tests/device/dev_term.fbd.json'))
+for pou in d['pous']:
+    for net in pou['networks']:
+        for b in net.get('blocks', []):
+            if b.get('kind') == 'device' and b.get('type_ref') == 'EK1123':
+                b['endpoint'] = 'EtherCAT/el2004.c1'
+json.dump(d, open(sys.argv[1], 'w'))
+PY
+    if "$TPLCC" build "$WORK/dev_ec.fbd.json" -o "$WORK/dev_ec.tplc" >/dev/null 2>&1; then
+        python3 - "$WORK/dev_ec.tplc" "$WORK/dev_ec.map" <<'PY'
+import struct, sys
+d = open(sys.argv[1], 'rb').read()
+n = struct.unpack_from('<I', d, 16)[0]
+for i in range(n):
+    typ, flags, off, size, ver, aux = struct.unpack_from('<IIQQII', d, 160 + i * 32)
+    if typ == 0x31:
+        open(sys.argv[2], 'wb').write(d[off:off + size])
+        break
+else:
+    raise SystemExit('no DEPLOY_MAP section')
+PY
+        if grep -q '^out off=0 pdo=EtherCAT/el2004\.c1 safe=zero$' "$WORK/dev_ec.map" \
+           && grep -q ' key=' "$WORK/dev_ec.map" \
+           && ! grep -Eq '^(image|bind|hash)([[:space:]]|$)' "$WORK/dev_ec.map"; then
+            ok "tplcc embeds simplified compiler-owned DEPLOY_MAP"
+        else
+            bad "compiler-generated DEPLOY_MAP shape: $(cat "$WORK/dev_ec.map")"
+        fi
+        printf 'rx EtherCAT/el2004.c1 1\n' > "$WORK/dev_ec.bus"
+        out=$("$BUILD"/tether-plc-bridge --validate "$WORK/dev_ec.map" \
+              --bus "$WORK/dev_ec.bus" 2>&1)
+        echo "$out" | grep -q 'map ok:' \
+            && ok "compiler-generated simplified map validates" \
+            || bad "compiler-generated map validation: $out"
+    else
+        bad "tplcc build of endpoint device fixture failed"
+    fi
 fi
 
 # ============ module loader errors ============
