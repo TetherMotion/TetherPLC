@@ -67,7 +67,7 @@ impl Type {
             Type::Int { bits, .. } => (*bits as u64) / 8,
             Type::Real { bits } => (*bits as u64) / 8,
             Type::Time => 8,
-            Type::Str { cap } => align2(1 + *cap as u64),
+            Type::Str { cap } => align2(2 + 2 * *cap as u64),
             Type::WStr { cap } => align2(2 + 2 * *cap as u64),
             Type::Ref { .. } => 8,
             Type::Array { elem, lo, hi } => elem.size() * (*hi - *lo + 1).max(0) as u64,

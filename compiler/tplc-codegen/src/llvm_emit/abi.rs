@@ -230,7 +230,7 @@ pub(crate) fn llty<'c>(ctx: &'c Context, t: &Type) -> BasicTypeEnum<'c> {
         Type::Real { bits: 32 } => ctx.f32_type().into(),
         Type::Real { .. } => ctx.f64_type().into(),
         Type::Time | Type::Enum { .. } => ctx.i64_type().into(),
-        Type::Str { cap } => ctx.i8_type().array_type(1 + *cap as u32).into(),
+        Type::Str { cap } => ctx.i16_type().array_type(1 + *cap as u32).into(),
         Type::WStr { cap } => ctx.i16_type().array_type(1 + *cap as u32).into(),
         Type::Ref { .. } => ctx.i64_type().into(),
         _ => ctx.i8_type().into(), // aggregates addressed, not valued

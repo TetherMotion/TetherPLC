@@ -17,24 +17,28 @@ impl<'ctx> Gen<'ctx> {
                     Lit::TimeNs(v) => lt.into_int_type().const_int(*v as u64, true).into(),
                     Lit::EnumVal { .. } => lt.into_int_type().const_zero().into(),
                     Lit::Str(s) => {
-                        // STRING literal → [1+cap x i8] {len, bytes, 0…}
-                        // (a bare i8 zero would only clear the len byte)
+                        // STRING literal → [1+cap x i16] {len, units, 0…}
+                        // narrow strings share the wide-string shape:
+                        // element 0 is the length in the element type,
+                        // chars are zero-extended into i16 slots.  the
+                        // inline string ops key off the element type
+                        // and need no narrow-specific logic.
                         let cap = match &e.ty {
                             Type::Str { cap } => *cap as usize,
                             _ => s.len(),
                         };
-                        let i8t = self.ctx.i8_type();
+                        let i16t = self.ctx.i16_type();
                         let n = s.len().min(cap);
                         let mut els: Vec<inkwell::values::IntValue<'ctx>> =
                             Vec::with_capacity(1 + cap);
-                        els.push(i8t.const_int(n as u64, false));
+                        els.push(i16t.const_int(n as u64, false));
                         for b in s.as_bytes().iter().take(n) {
-                            els.push(i8t.const_int(*b as u64, false));
+                            els.push(i16t.const_int(*b as u64, false));
                         }
                         while els.len() < 1 + cap {
-                            els.push(i8t.const_zero());
+                            els.push(i16t.const_zero());
                         }
-                        i8t.const_array(&els).into()
+                        i16t.const_array(&els).into()
                     }
                     Lit::WStr(s) => {
                         // WSTRING literal → [1+cap x i16] {len, units, 0…}
