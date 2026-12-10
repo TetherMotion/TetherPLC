@@ -23,7 +23,7 @@ END_VAR
         rd.Timeout := T#2s;
         rd.Host := '127.0.0.1';
         rd.Port := 11891;
-        rd.Token := 'test';
+        rd.Token := 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJ0ZXN0LXBseSIsImlhdCI6MTcwMDAwMDAwMCwiZXhwIjoyMDAwMDAwMDAwfQ.sig_abcd1234-ABCD_xyz9876';
         rd.Entity := 'sensor.outdoor_temperature';
         rd.Kind := 0;
 
@@ -32,7 +32,7 @@ END_VAR
         cmd.Timeout := T#2s;
         cmd.Host := '127.0.0.1';
         cmd.Port := 11891;
-        cmd.Token := 'test';
+        cmd.Token := 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJ0ZXN0LXBseSIsImlhdCI6MTcwMDAwMDAwMCwiZXhwIjoyMDAwMDAwMDAwfQ.sig_abcd1234-ABCD_xyz9876';
         cmd.Entity := 'switch.circulation_pump';
         cmd.Kind := 2;
         cmd.BVal := TRUE;
@@ -42,7 +42,7 @@ END_VAR
         wr.Timeout := T#2s;
         wr.Host := '127.0.0.1';
         wr.Port := 11891;
-        wr.Token := 'test';
+        wr.Token := 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJ0ZXN0LXBseSIsImlhdCI6MTcwMDAwMDAwMCwiZXhwIjoyMDAwMDAwMDAwfQ.sig_abcd1234-ABCD_xyz9876';
         wr.Entity := 'sensor.tplc_display';
         wr.Kind := 0;
         wr.Value := 42.0;

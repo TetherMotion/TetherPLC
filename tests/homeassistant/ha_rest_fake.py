@@ -51,7 +51,7 @@ class H(BaseHTTPRequestHandler):
         pass
 
     def _authed(self):
-        if self.headers.get("Authorization") != "Bearer test":
+        if self.headers.get("Authorization") != "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJ0ZXN0LXBseSIsImlhdCI6MTcwMDAwMDAwMCwiZXhwIjoyMDAwMDAwMDAwfQ.sig_abcd1234-ABCD_xyz9876":
             self.send_error(401)
             return False
         return True

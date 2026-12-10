@@ -60,7 +60,7 @@ grep -q "opc ua" "$SRV_LOG" || { echo "SKIP: no open62541 in server"; \
 IMG=/tplc_tc2opcua_$$; CTL="$WORK/ua.ctl"
 "$BUILD/tether-plc-sim" --image "$IMG" --package "$WORK/tc2_opcua_case.tplc" \
     --steps "$WORK/ua.steps" --plc "$BUILD/tether-plc" \
-    --ctl "$CTL" --settle-ms 1500 >"$WORK/sim.log" 2>&1
+    --ctl "$CTL" --settle-ms 1500 --hold-ms 1 >"$WORK/sim.log" 2>&1
 rc=$?
 if [ $rc -eq 0 ] && grep -q "all matched" "$WORK/sim.log"; then
     ok "sim replay: OPC UA connect/read/write/disconnect"
