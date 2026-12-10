@@ -232,6 +232,36 @@ schema/ packaging/ scripts/   package schema, deb packaging, misc
 - Commits: short imperative subject; body explains *why*. Sign-off
   trailer as usual.
 
+## String memory format (widened 2025-12)
+
+STRING and WSTRING share one memory shape: `[1+cap x i16]` — element 0
+is the length **in the element type** (u16le at the member offset),
+chars/units zero-extended into i16 slots at member+2 stride 2.  Before
+the widening, narrow strings were `[1+cap x i8]` with a one-byte length
+that wrapped at 256 (a 300-char literal read back LEN 44) — the MQTT
+discovery JSON truncation in real HA was the motivating failure.
+
+Consequences that matter when touching anything string-adjacent:
+
+- the inline string ops in codegen (LEN/CONCAT/LEFT/RIGHT/MID/FIND/
+  INSERT/DELETE/REPLACE, comparisons, str_fit) are element-type-generic
+  — they key off the array element type and needed no changes.  Do not
+  add narrow-specific logic to them; fix the type construction instead.
+- rt marshalling converts exactly once at the service boundary:
+  `rslen`/`sunits_to_bytes`/`bytes_to_sunits` in tplc-rt/src/lib.rs.
+  Never pass raw FB string memory to a service — it is i16 units, not
+  packed bytes.  mqtt.rs is the reference implementation.
+- FB member offsets are COMPUTED in tplc-mir layout; the rt mirrors
+  them as hand-written constants.  `tools/rt_offsets.py verify 2`
+  checks all ~730 of them against `tplc-mir/examples/dump_layouts`;
+  `write 2` regenerates in place.  Run verify after touching any
+  builtin layout.  (the `2` is the length-prefix width.)
+- migration state: mqtt.rs fully migrated; the other protocol files
+  have correct regenerated constants but byte-format marshalling
+  still — migrate per the mqtt.rs pattern before trusting their
+  suites.  FB_Mqtt PAYLOAD/RXPAYLOAD/WILLPAYLOAD are cap 511 (was
+  255) because discovery JSON does not fit in 255.
+
 ## Gotchas (learned the hard way)
 
 - **Out-of-sandbox networking (netd/mqttd):** all libcurl traffic —
