@@ -288,6 +288,7 @@ fn cmd_serve(tools: &Tools, args: &[String]) -> i32 {
         )),
         auto_rt: false,
         last_pkg: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        deployed_pkg: std::sync::Arc::new(std::sync::Mutex::new(None)),
         rt: std::sync::Arc::new(std::sync::Mutex::new(serve::RtSup::default())),
     };
     let mut no_webui = false;

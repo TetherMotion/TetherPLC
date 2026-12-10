@@ -213,77 +213,94 @@ impl<'ctx> Gen<'ctx> {
         or wider expr into a BYTE/WORD member must not clobber the
         neighbors (stores are raw-width, no implicit truncation) */
         let v = self.coerce(v, from, &ty);
-        let v = if is_bool(&ty) {
-            self.b
+        if is_bool(&ty) {
+            let v = self
+                .b
                 .build_int_z_extend(v.into_int_value(), self.ctx.i8_type(), "z")
-                .unwrap()
-                .into()
-        } else if let Type::Str { cap } = &ty {
+                .unwrap();
+            self.b.build_store(p, v).unwrap();
+            return;
+        }
+        if let Type::Str { cap } | Type::WStr { cap } = &ty {
             // source array may differ in width (literal cap vs target
-            // cap): rebuild to the target width, zero-padding/truncating
-            self.str_fit(v, 1 + *cap as u32)
-        } else if let Type::WStr { cap } = &ty {
-            self.str_fit(v, 1 + *cap as u32)
-        } else {
-            v
-        };
+            // cap): resize through memory, zero-padding/truncating
+            self.store_str_fit(p, v, 1 + *cap as u32);
+            return;
+        }
         self.b.build_store(p, v).unwrap();
     }
 
-    /// coerce an array value to `want` elements, zero-padding or
-    /// truncating (STRING store semantics: len byte + data, rest 0)
-    pub(crate) fn str_fit(&mut self, v: BasicValueEnum<'ctx>, want: u32) -> BasicValueEnum<'ctx> {
+    /// Store a string array resized to `want` elements. Never rebuild
+    /// the aggregate with extractvalue/insertvalue: capacities in real
+    /// programs are routinely 255/511, and those SSA chains explode in
+    /// instruction selection. Memory zero+copy is small IR and preserves
+    /// the representation invariant (length unit, data, zero padding).
+    pub(crate) fn store_str_fit(
+        &mut self,
+        dst: PointerValue<'ctx>,
+        v: BasicValueEnum<'ctx>,
+        want: u32,
+    ) {
         let av = match v {
             BasicValueEnum::ArrayValue(a) => a,
-            other => return other,
+            other => {
+                self.b.build_store(dst, other).unwrap();
+                return;
+            }
         };
         let have = av.get_type().len();
         if have == want {
-            return av.into();
+            self.b.build_store(dst, av).unwrap();
+            return;
         }
         let elem = av.get_type().get_element_type().into_int_type();
-        let zeros: Vec<inkwell::values::IntValue<'ctx>> = vec![elem.const_zero(); want as usize];
-        let mut acc = elem.const_array(&zeros);
-        for i in 0..want.min(have) {
-            let el = self.b.build_extract_value(av, i, "se").unwrap();
-            acc = self
-                .b
-                .build_insert_value(acc, el, i, "si")
-                .unwrap()
-                .into_array_value();
-        }
+        let esz = (elem.get_bit_width() / 8) as u64;
+        let src = self.b.build_alloca(av.get_type(), "ssf.src").unwrap();
+        self.b.build_store(src, av).unwrap();
+        let i64t = self.ctx.i64_type();
+        let want_bytes = i64t.const_int(want as u64 * esz, false);
+        self.b
+            .build_memset(dst, 1, self.ctx.i8_type().const_zero(), want_bytes)
+            .unwrap();
+        let copy_elems = have.min(want) as u64;
+        self.b
+            .build_memcpy(
+                dst,
+                1,
+                src,
+                1,
+                i64t.const_int(copy_elems * esz, false),
+            )
+            .unwrap();
         if have > want {
             /* truncating store: the len element must not claim data
             that no longer fits (a len > cap is a malformed string) */
             let len = self
                 .b
-                .build_extract_value(acc, 0, "tl")
+                .build_load(elem, dst, "ssf.len")
                 .unwrap()
                 .into_int_value();
-            let i32t = self.ctx.i32_type();
             let len32 = self.as_i32(len);
+            let i32t = self.ctx.i32_type();
             let max = i32t.const_int((want - 1) as u64, false);
             let over = self
                 .b
-                .build_int_compare(IntPredicate::UGT, len32, max, "tov")
+                .build_int_compare(IntPredicate::UGT, len32, max, "ssf.over")
                 .unwrap();
             let clamped = self
                 .b
-                .build_select(over, max, len32, "tc")
+                .build_select(over, max, len32, "ssf.clamp")
                 .unwrap()
                 .into_int_value();
             let clamped = if elem.get_bit_width() < 32 {
-                self.b.build_int_truncate(clamped, elem, "tce").unwrap()
+                self.b
+                    .build_int_truncate(clamped, elem, "ssf.clampw")
+                    .unwrap()
             } else {
                 clamped
             };
-            acc = self
-                .b
-                .build_insert_value(acc, clamped, 0, "tsi")
-                .unwrap()
-                .into_array_value();
+            self.b.build_store(dst, clamped).unwrap();
         }
-        acc.into()
     }
 
     /// blob offset of an lvalue as an i64 value (REF(x) / `&x`):

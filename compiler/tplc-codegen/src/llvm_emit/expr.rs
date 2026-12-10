@@ -391,59 +391,99 @@ impl<'ctx> Gen<'ctx> {
             }
             _ => {}
         }
-        // STRING =/<> : length byte then code-unit compare within the
-        // shorter string (sema rejects ordered compares). Unrolled —
-        // caps are small and this keeps the scan path libc-free.
+        // STRING =/<> : length unit then code-unit compare within the
+        // shorter live string (sema rejects ordered compares). Keep the
+        // scan as a runtime loop: unrolling one compare chain per capacity
+        // unit is small for toy strings but explodes for STRING[255]/[511]
+        // in real libraries. The loop is allocation-free and libc-free.
         if matches!(op, Eq | Ne)
             && (matches!(a.ty, Type::Str { .. } | Type::WStr { .. })
                 || matches!(b.ty, Type::Str { .. } | Type::WStr { .. }))
         {
-            let av = self.expr(ctx, a).into_array_value();
-            let bv = self.expr(ctx, b).into_array_value();
-            let cap = av.get_type().len().min(bv.get_type().len()) as usize;
-            let elem = av.get_type().get_element_type().into_int_type();
-            let la = self
+            let mem_of = |g: &mut Self, e: &Expr| {
+                if let ExprKind::Ref(r) = &e.kind {
+                    let (p, ty) = g.resolve(ctx, r);
+                    (p, llty(g.ctx, &ty).into_array_type())
+                } else {
+                    let v = g.expr(ctx, e).into_array_value();
+                    let p = g.b.build_alloca(v.get_type(), "seq.tmp").unwrap();
+                    g.b.build_store(p, v).unwrap();
+                    (p, v.get_type())
+                }
+            };
+            let (pa, aty) = mem_of(self, a);
+            let (pb, bty) = mem_of(self, b);
+            let arr_len = aty.len().min(bty.len());
+            let elem = aty.get_element_type().into_int_type();
+            let esz = (elem.get_bit_width() / 8) as u64;
+            let la = self.b.build_load(elem, pa, "la").unwrap().into_int_value();
+            let lb = self.b.build_load(elem, pb, "lb").unwrap().into_int_value();
+            let la32 = self.as_i32(la);
+            let lb32 = self.as_i32(lb);
+            let i32t = self.ctx.i32_type();
+            let max_data = i32t.const_int((arr_len - 1) as u64, false);
+            /* corrupt/over-large length units must not turn the compare
+            into an out-of-capacity read; the old unrolled form was
+            naturally bounded by the array type */
+            let la_c = self.clamp32(la32, 0, max_data);
+            let lb_c = self.clamp32(lb32, 0, max_data);
+            let a_shorter = self
                 .b
-                .build_extract_value(av, 0, "la")
-                .unwrap()
-                .into_int_value();
-            let lb = self
-                .b
-                .build_extract_value(bv, 0, "lb")
-                .unwrap()
-                .into_int_value();
-            let mut neq = self
-                .b
-                .build_int_compare(IntPredicate::NE, la, lb, "lneq")
+                .build_int_compare(IntPredicate::SLT, la_c, lb_c, "seq.ash")
                 .unwrap();
-            for i in 1..cap {
-                let ca = self
-                    .b
-                    .build_extract_value(av, i as u32, "ca")
-                    .unwrap()
-                    .into_int_value();
-                let cb = self
-                    .b
-                    .build_extract_value(bv, i as u32, "cb")
-                    .unwrap()
-                    .into_int_value();
-                let d = self
-                    .b
-                    .build_int_compare(IntPredicate::NE, ca, cb, "cd")
-                    .unwrap();
-                let idx = elem.const_int((i - 1) as u64, false);
-                let ina = self
-                    .b
-                    .build_int_compare(IntPredicate::ULT, idx, la, "ia")
-                    .unwrap();
-                let inb = self
-                    .b
-                    .build_int_compare(IntPredicate::ULT, idx, lb, "ib")
-                    .unwrap();
-                let act = self.b.build_and(ina, inb, "act").unwrap();
-                let m = self.b.build_and(d, act, "m").unwrap();
-                neq = self.b.build_or(neq, m, "no").unwrap();
-            }
+            let scan_len = self
+                .b
+                .build_select(a_shorter, la_c, lb_c, "seq.n")
+                .unwrap()
+                .into_int_value();
+            let lens_neq = self
+                .b
+                .build_int_compare(IntPredicate::NE, la32, lb32, "seq.lneq")
+                .unwrap();
+
+            let f = self.b.get_insert_block().unwrap().get_parent().unwrap();
+            let pre = self.b.get_insert_block().unwrap();
+            let cond_bb = self.ctx.append_basic_block(f, "seq.cond");
+            let body_bb = self.ctx.append_basic_block(f, "seq.body");
+            let end_bb = self.ctx.append_basic_block(f, "seq.end");
+            self.b.build_unconditional_branch(cond_bb).unwrap();
+            self.b.position_at_end(cond_bb);
+            let zero = i32t.const_zero();
+            let falsev = self.ctx.bool_type().const_zero();
+            let i_phi = self.b.build_phi(i32t, "seq.i").unwrap();
+            let neq_phi = self.b.build_phi(self.ctx.bool_type(), "seq.acc").unwrap();
+            i_phi.add_incoming(&[(&zero, pre)]);
+            neq_phi.add_incoming(&[(&falsev, pre)]);
+            let iv = i_phi.as_basic_value().into_int_value();
+            let acc = neq_phi.as_basic_value().into_int_value();
+            let past = self
+                .b
+                .build_int_compare(IntPredicate::SGE, iv, scan_len, "seq.done")
+                .unwrap();
+            let stop = self.b.build_or(past, acc, "seq.stop").unwrap();
+            self.b
+                .build_conditional_branch(stop, end_bb, body_bb)
+                .unwrap();
+
+            self.b.position_at_end(body_bb);
+            let one = i32t.const_int(1, false);
+            let data_idx = self.b.build_int_add(iv, one, "seq.di").unwrap();
+            let captr = self.elem_ptr(pa, data_idx, esz);
+            let cbptr = self.elem_ptr(pb, data_idx, esz);
+            let ca = self.b.build_load(elem, captr, "seq.ca").unwrap().into_int_value();
+            let cb = self.b.build_load(elem, cbptr, "seq.cb").unwrap().into_int_value();
+            let diff = self
+                .b
+                .build_int_compare(IntPredicate::NE, ca, cb, "seq.diff")
+                .unwrap();
+            let next_acc = self.b.build_or(acc, diff, "seq.next").unwrap();
+            let next_i = self.b.build_int_add(iv, one, "seq.in").unwrap();
+            i_phi.add_incoming(&[(&next_i, body_bb)]);
+            neq_phi.add_incoming(&[(&next_acc, body_bb)]);
+            self.b.build_unconditional_branch(cond_bb).unwrap();
+
+            self.b.position_at_end(end_bb);
+            let neq = self.b.build_or(lens_neq, acc, "seq.neq").unwrap();
             return if op == Eq {
                 self.b.build_not(neq, "seq").unwrap().into()
             } else {

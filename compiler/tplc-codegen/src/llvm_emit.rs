@@ -553,7 +553,25 @@ pub fn set_target(module: &LlvmModule<'_>, triple: &str) -> Result<(), String> {
 /// Emit an ELF object file for `triple` ("" = host).
 pub fn emit_object(module: &LlvmModule<'_>, path: &Path, triple: &str) -> Result<(), String> {
     let tm = target_machine(triple)?;
-    tm.write_to_file(module, FileType::Object, path)
+    /* Aggregate load/store pairs are legal LLVM IR, but instruction
+    selection scalarizes them one element at a time; STRING[255]/[511]
+    copies then explode in DAG combining. memcpyopt recognizes those
+    copies while they are still cheap IR patterns and rewrites them as
+    memory intrinsics. This is deliberately narrower than a full -O2
+    pipeline: it preserves the emitted IR shape while removing the
+    backend-only pathology. */
+    /* Keep the canonical module/bitcode unoptimized: clone before the
+    pass so object emission has no surprising effect on callers that
+    inspect or re-emit the module afterwards. */
+    let object_module = module.clone();
+    object_module
+        .run_passes(
+            "memcpyopt",
+            &tm,
+            inkwell::passes::PassBuilderOptions::create(),
+        )
+        .map_err(|e| format!("llvm memcpyopt: {e}"))?;
+    tm.write_to_file(&object_module, FileType::Object, path)
         .map_err(|e| e.to_string())
 }
 

@@ -113,19 +113,17 @@ impl<'ctx> Gen<'ctx> {
                 /* narrow/widen to the member width first — a literal
                 i32 into a u16/u8 member must not clobber neighbors */
                 let v = self.coerce(v, &pe.ty, &mty);
-                let v = if is_bool(&mty) {
-                    self.b
+                if is_bool(&mty) {
+                    let v = self
+                        .b
                         .build_int_z_extend(v.into_int_value(), self.ctx.i8_type(), "z")
-                        .unwrap()
-                        .into()
-                } else if let Type::Str { cap } = &mty {
-                    self.str_fit(v, 1 + *cap as u32)
-                } else if let Type::WStr { cap } = &mty {
-                    self.str_fit(v, 1 + *cap as u32)
+                        .unwrap();
+                    self.b.build_store(p, v).unwrap();
+                } else if let Type::Str { cap } | Type::WStr { cap } = &mty {
+                    self.store_str_fit(p, v, 1 + *cap as u32);
                 } else {
-                    v
-                };
-                self.b.build_store(p, v).unwrap();
+                    self.b.build_store(p, v).unwrap();
+                }
             }
         }
         // rt builtins take (this, ctx); generated pou fns take (ctx, this)

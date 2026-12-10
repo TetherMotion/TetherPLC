@@ -21,8 +21,11 @@ mod cmd_serve;
 mod cmd_sign;
 mod cmd_src;
 mod cmd_vectors;
+mod compile_cache;
 mod helpers;
+mod libpkg_cache;
 mod libs;
+mod rt_cache;
 
 use std::process::ExitCode;
 

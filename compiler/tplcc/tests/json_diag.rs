@@ -53,20 +53,29 @@ fn check_json_reports_error_with_span() {
 #[test]
 fn check_json_clean_program_is_ok() {
     let src = "PROGRAM P\nVAR x : INT; END_VAR\nx := 1;\nEND_PROGRAM\n";
-    let (v, ok) = run(&["check", "--json"], src, "ok.st");
+    let (v, ok) = run(&["check", "--json", "--time"], src, "ok.st");
     assert!(ok);
     assert_eq!(v["ok"], true);
     assert_eq!(v["diags"].as_array().unwrap().len(), 0);
+    let t = &v["timings_ms"];
+    assert!(t["total"].as_f64().unwrap() >= 0.0);
+    assert!(t["frontend"].as_f64().unwrap() >= 0.0);
+    assert!(t["sema"].as_f64().unwrap() >= 0.0);
 }
 
 #[test]
 fn build_json_emits_package_path_on_success() {
     let src = "PROGRAM P\nVAR x : INT; END_VAR\nx := 1;\nEND_PROGRAM\n";
-    let (v, ok) = run(&["build", "--json", "-o", "out.tplc"], src, "p.st");
+    let (v, ok) = run(&["build", "--json", "--time", "-o", "out.tplc"], src, "p.st");
     assert!(ok);
     assert_eq!(v["ok"], true);
     let pkg = v["package"].as_str().unwrap();
     assert!(pkg.ends_with("out.tplc"), "package path: {pkg}");
+    let t = &v["timings_ms"];
+    assert!(t["total"].as_f64().unwrap() > 0.0);
+    assert!(t["emit_object"].as_f64().unwrap() >= 0.0);
+    assert!(t["rt_prepare"].as_f64().unwrap() >= 0.0);
+    assert!(t["link"].as_f64().unwrap() >= 0.0);
 }
 
 #[test]

@@ -179,6 +179,14 @@ pub fn pkg_bitcode(path: &Path) -> Option<Vec<u8>> {
         .map(|s| s.data.to_vec())
 }
 
+/// TargetObj bytes of a `.tplc`, if present.
+pub fn pkg_target_obj(path: &Path) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(path).ok()?;
+    let pkg = Package::parse(&bytes).ok()?;
+    pkg.section(SectionType::TargetObj)
+        .map(|s| s.data.to_vec())
+}
+
 /* ---------------- libdir indexing + resolution --------------------- */
 
 /// Where an indexed POU name resolves to.
@@ -198,23 +206,30 @@ pub fn index_libdirs(dirs: &[String]) -> HashMap<String, LibHit> {
         let Ok(rd) = std::fs::read_dir(dir) else {
             continue;
         };
-        for e in rd.flatten() {
-            let p = e.path();
-            let n = p.file_name().and_then(|x| x.to_str()).unwrap_or("");
-            if n.ends_with(".st") {
-                if let Ok(text) = std::fs::read_to_string(&p) {
-                    for name in pou_decls(&text) {
-                        index.entry(name).or_insert_with(|| LibHit::St(p.clone()));
+        let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        entries.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+        /* Binary packages win over same-named source files inside one
+        libdir: the package carries the precompiled body while still
+        embedding ST_SOURCES as the semantic header. Directory order
+        remains the outer precedence rule. */
+        for ext in [".tplc", ".st"] {
+            for p in &entries {
+                let n = p.file_name().and_then(|x| x.to_str()).unwrap_or("");
+                if ext == ".st" && n.ends_with(".st") {
+                    if let Ok(text) = std::fs::read_to_string(p) {
+                        for name in pou_decls(&text) {
+                            index.entry(name).or_insert_with(|| LibHit::St(p.clone()));
+                        }
                     }
-                }
-            } else if n.ends_with(".tplc") {
-                if let Some(meta) = pkg_meta(&p) {
-                    /* only kind=library packages — a program package in
-                    a libdir would index its PROGRAM and hand the
-                    resolver a second main */
-                    if meta.kind == "library" {
-                        for name in meta.pous {
-                            index.entry(name).or_insert_with(|| LibHit::Pkg(p.clone()));
+                } else if ext == ".tplc" && n.ends_with(".tplc") {
+                    if let Some(meta) = pkg_meta(p) {
+                        /* only kind=library packages — a program package in
+                        a libdir would index its PROGRAM and hand the
+                        resolver a second main */
+                        if meta.kind == "library" {
+                            for name in meta.pous {
+                                index.entry(name).or_insert_with(|| LibHit::Pkg(p.clone()));
+                            }
                         }
                     }
                 }
@@ -256,6 +271,11 @@ pub fn resolve(
         }
     }
     let mut reported_misses = HashSet::new();
+    /* Several missing POUs often live in one library file. Resolution
+       recomputes declarations only between fixpoint rounds, so without
+       this set a single round would append the same source once per
+       missing POU. */
+    let mut attempted_sources = HashSet::new();
     for _round in 0..32 {
         let mut declared = HashSet::new();
         let mut refs = HashSet::new();
@@ -284,10 +304,18 @@ pub fn resolve(
         for name in missing {
             match index.get(&name) {
                 Some(LibHit::St(p)) => {
+                    let disp = p.display().to_string();
+                    if attempted_sources.contains(&disp)
+                        || srcs.iter().any(|(existing, _)| existing == &disp)
+                    {
+                        progress = true;
+                        continue;
+                    }
                     match std::fs::read_to_string(p) {
                         Ok(text) => {
-                            report.pulled.push(p.display().to_string());
-                            srcs.push((p.display().to_string(), text));
+                            attempted_sources.insert(disp.clone());
+                            report.pulled.push(disp.clone());
+                            srcs.push((disp, text));
                             progress = true;
                         }
                         Err(_) => {

@@ -521,6 +521,15 @@ fn string_assign_and_compare_through_jit() {
             prov: Prov::None,
         }
     }
+    fn big_var(n: &str) -> Expr {
+        Expr {
+            ty: Type::Str { cap: 255 },
+            kind: ExprKind::Ref(Ref::Var(n.into())),
+            prov: Prov::None,
+        }
+    }
+    let long_a = format!("{}x", "a".repeat(254));
+    let long_b = format!("{}y", "a".repeat(254));
     let mut m = Module {
         pous: Vec::new(),
         gvls: Vec::new(),
@@ -536,6 +545,11 @@ fn string_assign_and_compare_through_jit() {
             vd("eq1", Type::Bool, None),
             vd("eq2", Type::Bool, None),
             vd("eq3", Type::Bool, None),
+            vd("big1", Type::Str { cap: 255 }, None),
+            vd("big2", Type::Str { cap: 255 }, None),
+            vd("big3", Type::Str { cap: 255 }, None),
+            vd("beq1", Type::Bool, None),
+            vd("beq2", Type::Bool, None),
         ],
         body: Body::Stmts(vec![
             assign(Ref::Var("a".into()), str_lit("abc")),
@@ -551,6 +565,19 @@ fn string_assign_and_compare_through_jit() {
             assign(
                 Ref::Var("eq3".into()),
                 bin(BinOp::Ne, str_var("a"), str_var("b"), Type::Bool),
+            ),
+            /* capacity-scale regression: the compare must scan live
+            units in a loop, not unroll hundreds of SSA operations */
+            assign(Ref::Var("big1".into()), str_lit(&long_a)),
+            assign(Ref::Var("big2".into()), str_lit(&long_b)),
+            assign(Ref::Var("big3".into()), str_lit(&long_a)),
+            assign(
+                Ref::Var("beq1".into()),
+                bin(BinOp::Eq, big_var("big1"), big_var("big2"), Type::Bool),
+            ),
+            assign(
+                Ref::Var("beq2".into()),
+                bin(BinOp::Eq, big_var("big1"), big_var("big3"), Type::Bool),
             ),
         ]),
         ret_ty: None,
@@ -577,6 +604,12 @@ fn string_assign_and_compare_through_jit() {
     module
         .verify()
         .unwrap_or_else(|e| panic!("IR verify: {e}\n{}", module.print_to_string()));
+    let ir = module.print_to_string().to_string();
+    assert!(ir.contains("seq.cond"), "string equality uses a scan loop");
+    assert!(
+        !ir.contains("insertvalue"),
+        "string lowering must not rebuild large aggregates in SSA"
+    );
     Target::initialize_native(&InitializationConfig::default()).unwrap();
     let ee = module.create_execution_engine().unwrap();
 
@@ -628,6 +661,19 @@ fn string_assign_and_compare_through_jit() {
         assert_eq!(blob[scope["eq1"].0 as usize], 0, "a = b is false");
         assert_eq!(blob[scope["eq2"].0 as usize], 1, "a = 'abc' is true");
         assert_eq!(blob[scope["eq3"].0 as usize], 1, "a <> b is true");
+        assert_eq!(
+            blob[scope["beq1"].0 as usize],
+            0,
+            "long strings differing in the final unit are unequal"
+        );
+        assert_eq!(
+            blob[scope["beq2"].0 as usize],
+            1,
+            "identical capacity-scale strings compare equal"
+        );
+        let big1 = scope["big1"].0 as usize;
+        assert_eq!(blob[big1], 255, "long len byte");
+        assert_eq!(blob[big1 + 255], b'x', "final live unit");
     }
 }
 

@@ -33,11 +33,13 @@ Two halves:
   browser `localStorage` copy is only a fallback when no project is
   open. `tplc serve` **auto-manages a local runtime** unless a target
   was named explicitly (`--ctl`/`TPLC_CTL_SOCK`): a supervisor spawns
-  `tether-plc` from the last `compile build` package when the ctl
-  backend is down (first spawn `--stopped`, crash-restarts running,
-  exponential backoff, 30 s hung-kill). The `pkgmap` meta-op also
-  replaces the stashed boot package, so crash-restarts keep the
-  DEPLOY_MAP (I/O bindings). `--auto-rt`/`--no-auto-rt` and
+  `tether-plc` from the latest build when the ctl backend is down —
+  before the first explicit deploy always `--stopped`, so automatic
+  builds provide a ctl endpoint without becoming live. The browser's
+  `deployed` meta-op freezes the explicitly activated package for
+  crash recovery; restarts then boot that artifact running (with its
+  DEPLOY_MAP/I/O bindings), not a newer undeployed automatic build.
+  Exponential backoff, 30 s hung-kill. `--auto-rt`/`--no-auto-rt` and
   `TPLC_NO_AUTO_RT=1` override; `tplc dev` keeps its own lifecycle.
   When the boot package carries a DEPLOY_MAP section (0x31), the
   supervisor spawns **`tether-plc-bridge --plc tether-plc`** instead:
@@ -159,11 +161,14 @@ $TPLCC build oven.st -o /tmp/q.tplc
   carries IrBitcode+TargetObj+StSources). Consumers `--lib` a
   package or point `--libdir` at a directory of `.st`/`.tplc` and
   get autoresolution: undeclared `FB_*`/`F_*` refs pull what they
-  use (fixpoint, transitive). kind=library packages built for the
-  build target link their IrBitcode and unreferenced POUs are
-  globaldce'd away — sources still merge for sema/layout either
-  way; foreign-target or sourceless packages fall back to plain
-  source inclusion.
+  use (fixpoint, transitive). Host-target kind=library packages
+  link their relocatable TargetObj directly into the native .so
+  (needed-provider closure; duplicate baked-in POUs localized),
+  while IrBitcode is still linked into the retained package
+  bitcode and unreferenced POUs are globaldce'd there. Sources
+  still merge for sema/layout either way; foreign-target,
+  missing-object, or sourceless packages fall back to the
+  bitcode/plain-source inclusion path.
 - **Process image:** POSIX shm, `%I`/`%Q`/`%M`/`%MW` areas. `tplc-image
   create <shm-name> <in-bytes> <out-bytes>`; the shm *name* (not a
   path) is the handle — `tplc-image create /tmp/x` fails with -106.

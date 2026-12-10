@@ -57,7 +57,17 @@ One binary, five subcommands:
 
 `check` and `build` take `--json`: instead of the human renderer they
 emit one JSON line `{ok, errors, diags:[…]}` on stdout (build adds
-`"package"` on success). `build` also takes `--task-period-ns <ns>` to
+`"package"` on success). Both also take `--time`: human mode prints
+stage timings to stderr, while `--json --time` adds a `"timings_ms"`
+object to the same JSON envelope. Timing collection itself is always
+on and is only a few monotonic-clock reads; the flag controls reporting,
+not measurement. Stage keys are snake_case (`frontend`, `sema`,
+`llvm_emit`, `emit_object`, `rt_prepare`, `link`, `package_write`, …)
+and vary by command/path; `total` is wall-clock milliseconds inside
+`tplcc`, so compare it with process wall time when measuring spawn
+overhead. The `/ws` `compile` meta-op accepts the optional boolean
+`time:true` and forwards the same timings in its compile envelope.
+`build` also takes `--task-period-ns <ns>` to
 override the cyclic MAIN task period (default 10 ms) and
 `--checked-arith` to make integer div/mod by zero a
 `TPLC_TASK_E_DIVZERO` (-19) task fault, integer add/sub/mul/neg
@@ -67,6 +77,28 @@ that leaves the type's range or signed `INT_MIN / -1` a
 instead of the default saturating/wrapping/truncating; the choice
 is baked into the generated code and recorded as
 `"checked_arith":true` in the package manifest.
+For incremental application workflows, `build` also accepts
+`--cache-dir <dir>` and `--no-cache`. The cache key covers the effective
+source bytes after library resolution, library package bytes, semantic
+flags, target, migration input, and compiler binary identity. Hits copy
+a validated `.tplc` out of `<dir>/packages/`; misses store newly built
+packages there atomically. `tplc run/dev/sim` automatically use
+`<project>/.tplc/cache/compile` when a project is active (or a workdir
+cache otherwise), and `tplc serve` passes the active project's cache to
+compile meta-ops (falling back to the per-user compile cache when no
+project is active). Bare `tplcc build` remains uncached unless
+`--cache-dir` or `TPLC_COMPILE_CACHE_DIR` is supplied;
+`TPLC_NO_COMPILE_CACHE=1` disables it. Cache size is bounded by
+`TPLC_COMPILE_CACHE_MAX_BYTES` (default 256 MiB, oldest-write-first;
+0 disables pruning). Independently, the runtime-support staticlib is
+cached under `TPLC_CACHE_DIR`/`<key>/` (default XDG cache); the key is
+the embedded rt source, codegen flags, and host triple. Because this is
+a fully static object archive rather than rustc metadata, it remains
+link-compatible across rustc upgrades; the producing rustc version is
+recorded beside it as metadata. `TPLC_RT_NO_CACHE=1` forces the old
+uncached behavior and `TPLC_RT_LIB` still overrides the archive
+explicitly (its bytes are included in the package-cache key).
+
 `build` also takes `--target <triple>` for foreign-target objects
 and `--pic-blob` (foreign targets only) to store a TPLB loadable
 image instead of the raw ET_REL — see `mcu-path.md`.
@@ -81,6 +113,36 @@ name; default is the output file stem) round out the compat-library
 flow — see `plan/21-twincat-libraries.md` §8 C0 and
 `compat/README.md` for the compat layer status;
 `compat/twincat/INDEX.md` indexes the per-library catalog.
+
+For a native host-target application build, compatible library packages
+are consumed as binary artifacts: their relocatable objects link
+directly with the application object instead of sending unchanged
+library bodies through the LLVM backend again. The package bitcode is
+still completed with library bitcode for inspection, migration, and
+retargeting; foreign targets, missing/non-ELF objects, and endianness
+mismatches fall back to the older whole-module bitcode path. Object
+linking computes the referenced-provider closure and omits wholly
+unreferenced library objects. Because a library object is currently
+monolithic, unreferenced POUs inside a *used* library can still occupy
+native `.so` space even though they are hidden/localized and are dead
+stripped from the retained bitcode; finer per-POU objects are future
+work. `--json` reports `"library_object_link":true` when this path is
+active, and `--time` reports `lib_object_prepare`. Within one
+`--libdir`, a kind=library `.tplc` indexes ahead of a same-POU `.st`
+source, so installing prebuilt packages beside their sources
+automatically selects the binary path.
+
+When a compile cache is active, source-only libdir hits are also
+converted lazily into binary library packages under `<cache>/libpkgs/`:
+the first consumer recursively runs the normal `tplcc build --library`
+path, later application edits reuse the cached package, and library or
+compiler input changes select a different content-addressed package.
+This keeps the source-inclusion semantics (ST_SOURCES still merge for
+sema/layout and source fallback remains possible) while avoiding
+repeated library backend compilation in iterative builds.
+`TPLC_NO_LIBPKG_CACHE=1` disables that rewrite; the recursive packaging
+invocation sets it internally so one level of source dependencies is
+embedded explicitly instead of nesting cache rewrites forever.
 St spans carry
 `file/offset/len/line/col`;
 Fbd spans carry `sheet/node/pin`; non-frontend failures (LLVM verify,
@@ -119,6 +181,39 @@ Sections (see `artifact-format.md`): `DESC` (program descriptor blob),
 form), `SO` (the native ELF shared object — the deployable form),
 `META` (uuid = SHA-256 of sources, hashes, flags).
 
+### Compile-time benchmarks
+
+`tests/perf/compile_time.sh` is the repeatable evidence harness for
+application compile time. It is deliberately not a ctest gate (host
+timing varies), but its JSON output is stable enough to compare before
+and after compiler changes:
+
+```bash
+tests/perf/compile_time.sh -n 5 --json-out /tmp/compile-bench.json
+tests/perf/compile_time.sh --full -n 3     # adds the HA library/app cases
+TPLCC=compiler/target/release/tplcc tests/perf/compile_time.sh -n 5
+```
+
+The quick suite covers trivial check/build, STRING-heavy scaling and a
+numeric library build; `--full` adds the Home Assistant library and
+application cases. Every case invokes `tplcc --json --time`,
+so the report contains both external process wall time and the internal
+per-stage `timings_ms` breakdown.
+
+Validation on this host (release compiler, uncached compile/package
+path but warm runtime-archive cache): a trivial build is ~35 ms wall,
+the 10-statement `STRING[255]` equality case ~45 ms, the numeric ATC
+library ~156 ms, the Home Assistant bridge library ~354 ms, and the HA
+demo application linking the two library objects ~104 ms. Before the
+string/aggregate lowering work the HA cases were roughly 9.4/10.5 s;
+after that lowering but before direct object linking the HA application
+was still ~400 ms because unchanged library bitcode went through the
+backend again. The remaining application time is mostly the final link,
+retained-package bitcode linking, frontend/sema, and normal application
+`emit_object` work. A compile-cache hit is ~0.4 ms inside `tplcc`
+(process wall time remains a few milliseconds). Treat these as evidence
+of shape, not guaranteed cross-host numbers.
+
 ## 2. Why `.tplc` carries both bitcode and native code
 
 The `SO` is what `tether-plc` `dlopen`s for zero-cost native scans.
@@ -145,6 +240,7 @@ WebSocket: `GET /ws` upgrades to a per-client ctl UDS connection
   | `blocks` | `refresh?:bool` | merged `tplcc blocks --json` over every `--libdir` (cached) |
   | `libsrc` | `lib:<name\|index>`, `file:<name>` | `{text}` — direct `.st` or extracted from a `.tplc` |
   | `pkgmap` | `package:<b64>`, `map:<text>` | `{package:<b64>}` — `tplcc pkg add-section` injects the deploy map |
+  | `deployed` | `package:<b64>` | `{}` — records the explicitly activated package as the auto-runtime crash-recovery artifact |
   | `ha_discover` | `url:<http(s)://…>`, `token:<long-lived>` | `{entities:[…]}` — normalized Home Assistant entities (read-only) |
   | `ha_probe` | `url:<http(s)://…>`, `token:<long-lived>` | `{connected, detail, http?, elapsed_ms}` — lightweight `GET /api/config`; validates reachability + token without a full entity scan |
   | `mqtt_probe` | `url:<mqtt(s)/ws(s)/http(s)://…>` (or `host`/`port`/`transport`/`use_tls`), `user`,`pass`,`insecure`,`ca`,`cert`,`key`,`mqtt_ver`,`timeout_ms?` | `{connected, detail, transport, tls, mqtt_version, elapsed_ms}` — real MQTT CONNECT → CONNACK; `detail` carries the CONNACK reason on refusal |
@@ -160,7 +256,12 @@ SLIP-framed), `OPTIONS` CORS preflight, and static files from
 
 The ctl backend is best-effort: meta-ops work without a runtime, and
 ctl frames sent while no runtime is attached get a synthesized
-`F_ERROR` reply ("ctl backend down") instead of hanging.
+`F_ERROR` reply ("ctl backend down") instead of hanging. When serve
+manages its local runtime, the latest build may bootstrap that runtime
+in `--stopped` state so the ctl endpoint exists. Once the browser
+reports an explicit activation through `deployed`, crash recovery
+reuses that frozen package instead; later automatic builds do not
+become live merely because the runtime restarted.
 
 Flags: `--ctl` (ctl UDS, default: live session else
 `/tmp/tplc-image.ctl`), `--port`, `--bind`, `--tplcc` (compiler path),

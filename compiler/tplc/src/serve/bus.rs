@@ -426,7 +426,7 @@ pub(crate) fn do_sim_run(cfg: &ServeCfg, req: &serde_json::Value) -> Result<serd
     if files.is_empty() {
         return Err("no sources to simulate".into());
     }
-    let compiled = do_compile(cfg, &files, true);
+    let compiled = do_compile(cfg, &files, true, false);
     let pkg_b64 = compiled.get("package").and_then(|v| v.as_str()).unwrap_or("");
     if pkg_b64.is_empty() {
         return Ok(serde_json::json!({

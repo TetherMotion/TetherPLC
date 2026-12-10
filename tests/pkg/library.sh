@@ -181,12 +181,65 @@ cp "$LIB_ST" "$WORK/installed_st/"
     && ok "autoresolved package links selectively" \
     || bad "autoresolved package links selectively"
 
+# source+package in one libdir: the binary package wins so consumers do
+# not recompile unchanged library bodies
+mkdir -p "$WORK/installed_both"
+cp "$LIB_ST" "$WORK/installed_both/"
+cp "$WORK/libmath.tplc" "$WORK/installed_both/"
+"$TPLCC" build "$WORK/main_one.st" --libdir "$WORK/installed_both" \
+    -o "$WORK/demo_auto_both.tplc" 2>"$WORK/auto_both.log" >/dev/null \
+    && grep -q 'lib: pulled.*\.tplc' "$WORK/auto_both.log" \
+    && ! grep -q 'lib: pulled.*\.st' "$WORK/auto_both.log" \
+    && ok "--libdir prefers library package over .st source" \
+    || bad "--libdir prefers library package over .st source"
+
 # plain .st hit: source merge path — compile succeeds the classic way
 "$TPLCC" build "$WORK/main_one.st" --libdir "$WORK/installed_st" \
     -o "$WORK/demo_auto_st.tplc" 2>"$WORK/auto_st.log" >/dev/null \
     && grep -q 'lib: pulled.*\.st' "$WORK/auto_st.log" \
     && ok "--libdir auto-resolved .st source" \
     || bad "--libdir auto-resolved .st source"
+
+# lazy binary-library cache: with a compile cache, a pulled .st is
+# packaged once as kind=library and then consumed through the binary
+# object/bitcode path. Editing only the application reuses that package;
+# editing the library invalidates and rebuilds it.
+mkdir -p "$WORK/installed_lazy" "$WORK/lazy_cache"
+cp "$LIB_ST" "$WORK/installed_lazy/libmath.st"
+"$TPLCC" build "$WORK/main_one.st" --libdir "$WORK/installed_lazy" \
+    --cache-dir "$WORK/lazy_cache" -o "$WORK/lazy1.tplc" --json \
+    >"$WORK/lazy1.json" 2>"$WORK/lazy1.log" \
+    && grep -q 'libpkg:.*built' "$WORK/lazy1.log" \
+    && grep -q '"library_object_link":true' "$WORK/lazy1.json" \
+    && [ "$(find "$WORK/lazy_cache/libpkgs" -name '*.tplc' 2>/dev/null | wc -l)" -eq 1 ] \
+    && ok "libdir source is lazily packaged as binary library" \
+    || bad "libdir source is lazily packaged as binary library"
+
+cp "$WORK/main_one.st" "$WORK/main_lazy_edit.st"
+printf '\n(* application edit only *)\n' >> "$WORK/main_lazy_edit.st"
+"$TPLCC" build "$WORK/main_lazy_edit.st" --libdir "$WORK/installed_lazy" \
+    --cache-dir "$WORK/lazy_cache" -o "$WORK/lazy2.tplc" --json \
+    >"$WORK/lazy2.json" 2>"$WORK/lazy2.log" \
+    && grep -q 'libpkg:.*cache hit' "$WORK/lazy2.log" \
+    && grep -q '"library_object_link":true' "$WORK/lazy2.json" \
+    && ok "application rebuild reuses cached library package" \
+    || bad "application rebuild reuses cached library package"
+
+printf '\n(* library edit *)\n' >> "$WORK/installed_lazy/libmath.st"
+"$TPLCC" build "$WORK/main_lazy_edit.st" --libdir "$WORK/installed_lazy" \
+    --cache-dir "$WORK/lazy_cache" -o "$WORK/lazy3.tplc" \
+    >/dev/null 2>"$WORK/lazy3.log" \
+    && grep -q 'libpkg:.*built' "$WORK/lazy3.log" \
+    && [ "$(find "$WORK/lazy_cache/libpkgs" -name '*.tplc' 2>/dev/null | wc -l)" -eq 2 ] \
+    && ok "library edit invalidates cached library package" \
+    || bad "library edit invalidates cached library package"
+
+TPLC_NO_LIBPKG_CACHE=1 "$TPLCC" build "$WORK/main_lazy_edit.st" \
+    --libdir "$WORK/installed_lazy" --cache-dir "$WORK/lazy_cache" \
+    -o "$WORK/lazy_disabled.tplc" >/dev/null 2>"$WORK/lazy_disabled.log" \
+    && ! grep -q 'libpkg:' "$WORK/lazy_disabled.log" \
+    && ok "TPLC_NO_LIBPKG_CACHE keeps source-inclusion fallback" \
+    || bad "TPLC_NO_LIBPKG_CACHE keeps source-inclusion fallback"
 
 # target mismatch: a foreign-target package falls back to source
 "$TPLCC" build --library --name ArmLib --target aarch64-unknown-linux-gnu \
@@ -196,6 +249,92 @@ cp "$LIB_ST" "$WORK/installed_st/"
     && grep -q 'falling back to source' "$WORK/arm.log" \
     && ok "target mismatch falls back to source inclusion" \
     || ok "target mismatch skipped (no aarch64 backend)"
+
+# --- direct object linking --------------------------------------------
+# Native compatible packages link their relocatable objects directly.
+# The JSON flag exposes that path; the final TargetObj is the linked .so.
+"$TPLCC" build "$WORK/main_one.st" --lib "$WORK/libmath.tplc" \
+    -o "$WORK/demo_obj.tplc" --json >"$WORK/demo_obj.json" 2>/dev/null \
+    && grep -q '"library_object_link":true' "$WORK/demo_obj.json" \
+    && ok "native consumer uses library object link" \
+    || bad "native consumer uses library object link"
+
+# A passed-but-unreferenced library package is not an explicit linker
+# input: object linking must behave like selective library ingestion,
+# not like blindly concatenating every --lib artifact.
+cat > "$WORK/unused.st" <<'EOF'
+FUNCTION_BLOCK FB_NotNeeded
+VAR_OUTPUT Q : DINT; END_VAR
+    Q := 99;
+END_FUNCTION_BLOCK
+EOF
+"$TPLCC" build --library --name UnusedLib "$WORK/unused.st" \
+    -o "$WORK/unused.tplc" >/dev/null 2>&1
+"$TPLCC" build "$WORK/main_one.st" \
+    --lib "$WORK/libmath.tplc" --lib "$WORK/unused.tplc" \
+    -o "$WORK/demo_obj_selective.tplc" >/dev/null 2>&1 \
+    && "$PKG" pkg get "$WORK/demo_obj_selective.tplc" TargetObj \
+        "$WORK/demo_obj_selective.so" >/dev/null 2>&1 \
+    && ! nm "$WORK/demo_obj_selective.so" 2>/dev/null | grep -q '__tplc_pou_FB_NotNeeded' \
+    && ok "unreferenced library object omitted" \
+    || bad "unreferenced library object omitted"
+
+# Two libraries may bake in a same-named helper POU with different
+# implementations. Object-level linking localizes the duplicate instead
+# of failing with a multiple definition; each exported FB must still
+# execute against its own object-local helper.
+cat > "$WORK/dupa.st" <<'EOF'
+FUNCTION F_Shared : DINT
+VAR_INPUT X : DINT; END_VAR
+    F_Shared := X + 1;
+END_FUNCTION
+FUNCTION_BLOCK FB_DupA
+VAR_OUTPUT Q : DINT; END_VAR
+    Q := F_Shared(10);
+END_FUNCTION_BLOCK
+EOF
+cat > "$WORK/dupb.st" <<'EOF'
+FUNCTION F_Shared : DINT
+VAR_INPUT X : DINT; END_VAR
+    F_Shared := X + 10;
+END_FUNCTION
+FUNCTION_BLOCK FB_DupB
+VAR_OUTPUT Q : DINT; END_VAR
+    Q := F_Shared(20);
+END_FUNCTION_BLOCK
+EOF
+cat > "$WORK/dupmain.st" <<'EOF'
+PROGRAM DupDemo
+VAR
+    a : FB_DupA;
+    b : FB_DupB;
+    outv AT %QD0 : DINT;
+END_VAR
+    a();
+    b();
+    outv := a.Q * 100 + b.Q;
+END_PROGRAM
+EOF
+"$TPLCC" build --library --name DupA "$WORK/dupa.st" -o "$WORK/dupa.tplc" >/dev/null 2>&1 \
+    && "$TPLCC" build --library --name DupB "$WORK/dupb.st" -o "$WORK/dupb.tplc" >/dev/null 2>&1 \
+    && "$TPLCC" build "$WORK/dupmain.st" --lib "$WORK/dupa.tplc" --lib "$WORK/dupb.tplc" \
+        -o "$WORK/dupapp.tplc" --json >"$WORK/dupapp.json" 2>/dev/null \
+    && grep -q '"library_object_link":true' "$WORK/dupapp.json" \
+    && ok "duplicate baked-in helper POUs link" \
+    || bad "duplicate baked-in helper POUs link"
+
+if [ -x ./build/tether-plc-sim ] && [ -x ./build/tether-plc ] && [ -f "$WORK/dupapp.tplc" ]; then
+    # 11*100 + 30 = 1130 decimal = 0x46a, little-endian DINT bytes.
+    printf 'step 0  time=0  expect 0=6a040000\n' >"$WORK/dupsteps.txt"
+    ./build/tether-plc-sim --image /tplc_pkg_dup_test --package "$WORK/dupapp.tplc" \
+        --steps "$WORK/dupsteps.txt" --plc ./build/tether-plc \
+        >"$WORK/dupsim.log" 2>&1 \
+        && grep -q 'all matched' "$WORK/dupsim.log" \
+        && ok "object-linked duplicate helper runtime behavior" \
+        || bad "object-linked duplicate helper runtime behavior"
+else
+    echo "SKIP duplicate helper runtime replay (no sim binaries)"
+fi
 
 echo "== $pass pass, $fail fail"
 [ "$fail" -eq 0 ]
