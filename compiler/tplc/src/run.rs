@@ -910,6 +910,7 @@ pub fn cmd_dev(tools: &Tools, args: &[String]) -> i32 {
            above) — serve-side auto-rt stays off to avoid two managers. */
         auto_rt: false,
         last_pkg: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        deployed_pkg: std::sync::Arc::new(std::sync::Mutex::new(None)),
         rt: std::sync::Arc::new(std::sync::Mutex::new(crate::serve::RtSup::default())),
     });
 

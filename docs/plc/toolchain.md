@@ -85,7 +85,8 @@ a validated `.tplc` out of `<dir>/packages/`; misses store newly built
 packages there atomically. `tplc run/dev/sim` automatically use
 `<project>/.tplc/cache/compile` when a project is active (or a workdir
 cache otherwise), and `tplc serve` passes the active project's cache to
-compile meta-ops. Bare `tplcc build` remains uncached unless
+compile meta-ops (falling back to the per-user compile cache when no
+project is active). Bare `tplcc build` remains uncached unless
 `--cache-dir` or `TPLC_COMPILE_CACHE_DIR` is supplied;
 `TPLC_NO_COMPILE_CACHE=1` disables it. Cache size is bounded by
 `TPLC_COMPILE_CACHE_MAX_BYTES` (default 256 MiB, oldest-write-first;
@@ -126,7 +127,22 @@ monolithic, unreferenced POUs inside a *used* library can still occupy
 native `.so` space even though they are hidden/localized and are dead
 stripped from the retained bitcode; finer per-POU objects are future
 work. `--json` reports `"library_object_link":true` when this path is
-active, and `--time` reports `lib_object_prepare`.
+active, and `--time` reports `lib_object_prepare`. Within one
+`--libdir`, a kind=library `.tplc` indexes ahead of a same-POU `.st`
+source, so installing prebuilt packages beside their sources
+automatically selects the binary path.
+
+When a compile cache is active, source-only libdir hits are also
+converted lazily into binary library packages under `<cache>/libpkgs/`:
+the first consumer recursively runs the normal `tplcc build --library`
+path, later application edits reuse the cached package, and library or
+compiler input changes select a different content-addressed package.
+This keeps the source-inclusion semantics (ST_SOURCES still merge for
+sema/layout and source fallback remains possible) while avoiding
+repeated library backend compilation in iterative builds.
+`TPLC_NO_LIBPKG_CACHE=1` disables that rewrite; the recursive packaging
+invocation sets it internally so one level of source dependencies is
+embedded explicitly instead of nesting cache rewrites forever.
 St spans carry
 `file/offset/len/line/col`;
 Fbd spans carry `sheet/node/pin`; non-frontend failures (LLVM verify,
@@ -224,6 +240,7 @@ WebSocket: `GET /ws` upgrades to a per-client ctl UDS connection
   | `blocks` | `refresh?:bool` | merged `tplcc blocks --json` over every `--libdir` (cached) |
   | `libsrc` | `lib:<name\|index>`, `file:<name>` | `{text}` — direct `.st` or extracted from a `.tplc` |
   | `pkgmap` | `package:<b64>`, `map:<text>` | `{package:<b64>}` — `tplcc pkg add-section` injects the deploy map |
+  | `deployed` | `package:<b64>` | `{}` — records the explicitly activated package as the auto-runtime crash-recovery artifact |
   | `ha_discover` | `url:<http(s)://…>`, `token:<long-lived>` | `{entities:[…]}` — normalized Home Assistant entities (read-only) |
   | `ha_probe` | `url:<http(s)://…>`, `token:<long-lived>` | `{connected, detail, http?, elapsed_ms}` — lightweight `GET /api/config`; validates reachability + token without a full entity scan |
   | `mqtt_probe` | `url:<mqtt(s)/ws(s)/http(s)://…>` (or `host`/`port`/`transport`/`use_tls`), `user`,`pass`,`insecure`,`ca`,`cert`,`key`,`mqtt_ver`,`timeout_ms?` | `{connected, detail, transport, tls, mqtt_version, elapsed_ms}` — real MQTT CONNECT → CONNACK; `detail` carries the CONNACK reason on refusal |
@@ -239,7 +256,12 @@ SLIP-framed), `OPTIONS` CORS preflight, and static files from
 
 The ctl backend is best-effort: meta-ops work without a runtime, and
 ctl frames sent while no runtime is attached get a synthesized
-`F_ERROR` reply ("ctl backend down") instead of hanging.
+`F_ERROR` reply ("ctl backend down") instead of hanging. When serve
+manages its local runtime, the latest build may bootstrap that runtime
+in `--stopped` state so the ctl endpoint exists. Once the browser
+reports an explicit activation through `deployed`, crash recovery
+reuses that frozen package instead; later automatic builds do not
+become live merely because the runtime restarted.
 
 Flags: `--ctl` (ctl UDS, default: live session else
 `/tmp/tplc-image.ctl`), `--port`, `--bind`, `--tplcc` (compiler path),

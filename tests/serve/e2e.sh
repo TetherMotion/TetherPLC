@@ -9,6 +9,7 @@
 # Exit 77 = no toolchain.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+ROOT=$PWD
 
 TPLC=${TPLC:-./compiler/target/debug/tplc}
 TPLCC=${TPLCC:-./compiler/target/debug/tplcc}
@@ -26,11 +27,18 @@ bad() { fail=$((fail+1)); echo "FAIL $1"; }
 
 PORT=$(( (RANDOM % 2000) + 18000 ))
 NOPE_CTL=/tmp/tplc-serve-e2e-nope.$$.ctl
-"$TPLC" serve --port "$PORT" --ctl "$NOPE_CTL" --tplcc "$PWD/$TPLCC" \
-    --tplccd "" --no-webui \
-    --libdir "$PWD/libraries/tempctrl" \
-    --libdir "$PWD/compat/tc2" --libdir "$PWD/compat/tc3" \
-    >"$W/serve.log" 2>&1 &
+TPLC_BIN=$(realpath "$TPLC")
+TPLCC_BIN=$(realpath "$TPLCC")
+mkdir -p "$W/noproj"
+# Run the server outside the repo: project auto-discovery would otherwise
+# select the repository project cache instead of the projectless XDG cache
+# this test is meant to exercise.
+(cd "$W/noproj" && exec env XDG_CACHE_HOME="$W/xdg" "$TPLC_BIN" serve \
+    --port "$PORT" --ctl "$NOPE_CTL" \
+    --tplcc "$TPLCC_BIN" --tplccd "" --no-webui \
+    --libdir "$ROOT/libraries/tempctrl" \
+    --libdir "$ROOT/compat/tc2" --libdir "$ROOT/compat/tc3" \
+    >"$W/serve.log" 2>&1) &
 SRV_PID=$!
 for _ in $(seq 50); do
     curl -s -m 1 -o /dev/null "http://127.0.0.1:$PORT/health" && break
@@ -60,7 +68,9 @@ d = ws.meta("compile", {"build": True, "files": files, "time": True})
 c = d["compile"]
 assert c["ok"] is True, c
 assert c["timings_ms"]["total"] >= 0.0, c
-assert "emit_object" in c["timings_ms"], c["timings_ms"].keys()
+# a compile-cache hit legitimately skips backend stages; uncached
+# compiles still expose them
+assert "emit_object" in c["timings_ms"] or "compile_cache_lookup" in c["timings_ms"], c["timings_ms"].keys()
 assert c["errors"] == 0, c
 assert d["exit"] == 0, d
 pkg = base64.b64decode(d["package"])
@@ -77,6 +87,38 @@ assert c["ok"] is False, c
 assert c["errors"] >= 1, c
 assert c["diags"], c
 print("PASS ws compile: diagnostics on bad source")
+
+# library reference without an attached library source: the compile
+# meta-op autoresolves it from --libdir (the WebUI relies on this so
+# unmodified auto-attached library copies can stay out of compile input)
+libref = [{"name": "main.st", "content":
+    "PROGRAM Main\nVAR\n    pid : FB_AtcPid;\nEND_VAR\nEND_PROGRAM\n"}]
+d = ws.meta("compile", {"build": False, "files": libref})
+assert d["compile"]["ok"] is True, d["compile"]
+print("PASS ws compile: libdir autoresolves unattached library ref")
+
+# A project-less browser build still has a persistent compile cache. The
+# first binary build lazily packages the source-only library there, which
+# is what makes autobuild-on-change cheap without manual library builds.
+d = ws.meta("compile", {"build": True, "files": libref})
+assert d["compile"]["ok"] is True, d["compile"]
+libpkg_dir = os.path.join(w, "xdg", "tplc", "compile", "libpkgs")
+libpkgs = os.listdir(libpkg_dir) if os.path.isdir(libpkg_dir) else []
+assert any(p.endswith(".tplc") for p in libpkgs), (libpkg_dir, libpkgs)
+print("PASS ws compile: projectless build lazily caches binary library")
+
+# The browser reports the package it actually activated; serve freezes
+# that artifact for crash recovery instead of letting later automatic
+# builds become live undeployed code.
+d = ws.meta("deployed", {"package": base64.b64encode(pkg).decode()})
+assert d == {}, d
+try:
+    ws.meta("deployed", {"package": base64.b64encode(b"not a package").decode()})
+except RuntimeError:
+    pass
+else:
+    raise AssertionError("deployed accepted invalid package")
+print("PASS ws deployed: stores explicit deploy artifact, rejects garbage")
 
 # blocks catalog
 d = ws.meta("blocks")

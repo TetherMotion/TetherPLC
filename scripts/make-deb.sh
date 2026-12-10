@@ -89,6 +89,7 @@ cat > "$ROOT/usr/bin/tplc-ide" <<'WRAP'
 # pass through (e.g. --ctl /path/to/ctl.sock --port N).
 exec tplc serve \
     --tplcc "$(command -v tplcc)" \
+    --libdir /usr/share/tetherplc/lib \
     --libdir /usr/share/tetherplc/libraries/tempctrl \
     --libdir /usr/share/tetherplc/compat/tc2 \
     --libdir /usr/share/tetherplc/compat/tc3 \
@@ -97,7 +98,7 @@ WRAP
 chmod 755 "$ROOT/usr/bin/tplc-ide"
 
 # --- library sources ------------------------------------------------------
-mkdir -p "$ROOT/usr/share/$PKG/libraries/tempctrl" \
+mkdir -p "$ROOT/usr/share/$PKG/libraries/tempctrl" "$ROOT/usr/share/$PKG/lib" \
          "$ROOT/usr/share/$PKG/compat/tc2" "$ROOT/usr/share/$PKG/compat/tc3"
 cp libraries/tempctrl/*.st "$ROOT/usr/share/$PKG/libraries/tempctrl/"
 cp compat/tc2/*.st "$ROOT/usr/share/$PKG/compat/tc2/" 2>/dev/null || true

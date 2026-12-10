@@ -81,8 +81,13 @@ multi-select + optional `selWire`, `pending` (wire being dragged),
   pins come from `stiface.ts` (attached sources) or `catalog.ts`
   (`blocks` meta-op on `tplc serve` — `tplcc blocks --json` over every
   `--libdir`); placing a catalog block fires `need-libsrc`, the IDE
-  fetches the `libsrc` meta-op and stores the source in `stSources`, so the
-  project stays self-contained.
+  fetches the `libsrc` meta-op and stores the source in `stSources` for
+  navigation, documentation, and fallback portability. Unmodified
+  auto-attached copies are marked in `PlcProject.autoLibs` and omitted
+  from compile inputs: the serve backend autoresolves the library from
+  its `--libdir`s, preferring a compatible binary `.tplc` package when
+  one is installed. Editing the copy drops the marker, so a customized
+  library source is compiled inline again.
 - **Block documentation** — every palette item and canvas block opens a
   styled HTML tooltip on hover/focus with the block kind, a prose
   description, and its input/output interface (direction, IEC type, init,
@@ -198,11 +203,13 @@ multi-select + optional `selWire`, `pending` (wire being dragged),
 - **Library dependency**: the pane checks whether any project source
   declares `FB_AtcProfile` + `ST_AtcSeg`; if not, it offers a one-click
   *attach `.st`* (`atc_tempctrl.st`) that stores the source in
-  `stSources` (emitted as a file on every compile, so the project stays
-  self-contained). Attached sources that are not POUs are listed under
-  **Libraries** in the explorer with a detach button. Attaching a
-  packaged library (`tplcc build --library` → `--lib`) is the
-  service-plane equivalent for deployed images.
+  `stSources`. Sources attached automatically from the backend catalog
+  are compile-time references, not duplicated user code: while unedited
+  they are omitted from the compile file set and resolved by the serve
+  backend (binary package when available, source fallback otherwise).
+  Editing or manually attaching a source keeps/compiles it inline.
+  Attached sources that are not POUs are listed under **Libraries** in
+  the explorer with a detach button.
 - **Export .st** instead emits a standalone `FUNCTION_BLOCK` source
   (same body, `PROF` as `VAR_IN_OUT`) into `stSources` and registers the
   POU in the tree, so it is editable as ST and callable from both
@@ -323,22 +330,46 @@ runtime state.
 
 ## 5. Compile + diagnostics
 
-Toolbar `check` → `compileProject(sources, build=false)` →
-the `compile` meta-op. `projectSources` emits **both** surfaces for a mixed
-project — `project.fbd.json` plus every non-empty `<pou>.st` — because
+Edits autosave the project; the same save hook schedules a debounced
+automatic **build** (`AutoBuildCtl`, ~700 ms quiet period). The builder
+flushes pending ST editor edits, sends `compile` with `build:true`, and
+stores the resulting package client-side when it exactly matches the
+current source+deploy-map identity. It deliberately does **not** deploy:
+replacing a running program resets cyclic state, so deployment remains
+an explicit confirmed action. A successful explicit deploy is reported
+back through the `deployed` meta-op; the auto-runtime supervisor freezes
+that artifact for crash recovery rather than restarting into newer
+automatically built but undeployed code. Automatic diagnostics update
+the Problems
+list and editor lint markers but do not snap the dock open while the
+user is typing incomplete code. The toolbar chip shows the latest
+automatic `build ✓/✗`; manual `check` remains as an explicit diagnostic
+action.
+
+`projectSources` emits **both** surfaces for a mixed project —
+`project.fbd.json` plus every non-empty project `<pou>.st` — because
 `tplcc` compiles them as one module (see `fbd-model.md` § "Mixed FBD +
 ST"). FBD-authored POUs whose body lives in an `stSource` (empty
 networks) are dropped from the emitted JSON: they are editor
 bookkeeping, and the ST decl is the implementation; a POU with both
 networks and an ST body stays in and produces the duplicate-impl diag.
-`tplc serve` writes each file into a temp dir and invokes `tplcc check` /
-`tplcc build` on all of them.
+Unmodified auto-attached library sources (`autoLibs`) are also omitted:
+`tplc serve` autoresolves their `FB_*`/`F_*` references from `--libdir`
+and can consume binary library objects instead of recompiling library
+bodies in the browser-supplied source. `tplc serve` writes each file
+into a temp dir and invokes `tplcc check` / `tplcc build` on all of
+them; builds use the active project's compile cache, or the per-user
+compile cache when no project is active. Source-only libdir hits are
+lazily packaged there as binary libraries, so editing application logic
+does not recompile unchanged library bodies.
 
 The problems strip renders diags severity-colored and clickable: St
 diags open that POU's editor; Fbd diags locate the POU whose network at
 `sheet` index contains the `node` id and jump the canvas there.
-`build & deploy` chains `compile?build` → `PlcCtl.deploy` → status
-refresh; manual `.tplc` upload remains alongside.
+`build & deploy` first reuses the fresh automatic package when its
+source+deploy-map key still matches (otherwise it compiles), injects a
+deploy map when needed, then chains `PlcCtl.deploy` → status refresh;
+manual `.tplc` upload remains alongside.
 
 ## 6. Monitor + force
 
@@ -411,5 +442,6 @@ canvas. The stack spawns automatically when `tether-plc`, `tplc-image`,
   graphs (OR-merged inputs, NC contacts/coils, cycle diagnostics).
   FB/function elements in rungs are not yet executable. No SFC
   editor — deferred per the language decision.
-- No per-keystroke compile — `check` is explicit; the `serve` daemon
-  keeps it cheap enough for the manual cadence.
+- No automatic deploy — automatic builds keep the artifact and diagnostics
+  fresh, but replacing the running program remains explicit because it
+  resets cyclic state.

@@ -585,6 +585,15 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         eprintln!("tplcc build: no sources");
         return ExitCode::from(2);
     }
+    let compile_cache_dir = if no_cache || std::env::var_os("TPLC_NO_COMPILE_CACHE").is_some() {
+        None
+    } else {
+        cache_dir.or_else(|| {
+            std::env::var_os("TPLC_COMPILE_CACHE_DIR").map(PathBuf::from)
+        })
+    };
+    let host = host_triple();
+    let eff_triple = target.clone().unwrap_or_else(|| host.clone());
     let mut srcs = timings.time("read_srcs", || read_srcs(&files));
     /* --libdir DIR: auto-resolve undeclared library-prefixed
     references from the libdir index — .st files merge, .tplc packages
@@ -593,6 +602,21 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     if !libdirs.is_empty() {
         let t_libs = std::time::Instant::now();
         let rep = libs::resolve(&libdirs, &mut srcs, &mut lib_pkgs);
+        if let Some(cache) = &compile_cache_dir {
+            let rewrites = crate::libpkg_cache::rewrite_pulled_sources(
+                &rep.pulled,
+                &mut srcs,
+                &mut lib_pkgs,
+                &libdirs,
+                cache,
+                &eff_triple,
+                target.as_deref(),
+                checked_arith,
+            );
+            for r in rewrites {
+                eprintln!("tplcc: libpkg: {r}");
+            }
+        }
         timings.record("libs_resolve", t_libs);
         for p in &rep.pulled {
             eprintln!("tplcc: lib: pulled {p}");
@@ -604,8 +628,6 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     bitcode was built for THIS target additionally take the
     precompiled-link path: their POU bodies link from IrBitcode and
     unreferenced ones are dropped by globaldce. */
-    let host = host_triple();
-    let eff_triple = target.clone().unwrap_or_else(|| host.clone());
     let mut precompiled_libs: Vec<PrecompiledLib> = Vec::new();
     let mut extern_pous: std::collections::HashSet<String> = std::collections::HashSet::new();
     let t_lib_ingest = std::time::Instant::now();
@@ -717,13 +739,6 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         out.module.checked_arith = true;
     }
 
-    let compile_cache_dir = if no_cache || std::env::var_os("TPLC_NO_COMPILE_CACHE").is_some() {
-        None
-    } else {
-        cache_dir.or_else(|| {
-            std::env::var_os("TPLC_COMPILE_CACHE_DIR").map(PathBuf::from)
-        })
-    };
     let mut cache_key: Option<(PathBuf, String)> = None;
     if let Some(dir) = &compile_cache_dir {
         let t_cache = std::time::Instant::now();

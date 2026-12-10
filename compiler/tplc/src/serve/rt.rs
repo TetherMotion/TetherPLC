@@ -126,11 +126,33 @@ fn map_hash(s: &str) -> u64 {
     h.finish()
 }
 
-/// Hash of the DEPLOY_MAP section in the last compiled package — the
-/// bytes a deploy commits (the WebUI deploys exactly these).  0 when
-/// no package or no map is known.
+/// Package the supervisor should boot now: the frozen explicitly
+/// deployed artifact when known, otherwise the latest automatic/manual
+/// build used to bootstrap the initial stopped runtime.
+fn boot_pkg(cfg: &ServeCfg) -> Option<Vec<u8>> {
+    cfg.deployed_pkg
+        .lock()
+        .unwrap()
+        .clone()
+        .or_else(|| cfg.last_pkg.lock().unwrap().clone())
+}
+
+/// Before the first explicit deploy, automatic builds may bootstrap a
+/// runtime so the ctl endpoint exists — but they must not become a
+/// running program merely because that runtime process was respawned.
+fn boot_extra_args(cfg: &ServeCfg, spawned_once: bool) -> Vec<String> {
+    if spawned_once && cfg.deployed_pkg.lock().unwrap().is_some() {
+        Vec::new()
+    } else {
+        vec!["--stopped".to_string()]
+    }
+}
+
+/// Hash of the DEPLOY_MAP section in the package a deploy committed
+/// (or the bootstrap build before the first deploy). 0 when no package
+/// or no map is known.
 fn deployed_map_hash(cfg: &ServeCfg) -> u64 {
-    let Some(pkg) = cfg.last_pkg.lock().unwrap().clone() else {
+    let Some(pkg) = boot_pkg(cfg) else {
         return 0;
     };
     deploy_map_text(&pkg).map(|t| map_hash(&t)).unwrap_or(0)
@@ -410,7 +432,7 @@ fn tick(
 
         /* need a package to boot — the last successful `compile build`
            supplies it (stored by the compile meta-op). */
-        let pkg = match cfg.last_pkg.lock().unwrap().clone() {
+        let pkg = match boot_pkg(cfg) {
             Some(p) if !p.is_empty() => p,
             _ => return,
         };
@@ -431,11 +453,7 @@ fn tick(
             if let Some(bridge) = tools.find("tether-plc-bridge") {
                 let map_path = cfg.simdir.join("deploy.map");
                 if std::fs::write(&map_path, map_text.as_bytes()).is_ok() {
-                    let extra: Vec<String> = if st.spawned_once {
-                        vec![]
-                    } else {
-                        vec!["--stopped".to_string()]
-                    };
+                    let extra: Vec<String> = boot_extra_args(cfg, st.spawned_once);
                     match spawn_bridge(
                         tools, &bridge, image, &map_path, &cfg.simdir,
                         pkg_file, &cfg.ctl_sock, &extra, cwd.as_deref(),
@@ -475,11 +493,7 @@ fn tick(
             }
             return;
         }
-        let extra: Vec<String> = if st.spawned_once {
-            vec![]
-        } else {
-            vec!["--stopped".to_string()]
-        };
+        let extra: Vec<String> = boot_extra_args(cfg, st.spawned_once);
         match crate::run::spawn_rt(tools, image, pkg_file, &cfg.ctl_sock, &extra, cwd.as_deref()) {
             Ok(c) => {
                 st.spawned_once = true;

@@ -74,16 +74,10 @@ pub(crate) fn do_compile(cfg: &ServeCfg, files: &[(String, Vec<u8>)], build: boo
     if time {
         args.push("--time".into());
     }
-    if let Ok(root) = cfg.project_root.lock() {
-        if let Some(root) = root.as_ref() {
+    if build {
+        if let Some(cache) = compile_cache_dir(cfg) {
             args.push("--cache-dir".into());
-            args.push(
-                root.join(".tplc")
-                    .join("cache")
-                    .join("compile")
-                    .display()
-                    .to_string(),
-            );
+            args.push(cache.display().to_string());
         }
     }
     /* auto-resolve library refs from the configured libdirs — same
@@ -159,6 +153,37 @@ pub(crate) fn do_compile(cfg: &ServeCfg, files: &[(String, Vec<u8>)], build: boo
     env
 }
 
+/// Persistent compile cache for browser builds. Project sessions keep
+/// artifacts in the project; project-less IDE sessions share the normal
+/// per-user cache so library packaging still happens once rather than on
+/// every keystroke. `tplcc` remains the correctness authority: its key
+/// covers compiler identity, resolved sources, libdirs, and packages.
+fn compile_cache_dir(cfg: &ServeCfg) -> Option<std::path::PathBuf> {
+    if let Ok(root) = cfg.project_root.lock() {
+        if let Some(root) = root.as_ref() {
+            return Some(root.join(".tplc").join("cache").join("compile"));
+        }
+    }
+    if let Some(d) = std::env::var_os("TPLC_COMPILE_CACHE_DIR") {
+        return Some(std::path::PathBuf::from(d));
+    }
+    if let Some(d) = std::env::var_os("XDG_CACHE_HOME") {
+        return Some(std::path::PathBuf::from(d).join("tplc").join("compile"));
+    }
+    if let Some(d) = std::env::var_os("HOME") {
+        return Some(
+            std::path::PathBuf::from(d)
+                .join(".cache")
+                .join("tplc")
+                .join("compile"),
+        );
+    }
+    /* No shared /tmp fallback: a predictable cross-user cache directory
+       would be poisonable. Without a per-user cache location, browser
+       builds simply fall back to uncached correctness. */
+    None
+}
+
 /// Condense tplcc stderr into one UI-ready message: keeps the panic
 /// headline / error lines, drops backtrace boilerplate, caps length.
 fn summarize_stderr(errlog: &str, exit_code: i64) -> String {
@@ -187,6 +212,20 @@ fn summarize_stderr(errlog: &str, exit_code: i64) -> String {
         msg = format!("exit code {exit_code}:\n{msg}");
     }
     msg
+}
+
+/// Remember the package the browser explicitly activated as the running
+/// program. Automatic builds keep refreshing `last_pkg`; this separate
+/// frozen copy is what crash recovery boots so an undeployed edit never
+/// becomes live merely because the runtime restarted.
+pub(crate) fn do_deployed_pkg(cfg: &ServeCfg, pkg_b64: &str) -> Result<(), String> {
+    let pkg = b64d(pkg_b64);
+    if pkg.is_empty() || pkg.len() > 64 * 1024 * 1024 {
+        return Err("bad package payload".into());
+    }
+    tplc_pkg::Package::parse(&pkg).map_err(|e| format!("invalid package: {e}"))?;
+    *cfg.deployed_pkg.lock().unwrap() = Some(pkg);
+    Ok(())
 }
 
 pub(crate) fn unique() -> u64 {

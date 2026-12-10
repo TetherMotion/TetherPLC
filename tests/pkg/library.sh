@@ -181,12 +181,65 @@ cp "$LIB_ST" "$WORK/installed_st/"
     && ok "autoresolved package links selectively" \
     || bad "autoresolved package links selectively"
 
+# source+package in one libdir: the binary package wins so consumers do
+# not recompile unchanged library bodies
+mkdir -p "$WORK/installed_both"
+cp "$LIB_ST" "$WORK/installed_both/"
+cp "$WORK/libmath.tplc" "$WORK/installed_both/"
+"$TPLCC" build "$WORK/main_one.st" --libdir "$WORK/installed_both" \
+    -o "$WORK/demo_auto_both.tplc" 2>"$WORK/auto_both.log" >/dev/null \
+    && grep -q 'lib: pulled.*\.tplc' "$WORK/auto_both.log" \
+    && ! grep -q 'lib: pulled.*\.st' "$WORK/auto_both.log" \
+    && ok "--libdir prefers library package over .st source" \
+    || bad "--libdir prefers library package over .st source"
+
 # plain .st hit: source merge path — compile succeeds the classic way
 "$TPLCC" build "$WORK/main_one.st" --libdir "$WORK/installed_st" \
     -o "$WORK/demo_auto_st.tplc" 2>"$WORK/auto_st.log" >/dev/null \
     && grep -q 'lib: pulled.*\.st' "$WORK/auto_st.log" \
     && ok "--libdir auto-resolved .st source" \
     || bad "--libdir auto-resolved .st source"
+
+# lazy binary-library cache: with a compile cache, a pulled .st is
+# packaged once as kind=library and then consumed through the binary
+# object/bitcode path. Editing only the application reuses that package;
+# editing the library invalidates and rebuilds it.
+mkdir -p "$WORK/installed_lazy" "$WORK/lazy_cache"
+cp "$LIB_ST" "$WORK/installed_lazy/libmath.st"
+"$TPLCC" build "$WORK/main_one.st" --libdir "$WORK/installed_lazy" \
+    --cache-dir "$WORK/lazy_cache" -o "$WORK/lazy1.tplc" --json \
+    >"$WORK/lazy1.json" 2>"$WORK/lazy1.log" \
+    && grep -q 'libpkg:.*built' "$WORK/lazy1.log" \
+    && grep -q '"library_object_link":true' "$WORK/lazy1.json" \
+    && [ "$(find "$WORK/lazy_cache/libpkgs" -name '*.tplc' 2>/dev/null | wc -l)" -eq 1 ] \
+    && ok "libdir source is lazily packaged as binary library" \
+    || bad "libdir source is lazily packaged as binary library"
+
+cp "$WORK/main_one.st" "$WORK/main_lazy_edit.st"
+printf '\n(* application edit only *)\n' >> "$WORK/main_lazy_edit.st"
+"$TPLCC" build "$WORK/main_lazy_edit.st" --libdir "$WORK/installed_lazy" \
+    --cache-dir "$WORK/lazy_cache" -o "$WORK/lazy2.tplc" --json \
+    >"$WORK/lazy2.json" 2>"$WORK/lazy2.log" \
+    && grep -q 'libpkg:.*cache hit' "$WORK/lazy2.log" \
+    && grep -q '"library_object_link":true' "$WORK/lazy2.json" \
+    && ok "application rebuild reuses cached library package" \
+    || bad "application rebuild reuses cached library package"
+
+printf '\n(* library edit *)\n' >> "$WORK/installed_lazy/libmath.st"
+"$TPLCC" build "$WORK/main_lazy_edit.st" --libdir "$WORK/installed_lazy" \
+    --cache-dir "$WORK/lazy_cache" -o "$WORK/lazy3.tplc" \
+    >/dev/null 2>"$WORK/lazy3.log" \
+    && grep -q 'libpkg:.*built' "$WORK/lazy3.log" \
+    && [ "$(find "$WORK/lazy_cache/libpkgs" -name '*.tplc' 2>/dev/null | wc -l)" -eq 2 ] \
+    && ok "library edit invalidates cached library package" \
+    || bad "library edit invalidates cached library package"
+
+TPLC_NO_LIBPKG_CACHE=1 "$TPLCC" build "$WORK/main_lazy_edit.st" \
+    --libdir "$WORK/installed_lazy" --cache-dir "$WORK/lazy_cache" \
+    -o "$WORK/lazy_disabled.tplc" >/dev/null 2>"$WORK/lazy_disabled.log" \
+    && ! grep -q 'libpkg:' "$WORK/lazy_disabled.log" \
+    && ok "TPLC_NO_LIBPKG_CACHE keeps source-inclusion fallback" \
+    || bad "TPLC_NO_LIBPKG_CACHE keeps source-inclusion fallback"
 
 # target mismatch: a foreign-target package falls back to source
 "$TPLCC" build --library --name ArmLib --target aarch64-unknown-linux-gnu \

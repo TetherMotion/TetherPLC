@@ -67,6 +67,13 @@ pub(crate) fn meta_dispatch(
                 Err(e) => fail(&e),
             }
         }
+        "deployed" => {
+            let pkg = req.get("package").and_then(|v| v.as_str()).unwrap_or("");
+            match do_deployed_pkg(cfg, pkg) {
+                Ok(()) => serde_json::json!({"ok": true, "data": {}}),
+                Err(e) => fail(&e),
+            }
+        }
         "bus_scan" => match do_bus_scan(cfg, req) {
             Ok(v) => serde_json::json!({"ok": true, "data": v}),
             Err(e) => fail(&e),
