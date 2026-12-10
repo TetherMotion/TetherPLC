@@ -99,8 +99,6 @@ private:
         bool feed_done = false;
         TplcSmtpInfo info{};
     };
-    std::unordered_map<uint32_t, SmtpTxn> smtp_txns_;
-
     int32_t smtpBegin(void*, const TplcSmtpReq*, TplcSmtpHandle*);
     int32_t smtpPoll(void*, TplcSmtpHandle, TplcSmtpInfo*);
     int32_t smtpFeed(void*, TplcSmtpHandle, const uint8_t*, uint32_t);
@@ -125,9 +123,6 @@ private:
         std::string reply_text;
         std::vector<uint8_t> rx;   /* download bytes awaiting drain  */
     };
-    std::unordered_map<uint32_t, FtpConn> ftp_conns_;
-    std::unordered_map<uint32_t, FtpTxn> ftp_txns_;
-
     int32_t ftpOpen(void*, const TplcFtpOpenReq*, TplcFtpConnHandle*);
     int32_t ftpConnPoll(void*, TplcFtpConnHandle, TplcFtpConnInfo*);
     int32_t ftpCmd(void*, TplcFtpConnHandle, const TplcFtpCmdReq*,
@@ -149,6 +144,9 @@ private:
     TplcSmtpService smtp_svc_{};
     TplcFtpService ftp_svc_{};
     std::unordered_map<uint32_t, WsConn> ws_conns_;
+    std::unordered_map<uint32_t, SmtpTxn> smtp_txns_;
+    std::unordered_map<uint32_t, FtpConn> ftp_conns_;
+    std::unordered_map<uint32_t, FtpTxn> ftp_txns_;
     ClockFn clock_;
     void* clock_ctx_;
     int fd_ = -1;
