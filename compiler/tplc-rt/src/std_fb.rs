@@ -87,6 +87,132 @@ pub unsafe extern "C" fn __tplc_rt_TP(this: *mut u8, ctx: *mut u8) -> i32 {
     0
 }
 
+/// T_RETRIG: like TP, but every rising edge of IN restarts the PT pulse.
+#[no_mangle]
+/// # Safety
+/// `this` must point at a valid instance block of the
+/// documented layout; `ctx` at a live `TplcCtx`.
+pub unsafe extern "C" fn __tplc_rt_T_RETRIG(this: *mut u8, ctx: *mut u8) -> i32 {
+    let inn = rb(this);
+    let pt = ri(this.add(8));
+    let last = rb(this.add(32));
+    let now = now_ns(ctx);
+    if inn && !last {
+        wb(this.add(48), true);
+        wi(this.add(40), now);
+        wb(this.add(16), true);
+    }
+    if rb(this.add(48)) {
+        let et = (now - ri(this.add(40))).min(pt);
+        wi(this.add(24), et);
+        if et >= pt {
+            wb(this.add(16), false);
+            wb(this.add(48), false);
+        }
+    }
+    wb(this.add(32), inn);
+    0
+}
+
+/// T_BLINK: while IN is TRUE, Q toggles every PT; ET counts since the last edge.
+#[no_mangle]
+/// # Safety
+/// `this` must point at a valid instance block of the
+/// documented layout; `ctx` at a live `TplcCtx`.
+pub unsafe extern "C" fn __tplc_rt_T_BLINK(this: *mut u8, ctx: *mut u8) -> i32 {
+    let inn = rb(this);
+    let pt = ri(this.add(8));
+    let last = rb(this.add(32));
+    let now = now_ns(ctx);
+    if inn && !last {
+        wb(this.add(48), true);
+        wi(this.add(40), now);
+        wb(this.add(16), true);
+    }
+    let mut et = 0i64;
+    if inn && rb(this.add(48)) {
+        let start = ri(this.add(40));
+        if pt > 0 {
+            let mut el = now.saturating_sub(start).max(0);
+            let periods = el / pt;
+            if periods > 0 {
+                if periods % 2 != 0 {
+                    wb(this.add(16), !rb(this.add(16)));
+                }
+                wi(this.add(40), start + periods * pt);
+                el -= periods * pt;
+            }
+            et = el.min(pt);
+        } else {
+            wb(this.add(16), !rb(this.add(16)));
+            wi(this.add(40), now);
+        }
+    } else if !inn {
+        wb(this.add(16), false);
+        wb(this.add(48), false);
+    }
+    wi(this.add(24), et);
+    wb(this.add(32), inn);
+    0
+}
+
+/// T_WATCHDOG: Q goes TRUE when IN has not produced a rising edge for PT.
+#[no_mangle]
+/// # Safety
+/// `this` must point at a valid instance block of the
+/// documented layout; `ctx` at a live `TplcCtx`.
+pub unsafe extern "C" fn __tplc_rt_T_WATCHDOG(this: *mut u8, ctx: *mut u8) -> i32 {
+    let inn = rb(this);
+    let pt = ri(this.add(8));
+    let last = rb(this.add(32));
+    let now = now_ns(ctx);
+    if !rb(this.add(48)) {
+        wi(this.add(40), now);
+        wb(this.add(48), true);
+    }
+    if inn && !last {
+        wi(this.add(40), now);
+        wb(this.add(16), false);
+    }
+    let el = now.saturating_sub(ri(this.add(40))).max(0);
+    let et = el.min(pt);
+    wi(this.add(24), et);
+    wb(this.add(16), el >= pt);
+    wb(this.add(32), inn);
+    0
+}
+
+/// T_ACCUM: ET accumulates scan time while IN is TRUE; R resets. Q latches at PT.
+#[no_mangle]
+/// # Safety
+/// `this` must point at a valid instance block of the
+/// documented layout; `ctx` at a live `TplcCtx`.
+pub unsafe extern "C" fn __tplc_rt_T_ACCUM(this: *mut u8, ctx: *mut u8) -> i32 {
+    let now = now_ns(ctx);
+    let dt = if rb(this.add(40)) {
+        now.saturating_sub(ri(this.add(32))).max(0)
+    } else {
+        0
+    };
+    let inn = rb(this);
+    let rst = rb(this.add(1));
+    let pt = ri(this.add(8)).max(0);
+    let mut et = ri(this.add(24));
+    if rst {
+        et = 0;
+        wb(this.add(16), false);
+    } else {
+        if inn {
+            et = et.saturating_add(dt).min(pt);
+        }
+        wb(this.add(16), et >= pt);
+    }
+    wi(this.add(24), et);
+    wi(this.add(32), now);
+    wb(this.add(40), true);
+    0
+}
+
 /* ---------------- edge detectors ---------------- */
 
 #[no_mangle]

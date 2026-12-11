@@ -168,9 +168,12 @@ diags}`). Shared plumbing lives in `tplc-mir`: `diag::{Diag,Severity}`
   data taps, not power elements.
 
 Interp coverage: `Rt::fb_call` now covers every builtin in
-`builtin_fb_layout` — TON/TOF/TP, R_TRIG/F_TRIG, CTU/CTD/CTUD
+`builtin_fb_layout` — TON/TOF/TP plus the extended timers
+T_RETRIG/T_BLINK/T_WATCHDOG/T_ACCUM, R_TRIG/F_TRIG, CTU/CTD/CTUD
 (full `ctud_step` semantics incl. CD/LD/QD), SR/RS — matching the
 `tplc-rt` reference bodies so L1 interp and native paths agree.
+T_ACCUM uses its own member layout (IN/R/PT/Q/ET + `__last`/`__init`)
+since it accumulates scan deltas rather than reading a start stamp.
 
 Verified: the doc §8 debounce example end-to-end through `Rt`
 (TON timing, negated pin, probe field, %Q store), SEL → `If`,

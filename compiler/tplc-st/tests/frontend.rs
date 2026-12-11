@@ -81,6 +81,76 @@ fn st_to_mir_to_blob_execution() {
 }
 
 #[test]
+fn additional_timer_fbs_compile_and_run() {
+    let src = r#"
+PROGRAM P
+VAR
+    kick : BOOL;
+    run  : BOOL;
+    rst  : BOOL;
+    q1   : BOOL;
+    q2   : BOOL;
+    q3   : BOOL;
+    q4   : BOOL;
+    et   : TIME;
+    tr   : T_RETRIG;
+    bl   : T_BLINK;
+    wd   : T_WATCHDOG;
+    ac   : T_ACCUM;
+END_VAR
+    tr(IN := kick, PT := T#300ms);
+    bl(IN := run, PT := T#100ms);
+    wd(IN := kick, PT := T#500ms);
+    ac(IN := run, R := rst, PT := T#1s);
+    q1 := tr.Q;
+    q2 := bl.Q;
+    q3 := wd.Q;
+    q4 := ac.Q;
+    et  := ac.ET;
+END_PROGRAM
+"#;
+    let out = compile(&[("timers.st", src)]);
+    assert!(!out.has_errors(), "diags: {:?}", out.diags);
+    let mut module = out.module;
+    let sdiags = tplc_st::sema::check(&mut module);
+    assert!(
+        !sdiags
+            .iter()
+            .any(|d| d.severity == tplc_st::Severity::Error),
+        "sema errors: {sdiags:?}"
+    );
+
+    let program = module.pous.iter().find(|p| p.name == "P").unwrap();
+    let layout = mir::layout_program(&module, program);
+    let mut blob = vec![0u8; layout.total_size as usize];
+    let mut rt = mir::Rt::new(&mut blob, &layout, &module, 0);
+    let ctx = mir::interp::program_ctx(&layout);
+    rt.write_field("kick", &mir::Value::Bool(true));
+    rt.write_field("run", &mir::Value::Bool(true));
+    let stmts = match &program.body {
+        mir::Body::Stmts(s) => s,
+        _ => panic!(),
+    };
+    let mut blink_at_250ms = None;
+    for c in 0..200u64 {
+        rt.now_ns = c * 10_000_000;
+        rt.exec_all(&ctx, stmts);
+        if c == 25 {
+            blink_at_250ms = Some(rt.read_field("q2"));
+        }
+    }
+    // T_RETRIG: single kick at t=0 → 300 ms pulse long gone by 2 s
+    assert_eq!(rt.read_field("q1"), mir::Value::Bool(false));
+    // T_BLINK: toggles at 100/200 ms → back HIGH at 250 ms
+    assert_eq!(blink_at_250ms, Some(mir::Value::Bool(true)));
+    // T_WATCHDOG: no kick after t=0 → alarm by 500 ms
+    assert_eq!(rt.read_field("q3"), mir::Value::Bool(true));
+    // T_ACCUM: run held high → ET capped at PT=1 s, Q latched
+    assert_eq!(rt.read_field("q4"), mir::Value::Bool(true));
+    assert_eq!(rt.read_field("et"), mir::Value::Time(1_000_000_000));
+}
+
+#[test]
 fn sema_catches_undeclared_and_bad_args() {
     let bad = r#"
 PROGRAM P

@@ -276,6 +276,152 @@ impl<'a> Rt<'a> {
                 self.blob[get("__in_last")] = inn as u8;
                 Flow::Normal
             }
+            "T_RETRIG" => {
+                // IN↑ (re)starts a PT pulse, even while one is running
+                let m = &fbl.members;
+                let get = |n: &str| (off + m[n].0) as usize;
+                let inn = self.blob[get("IN")] != 0;
+                let pt =
+                    i64::from_le_bytes(self.blob[get("PT")..get("PT") + 8].try_into().unwrap());
+                let last = self.blob[get("__in_last")] != 0;
+                let now = self.now_ns as i64;
+                if inn && !last {
+                    self.blob[get("__run")] = 1;
+                    self.blob[get("__start")..get("__start") + 8]
+                        .copy_from_slice(&now.to_le_bytes());
+                    self.blob[get("Q")] = 1;
+                }
+                if self.blob[get("__run")] != 0 {
+                    let start = i64::from_le_bytes(
+                        self.blob[get("__start")..get("__start") + 8]
+                            .try_into()
+                            .unwrap(),
+                    );
+                    let et = (now - start).min(pt);
+                    self.blob[get("ET")..get("ET") + 8].copy_from_slice(&et.to_le_bytes());
+                    if et >= pt {
+                        self.blob[get("Q")] = 0;
+                        self.blob[get("__run")] = 0;
+                    }
+                }
+                self.blob[get("__in_last")] = inn as u8;
+                Flow::Normal
+            }
+            "T_BLINK" => {
+                // IN high: Q toggles every PT; ET counts since the last edge
+                let m = &fbl.members;
+                let get = |n: &str| (off + m[n].0) as usize;
+                let inn = self.blob[get("IN")] != 0;
+                let pt =
+                    i64::from_le_bytes(self.blob[get("PT")..get("PT") + 8].try_into().unwrap());
+                let last = self.blob[get("__in_last")] != 0;
+                let now = self.now_ns as i64;
+                if inn && !last {
+                    self.blob[get("__run")] = 1;
+                    self.blob[get("__start")..get("__start") + 8]
+                        .copy_from_slice(&now.to_le_bytes());
+                    self.blob[get("Q")] = 1;
+                }
+                let mut et = 0i64;
+                if inn && self.blob[get("__run")] != 0 {
+                    let start = i64::from_le_bytes(
+                        self.blob[get("__start")..get("__start") + 8]
+                            .try_into()
+                            .unwrap(),
+                    );
+                    if pt > 0 {
+                        let mut el = now.saturating_sub(start).max(0);
+                        let periods = el / pt;
+                        if periods > 0 {
+                            if periods % 2 != 0 {
+                                self.blob[get("Q")] = (self.blob[get("Q")] == 0) as u8;
+                            }
+                            let ns = start + periods * pt;
+                            self.blob[get("__start")..get("__start") + 8]
+                                .copy_from_slice(&ns.to_le_bytes());
+                            el -= periods * pt;
+                        }
+                        et = el.min(pt);
+                    } else {
+                        self.blob[get("Q")] = (self.blob[get("Q")] == 0) as u8;
+                        self.blob[get("__start")..get("__start") + 8]
+                            .copy_from_slice(&now.to_le_bytes());
+                    }
+                } else if !inn {
+                    self.blob[get("Q")] = 0;
+                    self.blob[get("__run")] = 0;
+                }
+                self.blob[get("ET")..get("ET") + 8].copy_from_slice(&et.to_le_bytes());
+                self.blob[get("__in_last")] = inn as u8;
+                Flow::Normal
+            }
+            "T_WATCHDOG" => {
+                // Q goes TRUE when IN has not produced a rising edge for PT
+                let m = &fbl.members;
+                let get = |n: &str| (off + m[n].0) as usize;
+                let inn = self.blob[get("IN")] != 0;
+                let pt =
+                    i64::from_le_bytes(self.blob[get("PT")..get("PT") + 8].try_into().unwrap());
+                let last = self.blob[get("__in_last")] != 0;
+                let now = self.now_ns as i64;
+                if self.blob[get("__run")] == 0 {
+                    self.blob[get("__start")..get("__start") + 8]
+                        .copy_from_slice(&now.to_le_bytes());
+                    self.blob[get("__run")] = 1;
+                }
+                if inn && !last {
+                    self.blob[get("__start")..get("__start") + 8]
+                        .copy_from_slice(&now.to_le_bytes());
+                    self.blob[get("Q")] = 0;
+                }
+                let start = i64::from_le_bytes(
+                    self.blob[get("__start")..get("__start") + 8]
+                        .try_into()
+                        .unwrap(),
+                );
+                let el = now.saturating_sub(start).max(0);
+                let et = el.min(pt);
+                self.blob[get("ET")..get("ET") + 8].copy_from_slice(&et.to_le_bytes());
+                self.blob[get("Q")] = (el >= pt) as u8;
+                self.blob[get("__in_last")] = inn as u8;
+                Flow::Normal
+            }
+            "T_ACCUM" => {
+                // ET accumulates scan time while IN is TRUE; R resets; Q latches at PT
+                let m = &fbl.members;
+                let get = |n: &str| (off + m[n].0) as usize;
+                let now = self.now_ns as i64;
+                let dt = if self.blob[get("__init")] != 0 {
+                    let last = i64::from_le_bytes(
+                        self.blob[get("__last")..get("__last") + 8]
+                            .try_into()
+                            .unwrap(),
+                    );
+                    now.saturating_sub(last).max(0)
+                } else {
+                    0
+                };
+                let inn = self.blob[get("IN")] != 0;
+                let rst = self.blob[get("R")] != 0;
+                let pt =
+                    i64::from_le_bytes(self.blob[get("PT")..get("PT") + 8].try_into().unwrap())
+                        .max(0);
+                let mut et =
+                    i64::from_le_bytes(self.blob[get("ET")..get("ET") + 8].try_into().unwrap());
+                if rst {
+                    et = 0;
+                    self.blob[get("Q")] = 0;
+                } else {
+                    if inn {
+                        et = et.saturating_add(dt).min(pt);
+                    }
+                    self.blob[get("Q")] = (et >= pt) as u8;
+                }
+                self.blob[get("ET")..get("ET") + 8].copy_from_slice(&et.to_le_bytes());
+                self.blob[get("__last")..get("__last") + 8].copy_from_slice(&now.to_le_bytes());
+                self.blob[get("__init")] = 1;
+                Flow::Normal
+            }
             "R_TRIG" | "F_TRIG" => {
                 let m = &fbl.members;
                 let get = |n: &str| (off + m[n].0) as usize;

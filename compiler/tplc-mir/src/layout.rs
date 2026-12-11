@@ -174,7 +174,10 @@ pub fn builtin_fb_layout(name: &str) -> Option<FbLayout> {
     let mut m = BTreeMap::new();
     let mut off = 0u64;
     match name {
-        "TON" | "TOF" | "TP" => off = builtin_timers::arm_ton(off, &mut m),
+        "TON" | "TOF" | "TP" | "T_RETRIG" | "T_BLINK" | "T_WATCHDOG" => {
+            off = builtin_timers::arm_timer(off, &mut m)
+        }
+        "T_ACCUM" => off = builtin_timers::arm_t_accum(off, &mut m),
         "R_TRIG" | "F_TRIG" => off = builtin_timers::arm_r_trig(off, &mut m),
         "CTU" | "CTD" | "CTUD" => off = builtin_timers::arm_ctu(off, &mut m),
         "RS" | "SR" => off = builtin_timers::arm_rs(off, &mut m),

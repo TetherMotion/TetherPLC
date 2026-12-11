@@ -30,8 +30,12 @@ const DINT: Type = Type::Int {
 /// members, which are alphabet-sorted and lose signature order).
 pub fn builtin_sig(name: &str) -> Option<Sig> {
     let (ins, outs) = match name {
-        "TON" | "TOF" | "TP" => (
+        "TON" | "TOF" | "TP" | "T_RETRIG" | "T_BLINK" | "T_WATCHDOG" => (
             vec![s("IN", BOOL), s("PT", TIME)],
+            vec![s("Q", BOOL), s("ET", TIME)],
+        ),
+        "T_ACCUM" => (
+            vec![s("IN", BOOL), s("R", BOOL), s("PT", TIME)],
             vec![s("Q", BOOL), s("ET", TIME)],
         ),
         "R_TRIG" | "F_TRIG" => (vec![s("CLK", BOOL)], vec![s("Q", BOOL)]),

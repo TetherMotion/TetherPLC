@@ -155,7 +155,8 @@ multi-select + optional `selWire`, `pending` (wire being dragged),
   algebraic cycles (FB feedback is legal, matching the lowerer). Runs
   on every change; invalid networks still save (the model is the truth)
   but the canvas flags them. Required means operator inputs, builtin FB
-  pins (TON/TOF/TP/triggers/counters/SR/RS) and inline-ST pins; a
+  pins (TON/TOF/TP/T_RETRIG/T_BLINK/T_WATCHDOG/T_ACCUM, triggers,
+  counters, SR/RS) and inline-ST pins; a
   user/library FB input left open is legal — the lowerer keeps its blob
   value — so `FB_AtcProfile`/`FB_AtcPid` don't drown the strip in
   warnings for optional pins.

@@ -139,6 +139,135 @@ fn edge_and_counters() {
 }
 
 #[test]
+fn t_retrig_restarts_pulse() {
+    let mut b = [0u8; 56];
+    b[8..16].copy_from_slice(&300i64.to_le_bytes());
+    unsafe {
+        let ctx = now_ctx(0);
+        b[0] = 1;
+        __tplc_rt_T_RETRIG(b.as_mut_ptr(), ctx as *mut u8);
+        assert_eq!(b[16], 1);
+        b[0] = 0;
+        let ctx = now_ctx(200);
+        __tplc_rt_T_RETRIG(b.as_mut_ptr(), ctx as *mut u8);
+        assert_eq!(b[16], 1, "pulse continues while IN is low");
+        b[0] = 1; // retrigger at t=200 — pulse would have ended at t=300
+        let ctx = now_ctx(250);
+        __tplc_rt_T_RETRIG(b.as_mut_ptr(), ctx as *mut u8);
+        assert_eq!(i64::from_le_bytes(b[24..32].try_into().unwrap()), 0);
+        assert_eq!(b[16], 1);
+        b[0] = 0;
+        let ctx = now_ctx(549);
+        __tplc_rt_T_RETRIG(b.as_mut_ptr(), ctx as *mut u8);
+        assert_eq!(b[16], 1, "299 after retrigger");
+        let ctx = now_ctx(550);
+        __tplc_rt_T_RETRIG(b.as_mut_ptr(), ctx as *mut u8);
+        assert_eq!(b[16], 0, "pulse ends PT after the last retrigger");
+    }
+}
+
+#[test]
+fn t_blink_toggles_every_pt() {
+    let mut b = [0u8; 56];
+    b[8..16].copy_from_slice(&100i64.to_le_bytes());
+    unsafe {
+        let ctx = now_ctx(0);
+        b[0] = 1;
+        __tplc_rt_T_BLINK(b.as_mut_ptr(), ctx as *mut u8);
+        assert_eq!(b[16], 1, "Q starts high on IN↑");
+        let ctx = now_ctx(100);
+        __tplc_rt_T_BLINK(b.as_mut_ptr(), ctx as *mut u8);
+        assert_eq!(b[16], 0, "first toggle at PT");
+        assert_eq!(i64::from_le_bytes(b[24..32].try_into().unwrap()), 0);
+        let ctx = now_ctx(150);
+        __tplc_rt_T_BLINK(b.as_mut_ptr(), ctx as *mut u8);
+        assert_eq!(b[16], 0);
+        assert_eq!(i64::from_le_bytes(b[24..32].try_into().unwrap()), 50);
+        let ctx = now_ctx(200);
+        __tplc_rt_T_BLINK(b.as_mut_ptr(), ctx as *mut u8);
+        assert_eq!(b[16], 1, "second toggle at 2×PT");
+        b[0] = 0;
+        let ctx = now_ctx(250);
+        __tplc_rt_T_BLINK(b.as_mut_ptr(), ctx as *mut u8);
+        assert_eq!(b[16], 0, "IN low forces Q low");
+        assert_eq!(i64::from_le_bytes(b[24..32].try_into().unwrap()), 0);
+    }
+}
+
+#[test]
+fn t_watchdog_kick_timeout() {
+    let mut b = [0u8; 56];
+    b[8..16].copy_from_slice(&500i64.to_le_bytes());
+    unsafe {
+        // first scan arms the watchdog even with no kick yet
+        let ctx = now_ctx(0);
+        __tplc_rt_T_WATCHDOG(b.as_mut_ptr(), ctx as *mut u8);
+        assert_eq!(b[16], 0);
+        let ctx = now_ctx(499);
+        __tplc_rt_T_WATCHDOG(b.as_mut_ptr(), ctx as *mut u8);
+        assert_eq!(b[16], 0);
+        let ctx = now_ctx(500);
+        __tplc_rt_T_WATCHDOG(b.as_mut_ptr(), ctx as *mut u8);
+        assert_eq!(b[16], 1, "Q at PT without a kick");
+        // a kick (rising edge) clears Q and restarts the window
+        b[0] = 1;
+        let ctx = now_ctx(600);
+        __tplc_rt_T_WATCHDOG(b.as_mut_ptr(), ctx as *mut u8);
+        assert_eq!(b[16], 0);
+        b[0] = 0;
+        let ctx = now_ctx(1099);
+        __tplc_rt_T_WATCHDOG(b.as_mut_ptr(), ctx as *mut u8);
+        assert_eq!(b[16], 0);
+        let ctx = now_ctx(1100);
+        __tplc_rt_T_WATCHDOG(b.as_mut_ptr(), ctx as *mut u8);
+        assert_eq!(b[16], 1, "Q again PT after the kick");
+        assert_eq!(i64::from_le_bytes(b[24..32].try_into().unwrap()), 500);
+    }
+}
+
+#[test]
+fn t_accum_sums_on_time() {
+    let mut b = [0u8; 48];
+    b[8..16].copy_from_slice(&1000i64.to_le_bytes());
+    unsafe {
+        let ctx = now_ctx(0);
+        b[0] = 1;
+        __tplc_rt_T_ACCUM(b.as_mut_ptr(), ctx as *mut u8);
+        assert_eq!(b[16], 0);
+        let ctx = now_ctx(400);
+        __tplc_rt_T_ACCUM(b.as_mut_ptr(), ctx as *mut u8);
+        assert_eq!(i64::from_le_bytes(b[24..32].try_into().unwrap()), 400);
+        // IN low: ET holds, no accumulation
+        b[0] = 0;
+        let ctx = now_ctx(600);
+        __tplc_rt_T_ACCUM(b.as_mut_ptr(), ctx as *mut u8);
+        assert_eq!(i64::from_le_bytes(b[24..32].try_into().unwrap()), 400);
+        b[0] = 1;
+        let ctx = now_ctx(1000);
+        __tplc_rt_T_ACCUM(b.as_mut_ptr(), ctx as *mut u8);
+        assert_eq!(i64::from_le_bytes(b[24..32].try_into().unwrap()), 800);
+        let ctx = now_ctx(1100);
+        __tplc_rt_T_ACCUM(b.as_mut_ptr(), ctx as *mut u8);
+        assert_eq!(i64::from_le_bytes(b[24..32].try_into().unwrap()), 900);
+        assert_eq!(b[16], 0);
+        let ctx = now_ctx(1200);
+        __tplc_rt_T_ACCUM(b.as_mut_ptr(), ctx as *mut u8);
+        assert_eq!(i64::from_le_bytes(b[24..32].try_into().unwrap()), 1000);
+        assert_eq!(b[16], 1, "Q latches at PT");
+        // R resets ET and Q; IN is still high so accumulation resumes
+        b[1] = 1;
+        let ctx = now_ctx(1300);
+        __tplc_rt_T_ACCUM(b.as_mut_ptr(), ctx as *mut u8);
+        assert_eq!(b[16], 0);
+        assert_eq!(i64::from_le_bytes(b[24..32].try_into().unwrap()), 0);
+        b[1] = 0;
+        let ctx = now_ctx(1600);
+        __tplc_rt_T_ACCUM(b.as_mut_ptr(), ctx as *mut u8);
+        assert_eq!(i64::from_le_bytes(b[24..32].try_into().unwrap()), 300);
+    }
+}
+
+#[test]
 fn bistables() {
     let mut b = [0u8; 8];
     unsafe {

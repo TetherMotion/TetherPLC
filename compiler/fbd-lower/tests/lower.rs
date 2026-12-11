@@ -1022,3 +1022,234 @@ fn malformed_duration_param_reports_once_with_format_hint() {
     assert!(parse_errors[0].message.contains("3s"), "{:?}", parse_errors[0]);
     assert!(parse_errors[0].message.contains("500ms"), "{:?}", parse_errors[0]);
 }
+
+/* ---------------- additional builtin timers ---------------- */
+
+#[test]
+fn t_retrig_ladder_restarts_pulse() {
+    let p = positional_ld_project(vec![
+        plain_var(1, VarRole::In, "c1", 0, 4),
+        fb_block(2, "T_RETRIG", "t1", &[("PT", "500ms")], 4, 4),
+        plain_var(3, VarRole::Out, "q1", 8, 4),
+    ]);
+    let out = lower(&p);
+    assert!(errors(&out).is_empty(), "{:?}", out.diags);
+    let pou = &out.module.pous[0];
+    let layout = layout_program(&out.module, pou);
+    let mut blob = vec![0u8; layout.total_size as usize + 64];
+    let ctx = program_ctx(&layout);
+    let Body::Stmts(stmts) = &pou.body else { panic!() };
+    let mut rt = Rt::new(&mut blob, &layout, &out.module, 0);
+    let run = |rt: &mut Rt, t: u64| {
+        rt.now_ns = t;
+        rt.exec_all(&ctx, stmts);
+    };
+    rt.write_field("c1", &Value::Bool(true));
+    run(&mut rt, 0);
+    run(&mut rt, 100_000_000);
+    assert_eq!(rt.read_field("q1"), Value::Bool(true));
+    rt.write_field("c1", &Value::Bool(false));
+    run(&mut rt, 200_000_000);
+    assert_eq!(rt.read_field("q1"), Value::Bool(true), "pulse survives IN low");
+    // retrigger at t=250ms — without it the pulse would die at t=500ms
+    rt.write_field("c1", &Value::Bool(true));
+    run(&mut rt, 250_000_000);
+    rt.write_field("c1", &Value::Bool(false));
+    run(&mut rt, 700_000_000);
+    assert_eq!(rt.read_field("q1"), Value::Bool(true), "retrigger extended the pulse");
+    run(&mut rt, 760_000_000);
+    assert_eq!(rt.read_field("q1"), Value::Bool(false), "ends PT after last trigger");
+}
+
+#[test]
+fn t_blink_ladder_oscillates() {
+    let p = positional_ld_project(vec![
+        plain_var(1, VarRole::In, "c1", 0, 4),
+        fb_block(2, "T_BLINK", "t1", &[("PT", "100ms")], 4, 4),
+        plain_var(3, VarRole::Out, "q1", 8, 4),
+    ]);
+    let out = lower(&p);
+    assert!(errors(&out).is_empty(), "{:?}", out.diags);
+    let pou = &out.module.pous[0];
+    let layout = layout_program(&out.module, pou);
+    let mut blob = vec![0u8; layout.total_size as usize + 64];
+    let ctx = program_ctx(&layout);
+    let Body::Stmts(stmts) = &pou.body else { panic!() };
+    let mut rt = Rt::new(&mut blob, &layout, &out.module, 0);
+    let run = |rt: &mut Rt, t: u64| {
+        rt.now_ns = t;
+        rt.exec_all(&ctx, stmts);
+    };
+    rt.write_field("c1", &Value::Bool(true));
+    run(&mut rt, 0);
+    assert_eq!(rt.read_field("q1"), Value::Bool(true), "Q high on IN↑");
+    run(&mut rt, 100_000_000);
+    assert_eq!(rt.read_field("q1"), Value::Bool(false), "toggle at PT");
+    run(&mut rt, 200_000_000);
+    assert_eq!(rt.read_field("q1"), Value::Bool(true), "toggle at 2×PT");
+    rt.write_field("c1", &Value::Bool(false));
+    run(&mut rt, 250_000_000);
+    assert_eq!(rt.read_field("q1"), Value::Bool(false), "IN low forces Q low");
+    rt.write_field("c1", &Value::Bool(true));
+    run(&mut rt, 300_000_000);
+    assert_eq!(rt.read_field("q1"), Value::Bool(true), "restart on next IN↑");
+    run(&mut rt, 400_000_000);
+    assert_eq!(rt.read_field("q1"), Value::Bool(false), "toggle resumes");
+}
+
+#[test]
+fn t_watchdog_ladder_times_out_without_kick() {
+    let p = positional_ld_project(vec![
+        plain_var(1, VarRole::In, "c1", 0, 4),
+        fb_block(2, "T_WATCHDOG", "t1", &[("PT", "500ms")], 4, 4),
+        plain_var(3, VarRole::Out, "q1", 8, 4),
+    ]);
+    let out = lower(&p);
+    assert!(errors(&out).is_empty(), "{:?}", out.diags);
+    let pou = &out.module.pous[0];
+    let layout = layout_program(&out.module, pou);
+    let mut blob = vec![0u8; layout.total_size as usize + 64];
+    let ctx = program_ctx(&layout);
+    let Body::Stmts(stmts) = &pou.body else { panic!() };
+    let mut rt = Rt::new(&mut blob, &layout, &out.module, 0);
+    let run = |rt: &mut Rt, t: u64| {
+        rt.now_ns = t;
+        rt.exec_all(&ctx, stmts);
+    };
+    run(&mut rt, 0); // arms the watchdog — no kick yet
+    run(&mut rt, 499_000_000);
+    assert_eq!(rt.read_field("q1"), Value::Bool(false));
+    run(&mut rt, 500_000_000);
+    assert_eq!(rt.read_field("q1"), Value::Bool(true), "timeout without kick");
+    // kick: IN rising edge clears Q and restarts the window
+    rt.write_field("c1", &Value::Bool(true));
+    run(&mut rt, 600_000_000);
+    assert_eq!(rt.read_field("q1"), Value::Bool(false), "kick clears alarm");
+    rt.write_field("c1", &Value::Bool(false));
+    run(&mut rt, 1_099_000_000);
+    assert_eq!(rt.read_field("q1"), Value::Bool(false));
+    run(&mut rt, 1_100_000_000);
+    assert_eq!(rt.read_field("q1"), Value::Bool(true), "times out again");
+}
+
+/// FBD fixture: c1→IN, r1→R, PT param, Q→q1, ET→et1.
+fn accum_fbd_project() -> FbdProject {
+    FbdProject {
+        schema: SCHEMA_ID.into(),
+        project: "acc".into(),
+        data_types: vec![],
+        global_vars: vec![],
+        pous: vec![Pou {
+            id: "p1".into(),
+            name: "P".into(),
+            kind: PouKind::Program,
+            ret_ty: None,
+            en_eno: "relaxed".into(),
+            interface: vec![
+                IfaceVar {
+                    name: "c1".into(),
+                    kind: IfaceKind::VarInput,
+                    ty: "BOOL".into(),
+                    init: None,
+                    at: None,
+                    retain: false,
+                },
+                IfaceVar {
+                    name: "r1".into(),
+                    kind: IfaceKind::VarInput,
+                    ty: "BOOL".into(),
+                    init: None,
+                    at: None,
+                    retain: false,
+                },
+                IfaceVar {
+                    name: "q1".into(),
+                    kind: IfaceKind::VarOutput,
+                    ty: "BOOL".into(),
+                    init: None,
+                    at: None,
+                    retain: false,
+                },
+                IfaceVar {
+                    name: "et1".into(),
+                    kind: IfaceKind::VarOutput,
+                    ty: "TIME".into(),
+                    init: None,
+                    at: None,
+                    retain: false,
+                },
+            ],
+            networks: vec![Network {
+                id: "n1".into(),
+                kind: NetworkKind::Fbd,
+                label: String::new(),
+                comments: vec![],
+                assocs: vec![],
+                labels: vec![],
+                jumps: vec![],
+                returns: vec![],
+                blocks: vec![
+                    var_block(1, VarRole::In, "c1", None, 1, 4),
+                    fb_block(2, "T_ACCUM", "t1", &[("PT", "1s")], 6, 4),
+                    var_block(3, VarRole::In, "r1", None, 1, 10),
+                    var_block(4, VarRole::Out, "q1", None, 14, 6),
+                    var_block(5, VarRole::Out, "et1", None, 14, 12),
+                ],
+                wires: vec![
+                    wire(10, (1, PortSel::Index(0)), &[(2, PortSel::Index(0))], false),
+                    wire(11, (3, PortSel::Index(0)), &[(2, PortSel::Index(1))], false),
+                    wire(12, (2, PortSel::Name("Q".into())), &[(4, PortSel::Index(0))], false),
+                    wire(13, (2, PortSel::Name("ET".into())), &[(5, PortSel::Index(0))], false),
+                ],
+            }],
+        }],
+        tasks: vec![Task {
+            name: "MAIN".into(),
+            period_ns: 10_000_000,
+            priority: 0,
+            programs: vec!["p1".into()],
+            kind: "cyclic".into(),
+            trigger: None,
+        }],
+    }
+}
+
+#[test]
+fn t_accum_fbd_accumulates_and_resets() {
+    let p = accum_fbd_project();
+    let out = lower(&p);
+    assert!(errors(&out).is_empty(), "{:?}", out.diags);
+    let pou = &out.module.pous[0];
+    let layout = layout_program(&out.module, pou);
+    let mut blob = vec![0u8; layout.total_size as usize + 64];
+    let ctx = program_ctx(&layout);
+    let Body::Stmts(stmts) = &pou.body else { panic!() };
+    let mut rt = Rt::new(&mut blob, &layout, &out.module, 0);
+    let run = |rt: &mut Rt, t: u64| {
+        rt.now_ns = t;
+        rt.exec_all(&ctx, stmts);
+    };
+    rt.write_field("c1", &Value::Bool(true));
+    run(&mut rt, 0);
+    run(&mut rt, 400_000_000);
+    assert_eq!(rt.read_field("et1"), Value::Time(400_000_000));
+    // IN low: ET holds
+    rt.write_field("c1", &Value::Bool(false));
+    run(&mut rt, 600_000_000);
+    assert_eq!(rt.read_field("et1"), Value::Time(400_000_000));
+    // IN high again: accumulation resumes from where it stopped
+    rt.write_field("c1", &Value::Bool(true));
+    run(&mut rt, 1_000_000_000);
+    assert_eq!(rt.read_field("et1"), Value::Time(800_000_000));
+    run(&mut rt, 1_200_000_000);
+    assert_eq!(rt.read_field("et1"), Value::Time(1_000_000_000));
+    assert_eq!(rt.read_field("q1"), Value::Bool(true), "Q at PT");
+    // R resets ET and Q even while IN stays high
+    rt.write_field("r1", &Value::Bool(true));
+    run(&mut rt, 1_300_000_000);
+    assert_eq!(rt.read_field("et1"), Value::Time(0));
+    assert_eq!(rt.read_field("q1"), Value::Bool(false));
+    rt.write_field("r1", &Value::Bool(false));
+    run(&mut rt, 1_700_000_000);
+    assert_eq!(rt.read_field("et1"), Value::Time(400_000_000));
+}
