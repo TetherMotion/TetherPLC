@@ -376,6 +376,10 @@ typedef struct TplcCtlRtStatus {
     uint32_t ec_running_count;
     uint64_t ec_cycles;
     uint64_t ec_errors;
+    /* proto v4 tail: runtime process identity — update orchestrators
+       resolve /proc/<pid>/{exe,cmdline} for the replacement spawn. */
+    uint32_t pid;
+    uint32_t _pad3;
 } TplcCtlRtStatus;
 
 typedef struct TplcCtlEcBusStatus {
@@ -392,7 +396,7 @@ typedef struct TplcCtlEcBusStatus {
     uint32_t _pad2;
 } TplcCtlEcBusStatus;
 
-_Static_assert(sizeof(TplcCtlRtStatus) == 128, "TplcCtlRtStatus layout");
+_Static_assert(sizeof(TplcCtlRtStatus) == 136, "TplcCtlRtStatus layout");
 _Static_assert(sizeof(TplcCtlEcBusStatus) == 104, "TplcCtlEcBusStatus layout");
 
 typedef struct TplcCtlProgStateChange {

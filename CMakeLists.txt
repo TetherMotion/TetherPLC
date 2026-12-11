@@ -2175,6 +2175,13 @@ if(NOT CMAKE_CROSSCOMPILING)
   set_tests_properties(monolith_restart_handoff PROPERTIES
     SKIP_RETURN_CODE 77 TIMEOUT 300 RESOURCE_LOCK plc_scan)
 
+  add_test(NAME monolith_update_orchestration
+    COMMAND ${CMAKE_COMMAND} -E env
+      "BUILD=$<TARGET_FILE_DIR:tether-plc>"
+      bash ${CMAKE_SOURCE_DIR}/tests/monolith/update_orchestration.sh)
+  set_tests_properties(monolith_update_orchestration PROPERTIES
+    SKIP_RETURN_CODE 77 TIMEOUT 300 RESOURCE_LOCK plc_scan)
+
   add_test(NAME gpl_hygiene
     COMMAND bash ${CMAKE_SOURCE_DIR}/tests/gpl_hygiene.sh)
   set_tests_properties(gpl_hygiene PROPERTIES TIMEOUT 60)

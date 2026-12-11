@@ -131,6 +131,10 @@ pub(crate) fn print_reply(op_code: u16, pl: &[u8], csv_mode: bool) {
                 if pl.len() >= RT_STATUS_SIZE {
                     let u32at = |o: usize| u32::from_le_bytes(pl[o..o + 4].try_into().unwrap());
                     let u64at = |o: usize| u64::from_le_bytes(pl[o..o + 8].try_into().unwrap());
+                    let pid = u32at(128);
+                    if pid != 0 {
+                        println!("pid        {}", pid);
+                    }
                     let ec_count = u32at(104) as usize;
                     let ec_running = u32at(108);
                     let ec_cycles = u64at(112);

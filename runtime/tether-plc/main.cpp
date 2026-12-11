@@ -5467,6 +5467,7 @@ int main(int argc, char** argv) {
         rs.master_hb_ns = tplc_image_master_hb_ns(&img);
         rs.plc_hb_ns = tplc_image_plc_hb_ns(&img);
         memcpy(rs.version, "tether-plc 0.1", 14);
+        rs.pid = (uint32_t)getpid();
 #ifdef TPLC_ENABLE_ECMASTER
         std::vector<TplcCtlEcBusStatus> rows;
         {

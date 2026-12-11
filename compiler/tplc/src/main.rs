@@ -28,6 +28,7 @@ mod run;
 mod serve;
 mod session;
 mod tools;
+mod update;
 
 use tools::Tools;
 
@@ -110,6 +111,7 @@ fn dispatch(args: &[String]) -> i32 {
         }
         "doctor" => doctor(&tools),
         "ctl" => cmd_ctl(rest),
+        "update" => update::cmd_update(rest),
         "run" => run::cmd_run(&tools, rest),
         "sim" => run::cmd_sim(&tools, rest),
         "dev" => run::cmd_dev(&tools, rest),
