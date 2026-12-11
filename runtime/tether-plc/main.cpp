@@ -47,6 +47,7 @@
 #include "tether_plc_support.hpp"
 #include "../netd/netd_spawn.hpp"
 #include "../mqttd/mqttd_spawn.hpp"
+#include "../modbusd/modbusd_spawn.hpp"
 
 #ifdef TPLC_ENABLE_ECMASTER
 #include "ecpump_thread.hpp"
@@ -203,6 +204,7 @@ int main(int argc, char** argv) {
        reach HTTP(S) through the netd ABI even fully confined. */
     int netd_fd = tplc::spawnNetd();
     int mqttd_fd = tplc::spawnMqttd();
+    int modbusd_fd = tplc::spawnModbusd();
 
     /* process sandbox (doc 15 §3): default-on, --no-sandbox is the
        journaled escape. Install before any module bytes are touched;
@@ -354,6 +356,7 @@ int main(int argc, char** argv) {
     tplc::ProgramConfig pcfg;
     pcfg.netd_fd = netd_fd;
     pcfg.mqttd_fd = mqttd_fd;
+    pcfg.modbusd_fd = modbusd_fd;
     pcfg.ctx_flags = ctx_flags;
     pcfg.wcet_hard_ns = wcet_hard_ns;
     pcfg.fault_policy = fault_policy;

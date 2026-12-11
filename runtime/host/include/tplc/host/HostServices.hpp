@@ -30,6 +30,7 @@
 #include <tplc/host/Iec61850Service.hpp>
 #include <tplc/host/Iec870Service.hpp>
 #include <tplc/host/ModbusService.hpp>
+#include <tplc/host/ModbusShimService.hpp>
 #include <tplc/host/EnoceanService.hpp>
 #include <tplc/host/EventlogService.hpp>
 #include <tplc/host/GenibusService.hpp>
@@ -68,7 +69,7 @@ public:
                                      const void* args, uint32_t len)>;
 
     explicit HostServices(uint32_t caps, int netd_fd = -1,
-                          int mqttd_fd = -1);
+                          int mqttd_fd = -1, int modbusd_fd = -1);
 
     TplcServices& table() { return svc_; }
     /* by-name symbol access: the loaded program attaches its
@@ -116,6 +117,9 @@ private:
     AdsService   ads_;
     RtmonService rtmon_;
     ModbusService modbus_;
+    /* Out-of-sandbox Modbus (TCP/UDP + Tether-backed RTU); preferred
+       over the in-process fallback whenever the helper is live. */
+    std::unique_ptr<ModbusShimService> modbus_shim_;
     SacnService  sacn_;
     BacnetService bacnet_;
     PjlinkService pjlink_;

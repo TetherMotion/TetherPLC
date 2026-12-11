@@ -29,6 +29,8 @@ struct ProgramConfig {
     int      netd_fd = -1;
     /* tplc-mqttd control fd (spawned pre-sandbox); -1 = legacy       */
     int      mqttd_fd = -1;
+    /* tplc-modbusd control fd (spawned pre-sandbox); -1 = legacy     */
+    int      modbusd_fd = -1;
     /* auto_restart bound: at most N restarts inside the window       */
     uint32_t restart_max = 3;
     uint64_t restart_window_ns = 60ull * 1000 * 1000 * 1000;

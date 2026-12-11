@@ -45,6 +45,7 @@ add_library(tplc_host STATIC
   runtime/host/src/AdsService.cpp
   runtime/host/src/RtmonService.cpp
   runtime/host/src/ModbusService.cpp
+  runtime/host/src/ModbusShimService.cpp
   runtime/host/src/SacnService.cpp
   runtime/host/src/BacnetService.cpp
   runtime/host/src/PjlinkService.cpp
@@ -359,8 +360,34 @@ if(TPLC_ENABLE_MQTT AND TPLC_PAHO_BUILT)
   target_link_libraries(tplc-mqttd PRIVATE pthread)
 endif()
 
+# tplc-modbusd — out-of-sandbox Modbus helper.  TCP/UDP reuse
+# ModbusService; RTU uses Tether's modbus stack (SerialPortLink +
+# RtuChannel + BusExecutor).  Built only when the Tether modbus
+# component is present; otherwise the in-process fallback stays.
+if(TETHER_DIR AND EXISTS "${TETHER_BUILD_DIR}/lib/libtether_modbus_shared.so")
+  add_executable(tplc-modbusd
+    runtime/modbusd/modbusd_main.cpp
+    runtime/host/src/ModbusService.cpp)
+  target_include_directories(tplc-modbusd PRIVATE
+    ${CMAKE_SOURCE_DIR}/runtime/modbusd
+    ${CMAKE_SOURCE_DIR}/runtime/host/include
+    ${CMAKE_SOURCE_DIR}/include
+    ${TETHER_DIR}/include
+    ${TETHER_DIR}/include/tether
+    ${TETHER_BUILD_DIR}/include)
+  target_compile_features(tplc-modbusd PRIVATE cxx_std_23)
+  target_link_libraries(tplc-modbusd PRIVATE
+    ${TETHER_BUILD_DIR}/lib/libtether_modbus_shared.so
+    ${TETHER_BUILD_DIR}/lib/libtether_automation_shared.so
+    pthread)
+  set_target_properties(tplc-modbusd PROPERTIES
+    BUILD_RPATH "${TETHER_BUILD_DIR}/lib"
+    INSTALL_RPATH "${TETHER_BUILD_DIR}/lib")
+endif()
+
 add_executable(tether-plc runtime/tether-plc/main.cpp runtime/tether-plc/support.cpp
-  runtime/netd/netd_spawn.cpp runtime/mqttd/mqttd_spawn.cpp)
+  runtime/netd/netd_spawn.cpp runtime/mqttd/mqttd_spawn.cpp
+  runtime/modbusd/modbusd_spawn.cpp)
 target_link_libraries(tether-plc PRIVATE tplc_host tplc_image tplc_pkg)
 # In-process EtherCAT master (scan-aligned pump thread).  The whole
 # Tether-facing surface is confined to runtime/ecmaster — main.cpp only
