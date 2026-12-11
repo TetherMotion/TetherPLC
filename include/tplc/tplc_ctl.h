@@ -55,6 +55,12 @@ enum TplcCtlOp {
     TPLC_OP_PROG_LAYOUT    = 0x0309,  /* P3 → {uuid,layout_hash,layd}  */
     TPLC_OP_PROG_SWAP      = 0x030A,  /* P3 {pkg uuid|path}            */
     TPLC_OP_PROG_ROLLBACK  = 0x030B,  /* P3 */
+    /* process-restart handoff: serialize the live state blob +
+       identity to a freeze file for a successor PROCESS to resume
+       from (monoliths cannot hot-swap in-process — their update is
+       an orchestrated executable replacement). payload ∅ → default
+       --freeze path, else {u16 plen, path}. reply ∅ once durable. */
+    TPLC_OP_PROG_FREEZE    = 0x030C,  /* P3 */
     /* task 0x0400 */
     TPLC_OP_TASK_STATS     = 0x0401,  /* P0 */
     TPLC_OP_TASK_SUSPEND   = 0x0402,  /* P6 {u32 task_idx}          */

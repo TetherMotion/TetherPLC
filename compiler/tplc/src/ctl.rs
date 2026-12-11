@@ -37,6 +37,7 @@ pub mod op {
     pub const PROG_LAYOUT: u16 = 0x0309;
     pub const PROG_SWAP: u16 = 0x030A;
     pub const PROG_ROLLBACK: u16 = 0x030B;
+    pub const PROG_FREEZE: u16 = 0x030C;
     pub const TASK_STATS: u16 = 0x0401;
     pub const TASK_SUSPEND: u16 = 0x0402;
     pub const TASK_RESUME: u16 = 0x0403;

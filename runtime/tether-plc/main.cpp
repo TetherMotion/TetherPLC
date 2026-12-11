@@ -73,6 +73,8 @@ int main(int argc, char** argv) {
     std::string ec_iface, ec_map, ec_bus, ec_buses;
     std::string sim_dir = "/tmp/tplc_sim";
     std::string retain_dir, runbook_dir, instance_name, packages_dir;
+    std::string freeze_path, resume_path;
+    bool        resume_required = false;
     std::string sig_policy = "open";               /* doc 15 §4.1 */
     std::string update_auth = "open";              /* plan 20: strict = updates need trusted sigs */
     std::vector<std::string> update_auth_specs;    /* --update-auth-map entries */
@@ -115,6 +117,12 @@ int main(int argc, char** argv) {
         else if (a == "--retain") retain_dir = next();
         else if (a == "--retain-flush-ms")
             retain_flush_ms = strtoull(next().c_str(), 0, 0);
+        else if (a == "--freeze") freeze_path = next();
+        else if (a == "--resume") resume_path = next();
+        else if (a == "--resume-required") {
+            resume_path = next();
+            resume_required = true;
+        }
         else if (a == "--wcet-hard-ns")
             wcet_hard_ns = strtoull(next().c_str(), 0, 0);
         else if (a == "--hang-timeout-ms")
@@ -285,7 +293,7 @@ int main(int argc, char** argv) {
     /* ---------------- package → extracted module -------------- */
     std::string extracted_so;
     std::vector<uint8_t> boot_layd, boot_smap,
-                        boot_iomap;             /* sections from --package */
+                        boot_iomap, boot_migd;  /* sections from --package */
     uint8_t  boot_hash[32] = {};
     char     boot_ver[32] = {};
     if (!package_path.empty() || static_boot) {
@@ -379,6 +387,11 @@ int main(int argc, char** argv) {
         if (pkg.section(TPLC_SEC_DEPLOY_MAP, b_iomap) && b_iomap.data)
             boot_iomap.assign(b_iomap.data,
                               b_iomap.data + b_iomap.size);
+        {
+            tplc::PkgSection b_migd{};
+            if (pkg.section(TPLC_SEC_MIGRATE_DESC, b_migd) && b_migd.data)
+                boot_migd.assign(b_migd.data, b_migd.data + b_migd.size);
+        }
         memcpy(boot_hash, pkg.header().content_hash, 32);
         std::string bv = manifest_str(pkg.manifestJson(), "version");
         snprintf(boot_ver, sizeof boot_ver, "%s", bv.c_str());
@@ -472,6 +485,130 @@ int main(int argc, char** argv) {
         std::vector<uint8_t>  val;
         std::vector<uint8_t>  mask;
     };
+    /* ---------------- process-restart handoff (freeze/resume) ----
+       A monolith cannot hot-swap in-process: its update is an
+       orchestrated executable replacement. State continuity travels
+       in a freeze file — the live blob plus the identity the
+       successor needs to decide between byte-copy and MIGRAtion:
+
+         0   u8  magic[8]   "TPLCFRZ1"
+         8   u32 format_version = 1
+         12  u32 flags        bit0: program was in RUNNING state
+         16  u8  program_uuid[16]
+         32  u8  layout_hash[32]
+         64  u32 abi_version
+         68  u32 pad
+         72  u64 cycle_no
+         80  u64 realtime_ns
+         88  u64 blob_size
+         96  u8  blob[blob_size]
+         end u32 crc32 over everything before it (zlib poly)
+    */
+    auto crc32_zlib = [](const uint8_t* pp, size_t nn) {
+        uint32_t crc = 0xFFFFFFFFu;
+        for (size_t i = 0; i < nn; i++) {
+            crc ^= pp[i];
+            for (int b = 0; b < 8; b++)
+                crc = (crc >> 1) ^ (crc & 1 ? 0xEDB88320u : 0);
+        }
+        return ~crc;
+    };
+    auto freeze_write = [&](const std::string& path,
+                            const tplc::Program& pr,
+                            bool was_running,
+                            uint64_t cycle_no,
+                            std::string* err) -> bool {
+        if (path.empty()) { *err = "no freeze path"; return false; }
+        const uint64_t bs = pr.blobSize();
+        const uint64_t total = 96 + bs + 4;
+        std::vector<uint8_t> buf((size_t)total);
+        memcpy(buf.data(), "TPLCFRZ1", 8);
+        uint32_t u32; uint64_t u64;
+        u32 = 1;            memcpy(buf.data() + 8, &u32, 4);
+        u32 = was_running ? 1u : 0u; memcpy(buf.data() + 12, &u32, 4);
+        memcpy(buf.data() + 16, d.program_uuid, 16);
+        memcpy(buf.data() + 32, d.layout_hash, 32);
+        u32 = d.abi_version; memcpy(buf.data() + 64, &u32, 4);
+        u32 = 0;            memcpy(buf.data() + 68, &u32, 4);
+        u64 = cycle_no;     memcpy(buf.data() + 72, &u64, 8);
+        u64 = realtime_ns(); memcpy(buf.data() + 80, &u64, 8);
+        u64 = bs;           memcpy(buf.data() + 88, &u64, 8);
+        memcpy(buf.data() + 96, pr.blob(), (size_t)bs);
+        u32 = crc32_zlib(buf.data(), (size_t)(total - 4));
+        memcpy(buf.data() + total - 4, &u32, 4);
+        /* atomic: tmp file in the same directory + rename, so a
+           successor never reads a half-written handoff           */
+        std::string tmp = path + ".tmp";
+        int ffd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (ffd < 0) { *err = "open: " + tmp; return false; }
+        const uint8_t* wp = buf.data();
+        size_t left = (size_t)total;
+        while (left) {
+            ssize_t w = write(ffd, wp, left);
+            if (w <= 0) { close(ffd); unlink(tmp.c_str());
+                          *err = "write"; return false; }
+            wp += w; left -= (size_t)w;
+        }
+        fsync(ffd);
+        close(ffd);
+        if (rename(tmp.c_str(), path.c_str()) != 0) {
+            unlink(tmp.c_str());
+            *err = "rename";
+            return false;
+        }
+        return true;
+    };
+    struct FreezeImage {
+        uint8_t  uuid[16];
+        uint8_t  layout_hash[32];
+        uint32_t abi_version = 0;
+        uint32_t flags = 0;
+        uint64_t cycle_no = 0;
+        uint64_t ts_ns = 0;
+        std::vector<uint8_t> blob;
+    };
+    auto freeze_read = [&](const std::string& path,
+                           FreezeImage& out,
+                           std::string* err) -> bool {
+        int ffd = open(path.c_str(), O_RDONLY);
+        if (ffd < 0) { *err = "open"; return false; }
+        struct stat st{};
+        if (fstat(ffd, &st) != 0 || st.st_size < 100) {
+            close(ffd); *err = "size"; return false;
+        }
+        std::vector<uint8_t> buf((size_t)st.st_size);
+        uint8_t* rp = buf.data();
+        size_t left = buf.size();
+        while (left) {
+            ssize_t r = read(ffd, rp, left);
+            if (r <= 0) { close(ffd); *err = "read"; return false; }
+            rp += r; left -= (size_t)r;
+        }
+        close(ffd);
+        if (memcmp(buf.data(), "TPLCFRZ1", 8) != 0) {
+            *err = "magic"; return false;
+        }
+        uint32_t ver; memcpy(&ver, buf.data() + 8, 4);
+        if (ver != 1) { *err = "version"; return false; }
+        uint32_t crc, want;
+        memcpy(&crc, buf.data() + buf.size() - 4, 4);
+        want = crc32_zlib(buf.data(), buf.size() - 4);
+        if (crc != want) { *err = "crc"; return false; }
+        uint64_t bs; memcpy(&bs, buf.data() + 88, 8);
+        if (96 + bs + 4 != (uint64_t)buf.size()) {
+            *err = "extent"; return false;
+        }
+        memcpy(out.uuid, buf.data() + 16, 16);
+        memcpy(out.layout_hash, buf.data() + 32, 32);
+        memcpy(&out.abi_version, buf.data() + 64, 4);
+        memcpy(&out.flags, buf.data() + 12, 4);
+        memcpy(&out.cycle_no, buf.data() + 72, 8);
+        memcpy(&out.ts_ns, buf.data() + 80, 8);
+        out.blob.assign(buf.data() + 96, buf.data() + 96 + bs);
+        return true;
+    };
+
+
     std::vector<Force>               forces;
     uint32_t                         next_force_h = 1;
     static const size_t              MAX_FORCES = 64;
@@ -926,6 +1063,90 @@ int main(int argc, char** argv) {
     lin_deployed_by = (uint32_t)getuid();   /* boot deploy = self */
     memset(lin_predecessor, 0, 16);
     mgmt_epoch++;
+    /* process-restart handoff: stage the predecessor's freeze image.
+       Application is deferred to the first successful start because
+       tplc_init writes defaults over the whole blob — state must be
+       overlaid afterwards, exactly like the in-process swap migrate.
+       One-shot: consumed by the first start, never re-applied — a
+       stale freeze must never resurrect across later generations. */
+    std::optional<FreezeImage> pending_resume;
+    if (!resume_path.empty()) {
+        FreezeImage fz;
+        std::string ferr;
+        auto resume_fail = [&](const char* why) -> bool {
+            if (resume_required) {
+                fprintf(stderr, "tether-plc: resume required but %s "
+                        "(%s) — refusing boot\n", why, resume_path.c_str());
+                tplc_image_close(&img);
+                return false;
+            }
+            fprintf(stderr, "tether-plc: resume skipped — %s (%s); "
+                    "booting fresh\n", why, resume_path.c_str());
+            return true;
+        };
+        if (!freeze_read(resume_path, fz, &ferr)) {
+            if (!resume_fail(ferr.c_str())) return 1;
+        } else if (fz.abi_version != d.abi_version) {
+            if (!resume_fail("abi version mismatch")) return 1;
+        } else {
+            pending_resume = std::move(fz);
+        }
+    }
+    /* returns 0 applied, 1 rejected (stale/incompatible), -1 hard
+       failure under --resume-required (caller must abort the boot
+       or the ctl op)                                                  */
+    auto apply_pending_resume = [&]() -> int {
+        if (!pending_resume || !prog) return 1;
+        FreezeImage fz = std::move(*pending_resume);
+        pending_resume.reset();
+        bool same = memcmp(fz.layout_hash, d.layout_hash, 32) == 0;
+        const char* how = nullptr;
+        if (same) {
+            if (fz.blob.size() != prog->blobSize()) {
+                fprintf(stderr, "tether-plc: resume rejected — blob "
+                        "size %zu vs %llu\n", fz.blob.size(),
+                        (unsigned long long)prog->blobSize());
+                return resume_required ? -1 : 1;
+            }
+            memcpy(prog->blob(), fz.blob.data(), fz.blob.size());
+            how = "byte-copy (same layout)";
+        } else {
+            /* cross-layout: the embedded/packaged MIGD must chain to
+               the frozen layout — the SWAP_RACE rule of the
+               in-process path, applied to a file instead of a live
+               program                                              */
+            if (boot_migd.size() < 32 ||
+                memcmp(boot_migd.data(), fz.layout_hash, 32) != 0) {
+                fprintf(stderr, "tether-plc: resume rejected — no "
+                        "migration chain from frozen layout\n");
+                return resume_required ? -1 : 1;
+            }
+            if (!mod->hasMigrate()) {
+                fprintf(stderr, "tether-plc: resume rejected — "
+                        "module has no migrate entrypoint\n");
+                return resume_required ? -1 : 1;
+            }
+            TplcMigrateCtx mo{};
+            int32_t mrc = prog->migrateFromBlob(
+                fz.blob.data(), fz.blob.size(), fz.layout_hash,
+                fz.abi_version, boot_migd.data(), boot_migd.size(), &mo);
+            if (mrc != 0) {
+                fprintf(stderr, "tether-plc: resume migrate rc=%d "
+                        "status=%u\n", mrc, mo.out_status);
+                return resume_required ? -1 : 1;
+            }
+            how = "migrated (layout changed)";
+        }
+        prog->ctx().cycle_no = fz.cycle_no;
+        fprintf(stderr, "tether-plc: state resumed from %s — %s, "
+                "cycle %llu, age %.1f s\n", resume_path.c_str(), how,
+                (unsigned long long)fz.cycle_no,
+                (double)(realtime_ns() - fz.ts_ns) / 1e9);
+        prog->setRetainRestored();   /* blob carries the retain region */
+        retain_restored = 1;
+        return 0;
+    };
+
     /* --stopped: program stays loaded + registered but unstarted until
        a ctl 'start'. Lets a stepper (sim --scan, commissioning UI)
        suspend tasks before the first free-run can fire — without it
@@ -938,6 +1159,10 @@ int main(int argc, char** argv) {
                     st.code, st.msg.c_str());
             tplc_image_set_fault(&img, (uint64_t)-st.code);
             tplc_image_set_plc_status(&img, TPLC_IMG_PLC_FAULT);
+            tplc_image_close(&img);
+            return 1;
+        }
+        if (apply_pending_resume() < 0) {
             tplc_image_close(&img);
             return 1;
         }
@@ -2050,6 +2275,16 @@ int main(int argc, char** argv) {
                                req);
                 return;
             }
+            if (apply_pending_resume() < 0) {
+                /* orchestrated replacement depends on the handoff —
+                   a runtime that boots fresh under --resume-required
+                   would silently lose the plant state, so dying is
+                   the only honest outcome; the supervisor observes
+                   the death and rolls back                          */
+                fprintf(stderr, "tether-plc: resume required but "
+                        "rejected at ctl start — exiting\n");
+                exit(2);
+            }
             prog_started = true;
         }
         prog_state = PS_RUNNING;
@@ -2304,6 +2539,50 @@ int main(int argc, char** argv) {
                                   TPLC_PROG_NAME_MAX)));
         emit_transition((uint8_t)PS_RUNNING, (uint8_t)PS_RUNNING, 2);
         fprintf(stderr, "tether-plc: rollback restored prior program\n");
+        ctl.replyEmpty(fd, t, req);
+    });
+
+    /* process-restart handoff (doc 08 §9): serialize the live blob
+       for a successor process. ctl servicing already quiesces the
+       scan the same way the swap snapshot relies on, so the blob is
+       consistent without extra locking. */
+    ctl.on(TPLC_OP_PROG_FREEZE, [&](int fd, uint16_t t,
+                                    const uint8_t* payload,
+                                    uint32_t len, uint64_t req) {
+        if (!prog) {
+            ctl.errorReply(fd, t, tplc::TPLC_E_HOST_STATE,
+                           "no program", req);
+            return;
+        }
+        std::string path = freeze_path;
+        if (len >= 2) {
+            uint16_t plen;
+            memcpy(&plen, payload, 2);
+            if (2u + plen > len) {
+                ctl.errorReply(fd, t, TPLC_E_CTL_PAYLOAD,
+                               "{u16 plen, path}", req);
+                return;
+            }
+            if (plen) path.assign((const char*)payload + 2, plen);
+        }
+        if (path.empty()) {
+            ctl.errorReply(fd, t, TPLC_E_CTL_PAYLOAD,
+                           "no --freeze default and no path given", req);
+            return;
+        }
+        uint64_t cyc = prog->ctx().cycle_no;
+        std::string ferr;
+        if (!freeze_write(path, *prog, prog_state == PS_RUNNING,
+                          cyc, &ferr)) {
+            ctl.errorReply(fd, t, tplc::TPLC_E_HOST_RESOURCE, ferr.c_str(),
+                           req);
+            return;
+        }
+        audit(fd, "prog.freeze", path);
+        fprintf(stderr, "tether-plc: state frozen → %s "
+                "(%llu bytes blob, cycle %llu)\n", path.c_str(),
+                (unsigned long long)prog->blobSize(),
+                (unsigned long long)cyc);
         ctl.replyEmpty(fd, t, req);
     });
 
@@ -5661,6 +5940,20 @@ int main(int argc, char** argv) {
         ec_pumps.clear();
     }
 #endif
+    /* process-restart handoff: a clean shutdown leaves the final
+       state behind for a successor process — same content as a ctl
+       freeze, produced without needing one. Deliberately before the
+       PS_STOPPED overwrite so the flag records the live state.    */
+    if (!freeze_path.empty() && prog) {
+        std::string ferr;
+        if (freeze_write(freeze_path, *prog, prog_state == PS_RUNNING,
+                         prog->ctx().cycle_no, &ferr))
+            fprintf(stderr, "tether-plc: shutdown freeze → %s\n",
+                    freeze_path.c_str());
+        else
+            fprintf(stderr, "tether-plc: shutdown freeze failed: %s\n",
+                    ferr.c_str());
+    }
     /* final runbook state: a program that faulted stays "error" —
        auto-resume restores ERROR not RUNNING (doc 04 §7)           */
     const char* final_state = prog_state == PS_FAULT ? "error"

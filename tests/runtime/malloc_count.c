@@ -95,14 +95,22 @@ static void* report_fn(void* unused) {
     if (!path)
         return NULL;
     char buf[32];
+    char tmp[512];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
     for (;;) {
         int len = snprintf(buf, sizeof buf, "%lu\n",
                            atomic_load_explicit(&g_count, memory_order_relaxed));
-        int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        /* write-then-rename: a plain O_TRUNC rewrite every 100 ms
+           races the reader, which then snapshots a truncated count
+           and computes garbage deltas (observed: delta=-4490 on a
+           loaded box). rename(2) is atomic — the reader always sees
+           either the whole previous or the whole current value.  */
+        int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (fd >= 0) {
             ssize_t w = write(fd, buf, (size_t)len);
             (void)w;
             close(fd);
+            rename(tmp, path);
         }
         struct timespec ts = {0, 100000000};
         nanosleep(&ts, NULL);

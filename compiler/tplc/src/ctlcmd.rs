@@ -82,6 +82,15 @@ pub fn run(sock: &str, args: &[String]) -> i32 {
         "pkg" => op_code = op::PKG_LIST,
         "layout" => op_code = op::PROG_LAYOUT,
         "rollback" => op_code = op::PROG_ROLLBACK,
+        "freeze" => {
+            op_code = op::PROG_FREEZE;
+            if let Some(path) = arg {
+                let pb = path.as_bytes();
+                need!(pb.len() <= u16::MAX as usize, "freeze path too long");
+                pre.extend_from_slice(&(pb.len() as u16).to_le_bytes());
+                pre.extend_from_slice(pb);
+            }
+        }
         "reset" => {
             op_code = op::PROG_RESET;
             pre.push(if arg == Some("cold") { 0 } else { 1 });

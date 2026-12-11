@@ -252,16 +252,28 @@ int32_t Program::migrateFrom(const Program& old_prog,
                              const void* migrate_desc,
                              uint64_t migrate_desc_size,
                              TplcMigrateCtx* out_mctx) {
+    return migrateFromBlob(old_prog.blob(), old_prog.blobSize(),
+                           old_prog.desc().layout_hash,
+                           old_prog.desc().abi_version,
+                           migrate_desc, migrate_desc_size, out_mctx);
+}
+
+int32_t Program::migrateFromBlob(const void* old_blob,
+                                 uint64_t old_blob_size,
+                                 const uint8_t* old_layout_hash,
+                                 uint32_t old_abi_version,
+                                 const void* migrate_desc,
+                                 uint64_t migrate_desc_size,
+                                 TplcMigrateCtx* out_mctx) {
     if (!mod_->hasMigrate()) return TPLC_E_MIGRATE_LAYOUT;
 
     TplcMigrateCtx mctx;
     memset(&mctx, 0, sizeof mctx);
     mctx.new_prog = &ctx_;
-    mctx.old_blob = old_prog.blob();
-    mctx.old_blob_size = old_prog.blobSize();
-    memcpy(mctx.old_layout_hash,
-           old_prog.desc().layout_hash, 32);
-    mctx.old_abi_version = old_prog.desc().abi_version;
+    mctx.old_blob = old_blob;
+    mctx.old_blob_size = old_blob_size;
+    memcpy(mctx.old_layout_hash, old_layout_hash, 32);
+    mctx.old_abi_version = old_abi_version;
     mctx.migrate_desc = migrate_desc;
     mctx.migrate_desc_size = migrate_desc_size;
 

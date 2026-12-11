@@ -16,7 +16,8 @@ enum HostErr : int32_t {
     TPLC_E_HOST_SYM    = -301,   /* required dlsym missing           */
     TPLC_E_HOST_DESC   = -302,   /* descriptor failed validation     */
     TPLC_E_HOST_RANGE  = -303,   /* descriptor field out of range    */
-    TPLC_E_HOST_STATE  = -304    /* wrong lifecycle state            */
+    TPLC_E_HOST_STATE  = -304,   /* wrong lifecycle state            */
+    TPLC_E_HOST_RESOURCE = -305  /* file/IO resource failure         */
 };
 
 struct Status {

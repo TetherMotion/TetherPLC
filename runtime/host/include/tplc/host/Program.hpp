@@ -115,6 +115,16 @@ public:
                         const void* migrate_desc,
                         uint64_t migrate_desc_size,
                         TplcMigrateCtx* out_mctx = nullptr);
+    /* process-restart handoff: same migration, but the predecessor
+       state arrives as raw bytes out of a freeze file — the old
+       program object died with the previous process. */
+    int32_t migrateFromBlob(const void* old_blob,
+                            uint64_t old_blob_size,
+                            const uint8_t* old_layout_hash,
+                            uint32_t old_abi_version,
+                            const void* migrate_desc,
+                            uint64_t migrate_desc_size,
+                            TplcMigrateCtx* out_mctx = nullptr);
 
     /* Conformance hooks (tests only) */
     std::vector<uint8_t> snapshotBlob() const;
