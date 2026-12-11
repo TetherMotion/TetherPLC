@@ -89,7 +89,7 @@ readw() {
 }
 
 "$BUILD/tplc-image" create $IMG 64 64 >/dev/null
-"$WORK/v1.tplx" --image $IMG --ctl $CTL >"$WORK/rt.log" 2>&1 &
+"$WORK/v1.tplx" --image $IMG --packages "$WORK/pkg" --ctl $CTL >"$WORK/rt.log" 2>&1 &
 PLC=$!
 for i in $(seq 1 60); do [ -S "$CTL" ] && break; sleep 0.1; done
 [ -S "$CTL" ] || { bad "monolith boot"; echo "== $pass pass, $fail fail"; exit 1; }

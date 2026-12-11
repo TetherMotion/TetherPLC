@@ -38,7 +38,7 @@ trap cleanup EXIT
     || { bad "monolith build"; tail -5 "$W/build.log"; echo "== $pass pass, $fail fail"; exit 1; }
 
 "$BUILD/tplc-image" create "$IMG" 64 64 >/dev/null 2>&1
-"$W/sock.tplx" --image "$IMG" --ctl "$W/plc.ctl" \
+"$W/sock.tplx" --image "$IMG" --packages "$W/pkg" --ctl "$W/plc.ctl" \
     >"$W/plc.log" 2>&1 &
 PLC=$!
 sleep 1

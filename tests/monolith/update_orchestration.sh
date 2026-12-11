@@ -68,7 +68,7 @@ read_cnt() {
 }
 
 "$BUILD/tplc-image" create $IMG 64 64 >/dev/null
-"$WORK/v1.tplx" --image $IMG --ctl $CTL --freeze "$WORK/handoff.bin" \
+"$WORK/v1.tplx" --image $IMG --packages "$WORK/pkg" --ctl $CTL --freeze "$WORK/handoff.bin" \
     >"$WORK/rt1.log" 2>&1 &
 for i in $(seq 1 60); do [ -S "$CTL" ] && break; sleep 0.1; done
 [ -S "$CTL" ] || { bad "v1 boot"; echo "== $pass pass, $fail fail"; exit 1; }

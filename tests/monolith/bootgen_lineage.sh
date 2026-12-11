@@ -87,9 +87,9 @@ d1=$(readw 2)
 "$TPLC" ctl $CTL swap "$WORK/v2.tplc" >/dev/null 2>&1 \
     && ok "swap to v2 accepted" || bad "swap to v2"
 sleep 1
-[ -f "$WORK/pkg/bootgen.tplc" ] \
+ls "$WORK/pkg"/bootgen-*.tplc >/dev/null 2>&1 \
     && ok "bootgen mirror written on swap" \
-    || bad "bootgen mirror written on swap"
+    || { bad "bootgen mirror written on swap"; ls "$WORK/pkg" 2>/dev/null; }
 
 # --- crash: SIGKILL, no clean shutdown, no freeze --------------------
 kill -9 "$PLC" 2>/dev/null
@@ -118,9 +118,9 @@ exp=$((c2 * 2))
 "$TPLC" ctl $CTL stop >/dev/null 2>&1
 "$TPLC" ctl $CTL unload >/dev/null 2>&1
 sleep 0.3
-[ ! -f "$WORK/pkg/bootgen.tplc" ] \
-    && ok "unload drops the bootgen mirror" \
-    || bad "unload drops the bootgen mirror"
+ls "$WORK/pkg"/bootgen-*.tplc >/dev/null 2>&1 \
+    && bad "unload drops the bootgen mirror" \
+    || ok "unload drops the bootgen mirror"
 kill -9 "$PLC" 2>/dev/null; wait "$PLC" 2>/dev/null; PLC=
 rm -f "/dev/shm/tplc_bootgen_$$" $CTL
 

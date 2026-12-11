@@ -92,7 +92,7 @@ read_qw() {
 "$BUILD/tplc-image" create $IMG 64 64 >/dev/null
 
 # --- generation 1: v1 boots cold, counter climbs ---------------------
-"$WORK/v1.tplx" --image $IMG --ctl $CTL --freeze "$WORK/handoff.bin" \
+"$WORK/v1.tplx" --image $IMG --packages "$WORK/pkg" --ctl $CTL --freeze "$WORK/handoff.bin" \
     >"$WORK/rt1.log" 2>&1 &
 PLC=$!
 for i in $(seq 1 60); do [ -S "$CTL" ] && break; sleep 0.1; done
@@ -132,7 +132,7 @@ grep -q "shutdown freeze" "$WORK/rt1.log" \
 "$BUILD/tplc-image" create $IMG 64 64 >/dev/null
 
 # --- generation 2: SAME binary resumes — byte-copy handoff -----------
-"$WORK/v1.tplx" --image $IMG --ctl $CTL --freeze "$WORK/handoff.bin" \
+"$WORK/v1.tplx" --image $IMG --packages "$WORK/pkg" --ctl $CTL --freeze "$WORK/handoff.bin" \
     --resume "$WORK/handoff.bin" >"$WORK/rt2.log" 2>&1 &
 PLC=$!
 for i in $(seq 1 60); do [ -S "$CTL" ] && break; sleep 0.1; done
@@ -164,7 +164,7 @@ kill "$PLC" 2>/dev/null; sleep 0.5; PLC=
 # --- generation 3: v2 resumes across a LAYOUT CHANGE -----------------
 "$BUILD/tplc-image" unlink $IMG >/dev/null 2>&1
 "$BUILD/tplc-image" create $IMG 64 64 >/dev/null
-"$WORK/v2.tplx" --image $IMG --ctl $CTL --freeze "$WORK/handoff.bin" \
+"$WORK/v2.tplx" --image $IMG --packages "$WORK/pkg" --ctl $CTL --freeze "$WORK/handoff.bin" \
     --resume "$WORK/handoff.bin" >"$WORK/rt3.log" 2>&1 &
 PLC=$!
 for i in $(seq 1 60); do [ -S "$CTL" ] && break; sleep 0.1; done
@@ -183,7 +183,7 @@ kill "$PLC" 2>/dev/null; sleep 0.5; PLC=
 # --- corrupt freeze + --resume-required = rollback signal ------------
 cp "$WORK/handoff.bin" "$WORK/corrupt.bin"
 printf 'X' | dd of="$WORK/corrupt.bin" bs=1 seek=120 count=1 conv=notrunc 2>/dev/null
-"$WORK/v1.tplx" --image $IMG --ctl $WORK/x.ctl \
+"$WORK/v1.tplx" --image $IMG --packages "$WORK/pkg" --ctl $WORK/x.ctl \
     --resume-required "$WORK/corrupt.bin" >"$WORK/rt4.log" 2>&1 &
 PLC=$!
 sleep 1.5
@@ -197,7 +197,7 @@ fi
 PLC=
 
 # lenient mode with the same corrupt file must boot fresh instead
-"$WORK/v1.tplx" --image $IMG --ctl $CTL \
+"$WORK/v1.tplx" --image $IMG --packages "$WORK/pkg" --ctl $CTL \
     --resume "$WORK/corrupt.bin" >"$WORK/rt5.log" 2>&1 &
 PLC=$!
 for i in $(seq 1 60); do [ -S "$CTL" ] && break; sleep 0.1; done

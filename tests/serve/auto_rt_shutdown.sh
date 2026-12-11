@@ -35,7 +35,7 @@ cleanup() {
     # Give serve's own shutdown path a moment before the fallback sweep.
     sleep 0.5
     pkill -f "$W" 2>/dev/null || true
-    rm -rf "$W"
+    [ -z "${KEEP:-}" ] && rm -rf "$W"
 }
 trap cleanup EXIT
 
@@ -145,28 +145,44 @@ HELPER_PIDS=$(pgrep -P "$PLC_PID" | tr '\n' ' ' || true)
 # runtime to apply the new map and must come back RUNNING — a --stopped
 # replacement leaves MAIN idle while the bus is still exchanging.
 python3 - "$PORT" <<'PY'
-import base64, struct, sys, time
+import base64, socket, struct, sys, time
 sys.path.insert(0, "tests/serve")
 from ws_client import WS
 
 ws = WS(int(sys.argv[1]))
+ws.s.settimeout(8)
 
 def ctl(op, payload=b""):
-    req = int(time.time() * 1000) & 0xffffffff
-    frame = struct.pack("<HHIQ", op, 0, len(payload), req) + payload
-    ws.send(frame, op=0x2)
-    while True:
-        o, pl = ws.recv()
-        if o != 0x2 or len(pl) < 16:
+    # restart-tolerant: the map-drift restart can drop an in-flight
+    # reply — PROG_START/PROG_STATUS are idempotent, so retry the
+    # exchange instead of blocking on a reply that never comes
+    last_err = None
+    for _attempt in range(5):
+        req = (int(time.time() * 1000) + _attempt) & 0xffffffff
+        frame = struct.pack("<HHIQ", op, 0, len(payload), req) + payload
+        try:
+            ws.send(frame, op=0x2)
+            deadline = time.time() + 8
+            while time.time() < deadline:
+                try:
+                    o, pl = ws.recv()
+                except (socket.timeout, TimeoutError):
+                    break
+                if o != 0x2 or len(pl) < 16:
+                    continue
+                t, fl, ln = struct.unpack("<HHI", pl[:8])
+                rid = struct.unpack("<Q", pl[8:16])[0]
+                if rid != req:
+                    continue
+                body = pl[16:16 + ln]
+                if fl & 0x8000:
+                    raise RuntimeError(body.decode(errors="replace"))
+                return t, body
+        except (socket.timeout, TimeoutError, EOFError, BrokenPipeError,
+                ConnectionResetError) as e:
+            last_err = e
             continue
-        t, fl, ln = struct.unpack("<HHI", pl[:8])
-        rid = struct.unpack("<Q", pl[8:16])[0]
-        if rid != req:
-            continue
-        body = pl[16:16 + ln]
-        if fl & 0x8000:
-            raise RuntimeError(body.decode(errors="replace"))
-        return t, body
+    raise RuntimeError(f"ctl op {op:#x} never completed: {last_err}")
 
 def prog_state():
     _, pl = ctl(0x0307)          # PROG_STATUS; state byte at offset 80

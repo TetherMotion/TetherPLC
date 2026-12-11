@@ -168,6 +168,32 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (packages_dir.empty()) packages_dir = "packages";
+    /* The embedded package's content hash is this artifact's identity.
+       Bootgen lineage files are namespaced by it so independent
+       monoliths sharing a packages dir never adopt each other's
+       deployed generation, and a runtime-updated artifact (new
+       embedded hash) naturally ignores the predecessor's lineage. */
+    uint8_t embedded_pkg_hash[32] = {};
+    bool have_embedded_hash = false;
+    if (static_boot) {
+        const auto span = tplc::embeddedPackageSpan();
+        if (span.data) {
+            auto epkg = tplc::Package::parse(span.data, span.size);
+            if (epkg.ok()) {
+                memcpy(embedded_pkg_hash, epkg.value.header().content_hash, 32);
+                have_embedded_hash = true;
+            }
+        }
+    }
+    auto bootgen_path = [&]() -> std::string {
+        if (!have_embedded_hash)
+            return packages_dir + "/bootgen.tplc";
+        char hex[9];
+        for (int i = 0; i < 4; i++)
+            snprintf(hex + i * 2, 3, "%02x", embedded_pkg_hash[i]);
+        hex[8] = 0;
+        return packages_dir + "/bootgen-" + hex + ".tplc";
+    };
     if (ctl_path.empty()) ctl_path = image_path + ".ctl";
     const bool ctl_enabled = (ctl_path != "none");
 
@@ -306,8 +332,13 @@ int main(int argc, char** argv) {
        is always a bootable generation.  Dynamic --package boots are
        unaffected: generation bookkeeping there is the deploy tool's
        explicit artifact management. */
+    /* self-managed = static binary without an operator-supplied
+       --package. Captured BEFORE the bootgen override mutates
+       package_path — a bootgen-recovered boot is still a
+       self-managed deployment and must keep mirroring its lineage. */
+    const bool bootgen_self_managed = static_boot && package_path.empty();
     if (package_path.empty() && static_boot) {
-        const std::string bootgen = packages_dir + "/bootgen.tplc";
+        const std::string bootgen = bootgen_path();
         if (FILE* probe = fopen(bootgen.c_str(), "rb")) {
             fclose(probe);
             /* probe first: a corrupt/half-written mirror must fall
@@ -2403,7 +2434,7 @@ int main(int argc, char** argv) {
         unload_program();
         /* an intentionally empty plc recovers empty — drop the
            bootgen lineage mirror with the program */
-        ::unlink((packages_dir + "/bootgen.tplc").c_str());
+        ::unlink(bootgen_path().c_str());
         mgmt_epoch++;
         emit_transition(PS_STOPPED, PS_EMPTY, 0);
         TplcCtlProgStateChange sc{PS_STOPPED, PS_EMPTY, 0};
@@ -2441,9 +2472,16 @@ int main(int argc, char** argv) {
        Best-effort — the in-memory online change is already committed;
        a mirror failure degrades crash recovery to the embedded
        artifact and is worth a loud warning, never a failed swap. */
+    /* Only monolith-self-managed deployments mirror: a static binary
+       booted without an explicit --package owns its generation
+       lineage itself. Dynamic boots leave generation bookkeeping to
+       the operator/deploy tooling that owns the artifact flow —
+       writing bootgen there would be pure pollution. */
+    const bool bootgen_active = bootgen_self_managed;
     auto bootgen_mirror = [&](const std::string& src) {
+        if (!bootgen_active) return;
         mkdir(packages_dir.c_str(), 0755);
-        const std::string dst = packages_dir + "/bootgen.tplc";
+        const std::string dst = bootgen_path();
         const std::string staging = dst + ".tmp";
         std::error_code ec;
         std::filesystem::copy_file(src, staging,

@@ -49,7 +49,7 @@ EOF
     || { bad "monolith build"; tail -5 "$W/build.log"; echo "== $pass pass, $fail fail"; exit 1; }
 
 "$BUILD/tplc-image" create "$IMG" 64 64 >/dev/null 2>&1
-"$W/fileio.tplx" --image "$IMG" --ctl "$W/plc.ctl" --simdir "$W/sim" \
+"$W/fileio.tplx" --image "$IMG" --packages "$W/pkg" --ctl "$W/plc.ctl" --simdir "$W/sim" \
     >"$W/run.log" 2>&1 &
 PLC=$!
 sleep 1.5
