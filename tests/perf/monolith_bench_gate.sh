@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# monolith_bench_gate.sh — compile-time budget gate for monolithic
+# builds (debug compiler, this-machine baselines):
+#
+#   trivial monolith, cache-miss : <= 650 ms wall   (measured ~270-310)
+#   cache-hit re-publish         : <= 100 ms wall   (measured ~20-30)
+#   monolith increment vs package: <= 500 ms        (measured ~180)
+#
+# The budgets encode the architecture invariant: project builds never
+# recompile runtime C++ — the only added cost is the final link. A
+# regression here means someone broke the runtime-core reuse or the
+# monolith cache key. Not a jitter-microbenchmark: medians of 3.
+set -u
+cd "$(dirname "$0")/../.."
+
+TPLCC=${TPLCC:-./compiler/target/debug/tplcc}
+pass=0; fail=0
+ok()  { echo "PASS $1"; pass=$((pass+1)); }
+bad() { echo "FAIL $1"; fail=$((fail+1)); }
+
+[ -x "$TPLCC" ] || { echo "SKIP: no tplcc"; exit 77; }
+[ -f build/runtime-core/manifest.json ] \
+    || { echo "SKIP: no runtime-core (make_runtime_core.py)"; exit 77; }
+command -v python3 >/dev/null || { echo "SKIP: no python3"; exit 77; }
+
+W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
+cp tests/perf/compile/trivial.st "$W/v.st"
+
+python3 - "$TPLCC" "$W" <<'PY'
+import subprocess, sys, time, statistics
+
+tplcc, w = sys.argv[1], sys.argv[2]
+src = f"{w}/v.st"
+
+def build(out, monolith):
+    t = time.perf_counter()
+    args = [tplcc, "build", src, "-o", out] + (["--monolith"] if monolith else [])
+    r = subprocess.run(args, capture_output=True)
+    ms = (time.perf_counter() - t) * 1000.0
+    if r.returncode != 0:
+        print(f"FAIL build failed: {r.stderr.decode()[:200]}")
+        sys.exit(1)
+    return ms
+
+# warm the compile caches so we measure steady-state, not first-touch
+build(f"{w}/warm.tplc", False)
+build(f"{w}/warm.tplx", True)
+
+# cache-hit republish: same input twice in a row
+hits = [build(f"{w}/hit{i}.tplx", True) for i in range(3)]
+hit_med = statistics.median(hits)
+
+# cache-miss: mutate a comment each round — same logic, new content hash
+misses = []
+pkg = []
+for i in range(3):
+    with open(src, "w") as f:
+        f.write(open(f"tests/perf/compile/trivial.st").read() + f"\n// v{i}\n")
+    misses.append(build(f"{w}/m{i}.tplx", True))
+    pkg.append(build(f"{w}/p{i}.tplc", False))
+miss_med = statistics.median(misses)
+pkg_med = statistics.median(pkg)
+incr = miss_med - pkg_med
+
+print(f"cache-hit median   {hit_med:7.1f} ms   (budget 100)")
+print(f"cache-miss median  {miss_med:7.1f} ms   (budget 650)")
+print(f"package median     {pkg_med:7.1f} ms")
+print(f"monolith increment {incr:7.1f} ms   (budget 500)")
+
+fails = []
+if hit_med > 100: fails.append(f"cache-hit {hit_med:.0f}ms > 100ms")
+if miss_med > 650: fails.append(f"cache-miss {miss_med:.0f}ms > 650ms")
+if incr > 500: fails.append(f"increment {incr:.0f}ms > 500ms")
+if fails:
+    for f in fails: print(f"FAIL {f}")
+    sys.exit(1)
+print("PASS all compile-time budgets met")
+PY
+rc=$?
+[ $rc -eq 0 ] && ok "monolith compile-time budgets" || bad "monolith compile-time budgets"
+
+echo "== $pass pass, $fail fail"
+[ "$fail" -eq 0 ]

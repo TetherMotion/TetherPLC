@@ -2144,6 +2144,15 @@ if(NOT CMAKE_CROSSCOMPILING)
   set_tests_properties(sim_determinism PROPERTIES
     SKIP_RETURN_CODE 77 TIMEOUT 300 RESOURCE_LOCK plc_scan)
 
+  # monolith compile-time budgets: the architecture invariant is that
+  # project builds never recompile runtime C++ — gate the link increment
+  add_test(NAME monolith_compile_time_gate
+    COMMAND ${CMAKE_COMMAND} -E env
+      "BUILD=$<TARGET_FILE_DIR:tether-plc>"
+      bash ${CMAKE_SOURCE_DIR}/tests/perf/monolith_bench_gate.sh)
+  set_tests_properties(monolith_compile_time_gate PROPERTIES
+    SKIP_RETURN_CODE 77 TIMEOUT 300)
+
   # GPL quarantine scan (doc 14 §3/§4): no oracle coupling may reach
   # shipped paths
   # monolithic static-executable proofs: protocol traffic through the
