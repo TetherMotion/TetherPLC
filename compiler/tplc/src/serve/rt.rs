@@ -68,6 +68,11 @@ pub(crate) struct RtSup {
     /// Serve is shutting down — the supervisor must not respawn while
     /// stop_runtime is reaping the current child.
     pub stopping: bool,
+    /// The next spawn must leave the program RUNNING.  Set when a
+    /// PROG_START-triggered deploy-map drift forces a runtime restart:
+    /// the user just asked the program to run, so the replacement
+    /// runtime must not come back `--stopped`.
+    pub run_after_spawn: bool,
 }
 
 impl Default for RtSup {
@@ -88,6 +93,7 @@ impl Default for RtSup {
             spawned_at: None,
             bridge_disabled: false,
             stopping: false,
+            run_after_spawn: false,
         }
     }
 }
@@ -144,8 +150,20 @@ fn boot_pkg(cfg: &ServeCfg) -> Option<Vec<u8>> {
 /// Before the first explicit deploy, automatic builds may bootstrap a
 /// runtime so the ctl endpoint exists — but they must not become a
 /// running program merely because that runtime process was respawned.
-fn boot_extra_args(cfg: &ServeCfg, spawned_once: bool) -> Vec<String> {
-    if spawned_once && cfg.deployed_pkg.lock().unwrap().is_some() {
+fn boot_extra_args(cfg: &ServeCfg, spawned_once: bool, run_after_spawn: bool) -> Vec<String> {
+    boot_extra_args_for(
+        spawned_once,
+        cfg.deployed_pkg.lock().unwrap().is_some(),
+        run_after_spawn,
+    )
+}
+
+fn boot_extra_args_for(
+    spawned_once: bool,
+    deployed: bool,
+    run_after_spawn: bool,
+) -> Vec<String> {
+    if run_after_spawn || (spawned_once && deployed) {
         Vec::new()
     } else {
         vec!["--stopped".to_string()]
@@ -259,6 +277,7 @@ pub(crate) fn stop_runtime(cfg: &ServeCfg) {
     let owned = {
         let mut st = cfg.rt.lock().unwrap();
         st.stopping = true;
+        st.run_after_spawn = false;
         st.next_spawn = Instant::now() + Duration::from_secs(3600);
         st.child.take().map(|c| {
             let is_bridge = st.child_is_bridge;
@@ -481,6 +500,10 @@ fn tick(
                         "tplc serve: deploy map changed — restarting \
                          runtime to apply the new I/O bindings"
                     );
+                    /* map_dirty is set by a successful PROG_START — the
+                       user just asked the program to run.  The map-driven
+                       restart must not silently leave it stopped. */
+                    st.run_after_spawn = true;
                     begin_graceful_stop(&mut st);
                 }
             }
@@ -532,13 +555,14 @@ fn tick(
             if let Some(bridge) = tools.find("tether-plc-bridge") {
                 let map_path = cfg.simdir.join("deploy.map");
                 if std::fs::write(&map_path, map_text.as_bytes()).is_ok() {
-                    let extra: Vec<String> = boot_extra_args(cfg, st.spawned_once);
+                    let extra: Vec<String> = boot_extra_args(cfg, st.spawned_once, st.run_after_spawn);
                     match spawn_bridge(
                         tools, &bridge, image, &map_path, &cfg.simdir,
                         pkg_file, &cfg.ctl_sock, &extra, cwd.as_deref(),
                     ) {
                         Ok(c) => {
                             st.spawned_once = true;
+                            st.run_after_spawn = false;
                             st.child = Some(c);
                             st.child_is_bridge = true;
                             st.spawned_map_hash = map_hash(&map_text);
@@ -572,10 +596,11 @@ fn tick(
             }
             return;
         }
-        let extra: Vec<String> = boot_extra_args(cfg, st.spawned_once);
+        let extra: Vec<String> = boot_extra_args(cfg, st.spawned_once, st.run_after_spawn);
         match crate::run::spawn_rt(tools, image, pkg_file, &cfg.ctl_sock, &extra, cwd.as_deref()) {
             Ok(c) => {
                 st.spawned_once = true;
+                st.run_after_spawn = false;
                 st.child = Some(c);
                 st.child_is_bridge = false;
                 st.spawned_map_hash = 0;
@@ -594,5 +619,23 @@ fn tick(
                 st.next_spawn = now + backoff(st.crashes + 1);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn map_restart_keeps_the_program_running() {
+        /* first boot: bootstrap runtime stays stopped */
+        assert_eq!(boot_extra_args_for(false, false, false), vec!["--stopped"]);
+        /* auto-built runtime respawn without an explicit deploy: stopped */
+        assert_eq!(boot_extra_args_for(true, false, false), vec!["--stopped"]);
+        /* explicitly deployed package: run */
+        assert!(boot_extra_args_for(true, true, false).is_empty());
+        /* PROG_START-triggered map drift: the user asked to run */
+        assert!(boot_extra_args_for(true, false, true).is_empty());
+        assert!(boot_extra_args_for(false, false, true).is_empty());
     }
 }

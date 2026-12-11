@@ -871,6 +871,7 @@ pub(crate) fn bus_artifact_entries(cfg: &ServeCfg) -> Vec<serde_json::Value> {
             "port": b.port,
             "iface": b.iface,
             "hz": b.hz,
+            "enabled": b.enabled,
             "configured": true,
             "topology": rd(".topology"),
             "fleet": rd(".fleet"),
@@ -882,7 +883,23 @@ pub(crate) fn bus_artifact_entries(cfg: &ServeCfg) -> Vec<serde_json::Value> {
             if let Some(st) = state {
                 m.insert("state".into(), st);
             }
-            m.insert("wire".into(), serde_json::Value::String(health.into()));
+            if b.kind == "raw" {
+                /* No serve child exists for a raw bus — the pump thread
+                   lives inside tether-plc.  Derive `running` from the
+                   fresh in-process .state heartbeat so GET /bus agrees
+                   with bus_list and the physical wire, instead of
+                   reporting "stopped" while the PLC is exchanging. */
+                m.insert("inprocess".into(), serde_json::json!(true));
+                if !b.enabled {
+                    m.insert("running".into(), serde_json::json!(false));
+                    m.insert("wire".into(), serde_json::json!("disabled"));
+                } else {
+                    m.insert("running".into(), serde_json::json!(health == "live"));
+                    m.insert("wire".into(), serde_json::Value::String(health.into()));
+                }
+            } else {
+                m.insert("wire".into(), serde_json::Value::String(health.into()));
+            }
         }
         out.push(e);
     }
@@ -1178,6 +1195,45 @@ mod tests {
         assert_eq!(cfg_e["configured"], true);
         assert_eq!(cfg_e["topology"], serde_json::Value::Null);
     }
+
+    #[test]
+    fn raw_inprocess_bus_uses_live_state_heartbeat() {
+        let (cfg, dir) = test_cfg();
+        do_bus_save(
+            &cfg,
+            &serde_json::json!({"name": "cell1", "kind": "raw", "iface": "eth0"}),
+        )
+        .unwrap();
+        let bdir = dir.join("cell1");
+        std::fs::create_dir_all(&bdir).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        std::fs::write(
+            bdir.join(".state"),
+            format!(
+                "{{\"v\":1,\"ts\":{now},\"cycles\":7,\"errors\":0,\"hz\":0,\
+                 \"inprocess\":true,\"link\":true,\"endpoints\":[]}}"
+            ),
+        )
+        .unwrap();
+
+        let entries = bus_artifact_entries(&cfg);
+        let e = entries.iter().find(|e| e["name"] == "cell1").unwrap();
+        assert_eq!(e["running"], true);
+        assert_eq!(e["wire"], "live");
+        assert_eq!(e["inprocess"], true);
+
+        /* disabled is the persistent bus_stop gate — a stale/live
+           artifact must not make a stopped bus look running */
+        do_bus_stop(&cfg, &serde_json::json!({"name": "cell1"})).unwrap();
+        let entries = bus_artifact_entries(&cfg);
+        let e = entries.iter().find(|e| e["name"] == "cell1").unwrap();
+        assert_eq!(e["running"], false);
+        assert_eq!(e["wire"], "disabled");
+    }
+
     #[test]
     fn exited_bus_surfaces_pump_log_tail() {
         let (cfg, dir) = test_cfg();

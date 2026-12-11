@@ -119,6 +119,93 @@ echo "PASS deploy.map file transport is live"
 HELPER_PIDS=$(pgrep -P "$PLC_PID" | tr '\n' ' ' || true)
 [ -n "$HELPER_PIDS" ] && echo "PASS runtime helpers present: $HELPER_PIDS"
 
+# Start the program, then change the deploy map and start it again
+# through /ws.  PROG_START sets map_dirty; the supervisor restarts the
+# runtime to apply the new map and must come back RUNNING — a --stopped
+# replacement leaves MAIN idle while the bus is still exchanging.
+python3 - "$PORT" <<'PY'
+import base64, struct, sys, time
+sys.path.insert(0, "tests/serve")
+from ws_client import WS
+
+ws = WS(int(sys.argv[1]))
+
+def ctl(op, payload=b""):
+    req = int(time.time() * 1000) & 0xffffffff
+    frame = struct.pack("<HHIQ", op, 0, len(payload), req) + payload
+    ws.send(frame, op=0x2)
+    while True:
+        o, pl = ws.recv()
+        if o != 0x2 or len(pl) < 16:
+            continue
+        t, fl, ln = struct.unpack("<HHI", pl[:8])
+        rid = struct.unpack("<Q", pl[8:16])[0]
+        if rid != req:
+            continue
+        body = pl[16:16 + ln]
+        if fl & 0x8000:
+            raise RuntimeError(body.decode(errors="replace"))
+        return t, body
+
+def prog_state():
+    _, pl = ctl(0x0307)          # PROG_STATUS; state byte at offset 80
+    return pl[80] if len(pl) > 80 else -1
+
+ctl(0x0302)                      # PROG_START on the initial map
+for _ in range(100):
+    if prog_state() == 1:
+        break
+    time.sleep(0.1)
+assert prog_state() == 1, f"program did not start: {prog_state()}"
+
+src = "PROGRAM Main\nEND_PROGRAM\n"
+d = ws.meta("compile", {"build": True, "files": [{"name": "main.st", "content": src}]})
+assert d["compile"]["ok"] is True, d["compile"]
+pkg = base64.b64decode(d["package"])
+map_text = (
+    "image in 1 out 1\n"
+    "in off=0 size=1 key=sim_in2\n"
+    "out off=0 size=1 key=sim_out safe=zero\n"
+)
+d = ws.meta("pkgmap", {"package": base64.b64encode(pkg).decode(), "map": map_text})
+assert d.get("package"), d
+
+ctl(0x0303)                      # PROG_STOP
+for _ in range(100):
+    if prog_state() == 0:
+        break
+    time.sleep(0.1)
+ctl(0x0302)                      # PROG_START → map_dirty + drift restart
+print("PASS map-change start accepted")
+PY
+[ $? -eq 0 ] || { echo "FAIL: map-change restart phase"; cat "$W/serve.log"; exit 1; }
+
+OLD_BRIDGE=$BRIDGE_PID
+for _ in $(seq 1 100); do
+    NEW_BRIDGE=$(pgrep -f "tether-plc-bridge .*--map $SIM/deploy.map" | head -n1 || true)
+    if [ -n "$NEW_BRIDGE" ] && [ "$NEW_BRIDGE" != "$OLD_BRIDGE" ]; then
+        BRIDGE_PID=$NEW_BRIDGE
+        break
+    fi
+    sleep 0.1
+done
+[ -n "$BRIDGE_PID" ] && [ "$BRIDGE_PID" != "$OLD_BRIDGE" ] \
+    || { echo "FAIL: map-change did not restart the bridge"; cat "$W/serve.log"; exit 1; }
+for _ in $(seq 1 100); do
+    PLC_PID=$(pgrep -P "$BRIDGE_PID" -f "tether-plc --image" | head -n1 || true)
+    [ -n "$PLC_PID" ] && break
+    sleep 0.1
+done
+[ -n "$PLC_PID" ] || { echo "FAIL: restarted bridge has no plc child"; cat "$W/serve.log"; exit 1; }
+HELPER_PIDS=$(pgrep -P "$PLC_PID" | tr '\n' ' ' || true)
+for _ in $(seq 1 100); do
+    "$TPLC" ctl "$CTL" prog 2>/dev/null | grep -q "state running" && break
+    sleep 0.1
+done
+"$TPLC" ctl "$CTL" prog 2>/dev/null | grep -q "state running" \
+    || { echo "FAIL: map-change restart left the program stopped"; "$TPLC" ctl "$CTL" prog || true; exit 1; }
+echo "PASS map-change restart kept the program running (pid $PLC_PID)"
+
 kill -TERM "$SRV_PID"
 for _ in $(seq 1 100); do
     kill -0 "$SRV_PID" 2>/dev/null || break
