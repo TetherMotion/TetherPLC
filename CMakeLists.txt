@@ -76,6 +76,7 @@ add_library(tplc_host STATIC
   runtime/host/src/OpcUaShimService.cpp
   runtime/host/src/EipService.cpp
   runtime/host/src/Iec61850Service.cpp
+  runtime/host/src/Iec61850ShimService.cpp
   runtime/host/src/MqttService.cpp
   runtime/host/src/MqttShimService.cpp
   runtime/host/src/OcppService.cpp
@@ -410,10 +411,24 @@ if(TPLC_ENABLE_OPCUA AND TPLC_OPEN62541_INCLUDE_DIR AND TPLC_OPEN62541_LIBRARY)
   target_link_libraries(tplc-uaad PRIVATE ${TPLC_OPEN62541_LIBRARY})
 endif()
 
+# tplc-mmsd — out-of-sandbox IEC 61850 MMS helper (libiec61850).
+if(TARGET iec61850)
+  add_executable(tplc-mmsd runtime/mmsd/mmsd_main.cpp
+    runtime/host/src/Iec61850Service.cpp)
+  target_include_directories(tplc-mmsd PRIVATE
+    ${CMAKE_SOURCE_DIR}/runtime/mmsd
+    ${CMAKE_SOURCE_DIR}/runtime/host/include
+    ${CMAKE_SOURCE_DIR}/include
+    ${TPLC_IEC61850_INCDIRS})
+  target_compile_definitions(tplc-mmsd PRIVATE TPLC_HAVE_IEC61850)
+  target_compile_features(tplc-mmsd PRIVATE cxx_std_20)
+  target_link_libraries(tplc-mmsd PRIVATE iec61850)
+endif()
+
 add_executable(tether-plc runtime/tether-plc/main.cpp runtime/tether-plc/support.cpp
   runtime/netd/netd_spawn.cpp runtime/mqttd/mqttd_spawn.cpp
   runtime/modbusd/modbusd_spawn.cpp runtime/sockd/sockd_spawn.cpp
-  runtime/uaad/uaad_spawn.cpp)
+  runtime/uaad/uaad_spawn.cpp runtime/mmsd/mmsd_spawn.cpp)
 target_link_libraries(tether-plc PRIVATE tplc_host tplc_image tplc_pkg)
 # In-process EtherCAT master (scan-aligned pump thread).  The whole
 # Tether-facing surface is confined to runtime/ecmaster — main.cpp only

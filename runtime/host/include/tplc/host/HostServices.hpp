@@ -28,6 +28,7 @@
 #include <tplc/host/PathService.hpp>
 #include <tplc/host/FtpService.hpp>
 #include <tplc/host/Iec61850Service.hpp>
+#include <tplc/host/Iec61850ShimService.hpp>
 #include <tplc/host/Iec870Service.hpp>
 #include <tplc/host/ModbusService.hpp>
 #include <tplc/host/ModbusShimService.hpp>
@@ -71,7 +72,8 @@ public:
                                      const void* args, uint32_t len)>;
 
     explicit HostServices(uint32_t caps, int netd_fd = -1,
-                          int mqttd_fd = -1, int modbusd_fd = -1, int sockd_fd = -1, int uaad_fd = -1);
+                          int mqttd_fd = -1, int modbusd_fd = -1, int sockd_fd = -1, int uaad_fd = -1,
+                          int mmsd_fd = -1);
 
     TplcServices& table() { return svc_; }
     /* by-name symbol access: the loaded program attaches its
@@ -166,6 +168,7 @@ private:
     EipService    eip_;
     /* IEC 61850 MMS client; inert when built without libiec61850. */
     Iec61850Service iec61850_;
+    std::unique_ptr<Iec61850ShimService> iec61850_shim_;
     /* MQTT client; inert when built without libpaho-mqtt3c.  When a
        live mqttd helper control fd is passed in, the shim forwards
        the vtable out-of-sandbox and the in-process service is the

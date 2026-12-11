@@ -21,7 +21,8 @@ static uint64_t host_steady_ns(void* p) {
 }
 
 HostServices::HostServices(uint32_t caps, int netd_fd, int mqttd_fd,
-                           int modbusd_fd, int sockd_fd, int uaad_fd)
+                           int modbusd_fd, int sockd_fd, int uaad_fd,
+                           int mmsd_fd)
     : rtmon_(&host_steady_ns, this), modbus_(&host_steady_ns, this),
       sacn_(&host_steady_ns, this), bacnet_(&host_steady_ns, this),
       pjlink_(&host_steady_ns, this), s7_(&host_steady_ns, this),
@@ -70,6 +71,10 @@ HostServices::HostServices(uint32_t caps, int netd_fd, int mqttd_fd,
     if (uaad_fd >= 0) {
         /* out-of-sandbox OPC UA: the shim owns the fd. */
         opcua_shim_ = std::make_unique<OpcUaShimService>(uaad_fd);
+    }
+    if (mmsd_fd >= 0) {
+        /* out-of-sandbox IEC 61850 MMS: the shim owns the fd. */
+        iec61850_shim_ = std::make_unique<Iec61850ShimService>(mmsd_fd);
     }
     ads_.setNet(net_shim_ ? &net_shim_->table() : &net_.table());
     ocpp_.setWs(http_.active() ? &http_.wsTable() : nullptr);
@@ -229,6 +234,8 @@ void* HostServices::getService(const char* name, uint32_t len) {
     }
     if (len == 12 && memcmp(name, "tplc-iec61850", 12) == 0) {
         /* IEC 61850 MMS client: only when built with libiec61850. */
+        if (iec61850_shim_)
+            return const_cast<TplcIec61850Service*>(&iec61850_shim_->table());
         if (iec61850_.active())
             return const_cast<TplcIec61850Service*>(&iec61850_.table());
         return nullptr;
