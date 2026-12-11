@@ -67,10 +67,7 @@ fn compile_archive(src: &Path, out: &Path) -> Result<(), String> {
         .output()
         .map_err(|e| format!("rustc for tplc-rt: {e}"))?;
     if !rc.status.success() {
-        return Err(format!(
-            "rt build: {}",
-            String::from_utf8_lossy(&rc.stderr)
-        ));
+        return Err(format!("rt build: {}", String::from_utf8_lossy(&rc.stderr)));
     }
     Ok(())
 }

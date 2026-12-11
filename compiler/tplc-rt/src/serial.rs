@@ -48,7 +48,8 @@ pub(crate) const SERERR_PARAM: u32 = 1;
 pub(crate) const SERERR_NOSERVICE: u32 = 2;
 pub(crate) const SERERR_TIMEOUT: u32 = 5;
 
-pub(crate) type FSerOpen = unsafe extern "C" fn(*const u8, *const u8, u32, u8, u8, u8, u32, *mut u32) -> i32;
+pub(crate) type FSerOpen =
+    unsafe extern "C" fn(*const u8, *const u8, u32, u8, u8, u8, u32, *mut u32) -> i32;
 pub(crate) type FSerWrite = unsafe extern "C" fn(*const u8, u32, *const u8, u32, *mut u32) -> i32;
 pub(crate) type FSerRead = unsafe extern "C" fn(*const u8, u32, *mut u8, u32, *mut u32) -> i32;
 pub(crate) type FSerFlush = unsafe extern "C" fn(*const u8, u32, u8) -> i32;
@@ -213,8 +214,14 @@ pub unsafe extern "C" fn __tplc_rt_FB_Serial(this: *mut u8, ctx: *mut u8) -> i32
                 &mut done,
             ) {
                 0 => {
-                    crate::bytes_to_sunits(this, SE_DATA_LEN, SE_DATA,
-                                           256, data.as_ptr(), done as usize);
+                    crate::bytes_to_sunits(
+                        this,
+                        SE_DATA_LEN,
+                        SE_DATA,
+                        256,
+                        data.as_ptr(),
+                        done as usize,
+                    );
                     wu32(this.add(SE_DLEN), done);
                     ser_done(this, done as i32);
                 }

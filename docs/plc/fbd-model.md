@@ -153,8 +153,13 @@ diags}`). Shared plumbing lives in `tplc-mir`: `diag::{Diag,Severity}`
   arith/comparison/SEL-IN/MUX-IN want ANY_NUM, shifts and MUX.K want
   ANY_INT, SEL.G wants BOOL; EQ/NE accept same-class pairs; out-of-class
   operands → FBD009.
-- `params` literals parse `T#…`, based ints (`16#FF`), typed prefixes
-  (`INT#5`), reals, bools, `'strings'`; bad literals → FBD006/PARSE.
+- `params` literals parse `T#…`/`TIME#…` durations, based ints
+  (`16#FF`), typed prefixes (`INT#5`), reals, bools, `'strings'`; bad
+  literals → FBD006/PARSE. In graphical pin-parameter fields the TIME
+  prefix is optional and the duration parser is forgiving: `3s`,
+  `500ms`, `1.5s`, `1h30m`, `1h 30m`, `2 minutes`, uppercase units, and
+  ISO-style `PT3S` all lower to nanoseconds. Duration parse errors name
+  the accepted forms.
 - Jumps to existing labels report UNSUPPORTED (mir has no goto);
   nonexistent labels → FBD011. `return` markers emit `Return` after
   their network's work. Ladder networks lower through

@@ -40,9 +40,13 @@ pub(crate) fn ctl_hello(s: &mut std::os::unix::net::UnixStream, name: &str) -> b
 
 /// SET_NOTIFY with the all-events mask; drains the ack.
 pub(crate) fn ctl_notify_all(s: &mut std::os::unix::net::UnixStream) -> bool {
-    if s
-        .write_all(&ctl_frame(op::SET_NOTIFY, 0, 2, &0xFFFF_FFFFu32.to_le_bytes()))
-        .is_err()
+    if s.write_all(&ctl_frame(
+        op::SET_NOTIFY,
+        0,
+        2,
+        &0xFFFF_FFFFu32.to_le_bytes(),
+    ))
+    .is_err()
     {
         return false;
     }
@@ -60,4 +64,3 @@ pub(crate) fn ctl_notify_all(s: &mut std::os::unix::net::UnixStream) -> bool {
     }
     hdr[3] & 0x80 == 0
 }
-

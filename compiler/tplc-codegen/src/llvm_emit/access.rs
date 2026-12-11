@@ -21,7 +21,12 @@ impl<'ctx> Gen<'ctx> {
     }
 
     /// ctx field load: i8* ctx + off → typed load
-    pub(crate) fn ctx_load(&self, off: u64, ty: BasicTypeEnum<'ctx>, n: &str) -> BasicValueEnum<'ctx> {
+    pub(crate) fn ctx_load(
+        &self,
+        off: u64,
+        ty: BasicTypeEnum<'ctx>,
+        n: &str,
+    ) -> BasicValueEnum<'ctx> {
         let p = self.off_ptr(self.ctx_ptr, off);
         self.b.build_load(ty, p, n).unwrap()
     }
@@ -131,7 +136,12 @@ impl<'ctx> Gen<'ctx> {
                         let ok_bb = self.ctx.append_basic_block(f, "io.ok");
                         let null = self
                             .b
-                            .build_int_compare(IntPredicate::EQ, iv, i64t.const_int(0, false), "ion")
+                            .build_int_compare(
+                                IntPredicate::EQ,
+                                iv,
+                                i64t.const_int(0, false),
+                                "ion",
+                            )
                             .unwrap();
                         self.b
                             .build_conditional_branch(null, self.panic_bb.unwrap(), ok_bb)
@@ -264,13 +274,7 @@ impl<'ctx> Gen<'ctx> {
             .unwrap();
         let copy_elems = have.min(want) as u64;
         self.b
-            .build_memcpy(
-                dst,
-                1,
-                src,
-                1,
-                i64t.const_int(copy_elems * esz, false),
-            )
+            .build_memcpy(dst, 1, src, 1, i64t.const_int(copy_elems * esz, false))
             .unwrap();
         if have > want {
             /* truncating store: the len element must not claim data
@@ -375,5 +379,4 @@ impl<'ctx> Gen<'ctx> {
             }
         }
     }
-
 }

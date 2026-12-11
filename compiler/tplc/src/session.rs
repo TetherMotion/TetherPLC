@@ -76,17 +76,38 @@ fn from_json(v: &Value) -> Option<Session> {
         name: v.get("name")?.as_str()?.to_string(),
         pid: v.get("pid").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
         runtime_pid: v.get("runtime_pid").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
-        ctl: v.get("ctl").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-        image: v.get("image").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-        pkg: v.get("pkg").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        ctl: v
+            .get("ctl")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+        image: v
+            .get("image")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+        pkg: v
+            .get("pkg")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
         io_port: v.get("io_port").and_then(|x| x.as_u64()).unwrap_or(0) as u16,
         http_port: v.get("http_port").and_then(|x| x.as_u64()).unwrap_or(0) as u16,
         spawned: v
             .get("spawned")
             .and_then(|x| x.as_array())
-            .map(|a| a.iter().filter_map(|x| x.as_u64()).map(|x| x as u32).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_u64())
+                    .map(|x| x as u32)
+                    .collect()
+            })
             .unwrap_or_default(),
-        started: v.get("started").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        started: v
+            .get("started")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
     })
 }
 
@@ -132,7 +153,10 @@ pub fn resolve(name: &str) -> Result<Session, String> {
         1 => Ok(live.into_iter().next().unwrap()),
         _ => {
             let names: Vec<String> = live.iter().map(|s| s.name.clone()).collect();
-            Err(format!("multiple live sessions: {} — pass --session/--name", names.join(", ")))
+            Err(format!(
+                "multiple live sessions: {} — pass --session/--name",
+                names.join(", ")
+            ))
         }
     }
 }

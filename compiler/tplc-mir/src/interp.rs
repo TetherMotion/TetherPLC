@@ -132,11 +132,9 @@ pub struct Rt<'a> {
     fault: Option<i32>,
 }
 
-
 mod access;
 mod eval;
 mod exec;
-
 
 fn arith(l: Value, r: Value, fi: fn(i64, i64) -> i64, ff: fn(f64, f64) -> f64) -> Value {
     match (&l, &r) {

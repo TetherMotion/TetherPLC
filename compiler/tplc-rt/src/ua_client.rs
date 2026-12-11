@@ -67,8 +67,13 @@ pub(crate) type FUaNsIndex = unsafe extern "C" fn(*const u8, u32, *const u8, *mu
 
 /// Copy a wide-format ST string (u16le len prefix + i16-unit data)
 /// into a NUL-terminated stack buffer; returns the copy length.
-pub(crate) unsafe fn uacstr(this: *const u8, len_off: usize, data_off: usize,
-                 cap: usize, buf: *mut u8) -> u32 {
+pub(crate) unsafe fn uacstr(
+    this: *const u8,
+    len_off: usize,
+    data_off: usize,
+    cap: usize,
+    buf: *mut u8,
+) -> u32 {
     let n = crate::rslen(this, len_off).min(cap);
     crate::sunits_to_bytes(this, data_off, buf, n);
     *buf.add(n) = 0;
@@ -130,38 +135,48 @@ pub unsafe extern "C" fn __tplc_rt_FB_UaClient(this: *mut u8, ctx: *mut u8) -> i
             uacstr(this, UA_NODE_LEN, UA_NODE, 255, buf.as_mut_ptr());
             let mut v = [0u8; 248];
             let f: FUaRead = core::mem::transmute(uafn(svc, UA_SVC_READ));
-            let rc = f(svc, ru32(this.add(UA_HANDLE)),
-                       buf.as_ptr(), v.as_mut_ptr());
+            let rc = f(svc, ru32(this.add(UA_HANDLE)), buf.as_ptr(), v.as_mut_ptr());
             wi32(this.add(UA_STATUS), rc);
             wu32(this.add(UA_ERRID), (-rc).max(0) as u32);
             if rc == 0 {
                 let vt = ri32(v.as_ptr().add(UAV_TYPE));
                 wu32(this.add(UA_TYPE), vt as u32);
                 match vt {
-                    1 => { // BOOL
+                    1 => {
+                        // BOOL
                         let b = (v.as_ptr().add(UAV_U64) as *const u64).read_unaligned();
                         core::ptr::write_unaligned(this.add(UA_VAL) as *mut f64, b as f64);
                     }
-                    2 => { // I64
+                    2 => {
+                        // I64
                         let i = (v.as_ptr().add(UAV_I64) as *const i64).read_unaligned();
                         core::ptr::write_unaligned(this.add(UA_VAL) as *mut f64, i as f64);
                     }
-                    3 => { // U64
+                    3 => {
+                        // U64
                         let u = (v.as_ptr().add(UAV_U64) as *const u64).read_unaligned();
                         core::ptr::write_unaligned(this.add(UA_VAL) as *mut f64, u as f64);
                     }
-                    4 => { // F64
+                    4 => {
+                        // F64
                         let d = (v.as_ptr().add(UAV_F64) as *const f64).read_unaligned();
                         core::ptr::write_unaligned(this.add(UA_VAL) as *mut f64, d);
                     }
-                    5 => { // STRING
+                    5 => {
+                        // STRING
                         let mut n2 = 0usize;
                         while n2 < 231 && *v.as_ptr().add(UAV_STR + n2) != 0 {
                             n2 += 1;
                         }
                         let n = n2.min(255);
-                        crate::bytes_to_sunits(this, UA_SVAL_LEN, UA_SVAL,
-                                               255, v.as_ptr().add(UAV_STR), n);
+                        crate::bytes_to_sunits(
+                            this,
+                            UA_SVAL_LEN,
+                            UA_SVAL,
+                            255,
+                            v.as_ptr().add(UAV_STR),
+                            n,
+                        );
                     }
                     _ => {}
                 }
@@ -175,28 +190,19 @@ pub unsafe extern "C" fn __tplc_rt_FB_UaClient(this: *mut u8, ctx: *mut u8) -> i
             wi32(v.as_mut_ptr().add(UAV_TYPE), vt);
             let d = core::ptr::read_unaligned(this.add(UA_VAL) as *const f64);
             match vt {
-                1 | 3 => core::ptr::write_unaligned(
-                    v.as_mut_ptr().add(UAV_U64) as *mut u64,
-                    d as u64,
-                ),
-                2 => core::ptr::write_unaligned(
-                    v.as_mut_ptr().add(UAV_I64) as *mut i64,
-                    d as i64,
-                ),
-                _ => core::ptr::write_unaligned(
-                    v.as_mut_ptr().add(UAV_F64) as *mut f64,
-                    d,
-                ),
+                1 | 3 => {
+                    core::ptr::write_unaligned(v.as_mut_ptr().add(UAV_U64) as *mut u64, d as u64)
+                }
+                2 => core::ptr::write_unaligned(v.as_mut_ptr().add(UAV_I64) as *mut i64, d as i64),
+                _ => core::ptr::write_unaligned(v.as_mut_ptr().add(UAV_F64) as *mut f64, d),
             }
             if vt == 5 {
                 let sn = crate::rslen(this, UA_SVAL_LEN).min(231);
-                crate::sunits_to_bytes(this, UA_SVAL,
-                                       v.as_mut_ptr().add(UAV_STR), sn);
+                crate::sunits_to_bytes(this, UA_SVAL, v.as_mut_ptr().add(UAV_STR), sn);
                 *v.as_mut_ptr().add(UAV_STR + sn) = 0;
             }
             let f: FUaWrite = core::mem::transmute(uafn(svc, UA_SVC_WRITE));
-            let rc = f(svc, ru32(this.add(UA_HANDLE)),
-                       buf.as_ptr(), v.as_ptr());
+            let rc = f(svc, ru32(this.add(UA_HANDLE)), buf.as_ptr(), v.as_ptr());
             wi32(this.add(UA_STATUS), rc);
             wu32(this.add(UA_ERRID), (-rc).max(0) as u32);
         }
@@ -205,8 +211,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_UaClient(this: *mut u8, ctx: *mut u8) -> i
             uacstr(this, UA_URL_LEN, UA_URL, 127, buf.as_mut_ptr());
             let f: FUaNsIndex = core::mem::transmute(uafn(svc, UA_SVC_NS_INDEX));
             let mut idx: u32 = 0;
-            let rc = f(svc, ru32(this.add(UA_HANDLE)),
-                       buf.as_ptr(), &mut idx);
+            let rc = f(svc, ru32(this.add(UA_HANDLE)), buf.as_ptr(), &mut idx);
             wi32(this.add(UA_STATUS), rc);
             wu32(this.add(UA_ERRID), (-rc).max(0) as u32);
             if rc == 0 {

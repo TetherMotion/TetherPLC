@@ -662,13 +662,11 @@ fn string_assign_and_compare_through_jit() {
         assert_eq!(blob[scope["eq2"].0 as usize], 1, "a = 'abc' is true");
         assert_eq!(blob[scope["eq3"].0 as usize], 1, "a <> b is true");
         assert_eq!(
-            blob[scope["beq1"].0 as usize],
-            0,
+            blob[scope["beq1"].0 as usize], 0,
             "long strings differing in the final unit are unequal"
         );
         assert_eq!(
-            blob[scope["beq2"].0 as usize],
-            1,
+            blob[scope["beq2"].0 as usize], 1,
             "identical capacity-scale strings compare equal"
         );
         let big1 = scope["big1"].0 as usize;

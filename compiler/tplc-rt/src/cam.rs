@@ -53,24 +53,24 @@ pub(crate) unsafe fn cmfn(svc: *const u8, off: usize) -> usize {
 
 pub(crate) type FNcmCreate = unsafe extern "C" fn(*const u8, *mut u32) -> i32;
 pub(crate) type FNcmCamOp = unsafe extern "C" fn(*const u8, u32) -> i32;
-pub(crate) type FNcmWrite =
-    unsafe extern "C" fn(*const u8, u32, u32, f64, f64) -> i32;
+pub(crate) type FNcmWrite = unsafe extern "C" fn(*const u8, u32, u32, f64, f64) -> i32;
 pub(crate) type FNcmConfig = unsafe extern "C" fn(*const u8, u32, u32, u32) -> i32;
-pub(crate) type FNcmEval =
-    unsafe extern "C" fn(*const u8, u32, f64, *mut f64) -> i32;
-pub(crate) type FNcmInfo =
-    unsafe extern "C" fn(*const u8, u32, *mut u32, *mut u32) -> i32;
-pub(crate) type FNcmBind = unsafe extern "C" fn(
-    *const u8, u32, u32, u32, f64, f64, f64, f64,
-) -> i32;
+pub(crate) type FNcmEval = unsafe extern "C" fn(*const u8, u32, f64, *mut f64) -> i32;
+pub(crate) type FNcmInfo = unsafe extern "C" fn(*const u8, u32, *mut u32, *mut u32) -> i32;
+pub(crate) type FNcmBind =
+    unsafe extern "C" fn(*const u8, u32, u32, u32, f64, f64, f64, f64) -> i32;
 pub(crate) type FNcmUnbind = unsafe extern "C" fn(*const u8, u32, u32) -> i32;
 pub(crate) type FNcmBound = unsafe extern "C" fn(
-    *const u8, u32, *mut u32, *mut u32, *mut f64, *mut f64,
-    *mut f64, *mut f64,
+    *const u8,
+    u32,
+    *mut u32,
+    *mut u32,
+    *mut f64,
+    *mut f64,
+    *mut f64,
+    *mut f64,
 ) -> i32;
-pub(crate) type FNcmScaling = unsafe extern "C" fn(
-    *const u8, u32, f64, f64, f64, f64,
-) -> i32;
+pub(crate) type FNcmScaling = unsafe extern "C" fn(*const u8, u32, f64, f64, f64, f64) -> i32;
 
 /// `__tplc_rt_FB_Cam` — synchronous op dispatch over the tplc-cam
 /// cam-object table and slave-binding registry. OP: 0=create,
@@ -98,8 +98,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Cam(this: *mut u8, ctx: *mut u8) -> i32 {
     match op {
         0 => {
             let mut out = 0u32;
-            let f: FNcmCreate =
-                core::mem::transmute(cmfn(svc, CM_SVC_CREATE));
+            let f: FNcmCreate = core::mem::transmute(cmfn(svc, CM_SVC_CREATE));
             let rc = f(svc, &mut out);
             if rc == 0 {
                 wu32(this.add(CM_HANDLE), out);
@@ -107,31 +106,43 @@ pub unsafe extern "C" fn __tplc_rt_FB_Cam(this: *mut u8, ctx: *mut u8) -> i32 {
             fail(this, rc);
         }
         1 => {
-            let f: FNcmCamOp =
-                core::mem::transmute(cmfn(svc, CM_SVC_CLEAR));
+            let f: FNcmCamOp = core::mem::transmute(cmfn(svc, CM_SVC_CLEAR));
             fail(this, f(svc, ru32(this.add(CM_HANDLE))));
         }
         2 => {
-            let f: FNcmWrite =
-                core::mem::transmute(cmfn(svc, CM_SVC_WRITE));
-            fail(this, f(svc, ru32(this.add(CM_HANDLE)),
-                         ru32(this.add(CM_AUX)),
-                         f64::from_bits(ru64(this.add(CM_F1))),
-                         f64::from_bits(ru64(this.add(CM_F2)))));
+            let f: FNcmWrite = core::mem::transmute(cmfn(svc, CM_SVC_WRITE));
+            fail(
+                this,
+                f(
+                    svc,
+                    ru32(this.add(CM_HANDLE)),
+                    ru32(this.add(CM_AUX)),
+                    f64::from_bits(ru64(this.add(CM_F1))),
+                    f64::from_bits(ru64(this.add(CM_F2))),
+                ),
+            );
         }
         3 => {
-            let f: FNcmConfig =
-                core::mem::transmute(cmfn(svc, CM_SVC_CONFIG));
-            fail(this, f(svc, ru32(this.add(CM_HANDLE)),
-                         ru32(this.add(CM_AUX)),
-                         ru32(this.add(CM_FLAGS))));
+            let f: FNcmConfig = core::mem::transmute(cmfn(svc, CM_SVC_CONFIG));
+            fail(
+                this,
+                f(
+                    svc,
+                    ru32(this.add(CM_HANDLE)),
+                    ru32(this.add(CM_AUX)),
+                    ru32(this.add(CM_FLAGS)),
+                ),
+            );
         }
         4 => {
             let mut out = 0.0f64;
-            let f: FNcmEval =
-                core::mem::transmute(cmfn(svc, CM_SVC_EVAL));
-            let rc = f(svc, ru32(this.add(CM_HANDLE)),
-                       f64::from_bits(ru64(this.add(CM_F1))), &mut out);
+            let f: FNcmEval = core::mem::transmute(cmfn(svc, CM_SVC_EVAL));
+            let rc = f(
+                svc,
+                ru32(this.add(CM_HANDLE)),
+                f64::from_bits(ru64(this.add(CM_F1))),
+                &mut out,
+            );
             fail(this, rc);
             if rc == 0 {
                 wu64(this.add(CM_F2), out.to_bits());
@@ -140,8 +151,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Cam(this: *mut u8, ctx: *mut u8) -> i32 {
         5 => {
             let mut n = 0u32;
             let mut fl = 0u32;
-            let f: FNcmInfo =
-                core::mem::transmute(cmfn(svc, CM_SVC_INFO));
+            let f: FNcmInfo = core::mem::transmute(cmfn(svc, CM_SVC_INFO));
             let rc = f(svc, ru32(this.add(CM_HANDLE)), &mut n, &mut fl);
             fail(this, rc);
             if rc == 0 {
@@ -150,15 +160,20 @@ pub unsafe extern "C" fn __tplc_rt_FB_Cam(this: *mut u8, ctx: *mut u8) -> i32 {
             }
         }
         6 => {
-            let f: FNcmBind =
-                core::mem::transmute(cmfn(svc, CM_SVC_BIND));
-            fail(this, f(svc, ru32(this.add(CM_AUX)),
-                         ru32(this.add(CM_AUX2)),
-                         ru32(this.add(CM_HANDLE)),
-                         f64::from_bits(ru64(this.add(CM_F1))),
-                         f64::from_bits(ru64(this.add(CM_F2))),
-                         f64::from_bits(ru64(this.add(CM_F3))),
-                         f64::from_bits(ru64(this.add(CM_F4)))));
+            let f: FNcmBind = core::mem::transmute(cmfn(svc, CM_SVC_BIND));
+            fail(
+                this,
+                f(
+                    svc,
+                    ru32(this.add(CM_AUX)),
+                    ru32(this.add(CM_AUX2)),
+                    ru32(this.add(CM_HANDLE)),
+                    f64::from_bits(ru64(this.add(CM_F1))),
+                    f64::from_bits(ru64(this.add(CM_F2))),
+                    f64::from_bits(ru64(this.add(CM_F3))),
+                    f64::from_bits(ru64(this.add(CM_F4))),
+                ),
+            );
         }
         7 => {
             let mut cam = 0u32;
@@ -167,10 +182,17 @@ pub unsafe extern "C" fn __tplc_rt_FB_Cam(this: *mut u8, ctx: *mut u8) -> i32 {
             let mut mo = 0.0f64;
             let mut ss = 0.0f64;
             let mut so = 0.0f64;
-            let f: FNcmBound =
-                core::mem::transmute(cmfn(svc, CM_SVC_BOUND));
-            let rc = f(svc, ru32(this.add(CM_AUX)), &mut cam,
-                       &mut master, &mut ms, &mut mo, &mut ss, &mut so);
+            let f: FNcmBound = core::mem::transmute(cmfn(svc, CM_SVC_BOUND));
+            let rc = f(
+                svc,
+                ru32(this.add(CM_AUX)),
+                &mut cam,
+                &mut master,
+                &mut ms,
+                &mut mo,
+                &mut ss,
+                &mut so,
+            );
             wi32(this.add(CM_STATUS), rc);
             if rc == 0 {
                 wu32(this.add(CM_HANDLE), cam);
@@ -184,19 +206,25 @@ pub unsafe extern "C" fn __tplc_rt_FB_Cam(this: *mut u8, ctx: *mut u8) -> i32 {
             }
         }
         8 => {
-            let f: FNcmUnbind =
-                core::mem::transmute(cmfn(svc, CM_SVC_UNBIND));
-            fail(this, f(svc, ru32(this.add(CM_AUX)),
-                         ru32(this.add(CM_HANDLE))));
+            let f: FNcmUnbind = core::mem::transmute(cmfn(svc, CM_SVC_UNBIND));
+            fail(
+                this,
+                f(svc, ru32(this.add(CM_AUX)), ru32(this.add(CM_HANDLE))),
+            );
         }
         9 => {
-            let f: FNcmScaling =
-                core::mem::transmute(cmfn(svc, CM_SVC_SCALING));
-            fail(this, f(svc, ru32(this.add(CM_AUX)),
-                         f64::from_bits(ru64(this.add(CM_F1))),
-                         f64::from_bits(ru64(this.add(CM_F2))),
-                         f64::from_bits(ru64(this.add(CM_F3))),
-                         f64::from_bits(ru64(this.add(CM_F4)))));
+            let f: FNcmScaling = core::mem::transmute(cmfn(svc, CM_SVC_SCALING));
+            fail(
+                this,
+                f(
+                    svc,
+                    ru32(this.add(CM_AUX)),
+                    f64::from_bits(ru64(this.add(CM_F1))),
+                    f64::from_bits(ru64(this.add(CM_F2))),
+                    f64::from_bits(ru64(this.add(CM_F3))),
+                    f64::from_bits(ru64(this.add(CM_F4))),
+                ),
+            );
         }
         _ => {
             wi32(this.add(CM_STATUS), -1);

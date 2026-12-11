@@ -47,7 +47,8 @@ pub(crate) type FGenOpen = unsafe extern "C" fn(*const u8, *const u8, *mut u32) 
 pub(crate) type FGenClose = unsafe extern "C" fn(*const u8, u32) -> i32;
 pub(crate) type FGenStatus = unsafe extern "C" fn(*const u8, u32, *mut u8) -> i32;
 pub(crate) type FGenSend = unsafe extern "C" fn(*const u8, u32, u32, u32, *const u8, u32) -> i32;
-pub(crate) type FGenReceive = unsafe extern "C" fn(*const u8, u32, *mut u32, *mut u32, *mut u8, u32) -> i32;
+pub(crate) type FGenReceive =
+    unsafe extern "C" fn(*const u8, u32, *mut u32, *mut u32, *mut u8, u32) -> i32;
 
 /// `__tplc_rt_FB_Genibus` — synchronous op dispatch over the
 /// tplc-genibus service.  OP: 1=open (PATH -> HANDLE), 2=close,
@@ -112,25 +113,35 @@ pub unsafe extern "C" fn __tplc_rt_FB_Genibus(this: *mut u8, ctx: *mut u8) -> i3
             let mut apdu = [0u8; 251];
             crate::sunits_to_bytes(this, GEN_APDU, apdu.as_mut_ptr(), n);
             let f: FGenSend = core::mem::transmute(mbusfn(svc, GEN_SVC_SEND));
-            set_rc(f(svc, ru32(this.add(GEN_HANDLE)),
-                     ru32(this.add(GEN_DA)), ru32(this.add(GEN_SA)),
-                     apdu.as_ptr(), n as u32));
+            set_rc(f(
+                svc,
+                ru32(this.add(GEN_HANDLE)),
+                ru32(this.add(GEN_DA)),
+                ru32(this.add(GEN_SA)),
+                apdu.as_ptr(),
+                n as u32,
+            ));
         }
         5 => {
             let mut out = [0u8; 250];
             let mut da: u32 = 0;
             let mut sa: u32 = 0;
             let f: FGenReceive = core::mem::transmute(mbusfn(svc, GEN_SVC_RECEIVE));
-            let rc = f(svc, ru32(this.add(GEN_HANDLE)),
-                       &mut da, &mut sa, out.as_mut_ptr(), 250);
+            let rc = f(
+                svc,
+                ru32(this.add(GEN_HANDLE)),
+                &mut da,
+                &mut sa,
+                out.as_mut_ptr(),
+                250,
+            );
             wi32(this.add(GEN_STATUS), rc);
             wu32(this.add(GEN_ERRID), (-rc).max(0) as u32);
             if rc >= 0 {
                 wu32(this.add(GEN_RDA), da);
                 wu32(this.add(GEN_RSA), sa);
                 let n = (rc as usize).min(250);
-                crate::bytes_to_sunits(this, GEN_RXAPDU_LEN, GEN_RXAPDU,
-                                       250, out.as_ptr(), n);
+                crate::bytes_to_sunits(this, GEN_RXAPDU_LEN, GEN_RXAPDU, 250, out.as_ptr(), n);
                 wu32(this.add(GEN_RXB0), if n > 0 { out[0] as u32 } else { 0 });
             }
         }

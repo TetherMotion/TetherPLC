@@ -13,7 +13,7 @@ pub(crate) const SY_ERRID: usize = 24;
 pub(crate) const SY_IB: usize = 28;
 pub(crate) const SY_FB: usize = 32;
 pub(crate) const SY_BB: usize = 40;
-pub(crate) const SY_NAME_LEN: usize = 42;   /* Str member offset = len byte */
+pub(crate) const SY_NAME_LEN: usize = 42; /* Str member offset = len byte */
 pub(crate) const SY_NAME: usize = 44;
 pub(crate) const SY_VAL_LEN: usize = 170;
 pub(crate) const SY_VAL: usize = 172;
@@ -60,8 +60,12 @@ pub(crate) unsafe fn sym_fetch(
 }
 
 /// Write `len` raw bytes into a variable by name.
-pub(crate) unsafe fn sym_store(svc: *const u8, name: *const u8, bytes: *const u8,
-                    len: usize) -> i32 {
+pub(crate) unsafe fn sym_store(
+    svc: *const u8,
+    name: *const u8,
+    bytes: *const u8,
+    len: usize,
+) -> i32 {
     let f: FSyWrite = core::mem::transmute(mbusfn(svc, SY_SVC_WRITE));
     f(svc, name, bytes, len as u32)
 }
@@ -74,7 +78,9 @@ pub(crate) fn int_bytes(v: i64, size: u32, out: *mut u8) -> usize {
     };
     let mut i = 0;
     while i < n {
-        unsafe { *out.add(i) = ((v >> (8 * i)) & 0xff) as u8; }
+        unsafe {
+            *out.add(i) = ((v >> (8 * i)) & 0xff) as u8;
+        }
         i += 1;
     }
     n
@@ -106,8 +112,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Sym(this: *mut u8, ctx: *mut u8) -> i32 {
         1 => {
             let (rc, n, ty, sz) = sym_fetch(svc, name.as_ptr(), &mut raw);
             if rc == 0 {
-                crate::bytes_to_sunits(this, SY_VAL_LEN, SY_VAL,
-                                       255, raw.as_ptr(), n as usize);
+                crate::bytes_to_sunits(this, SY_VAL_LEN, SY_VAL, 255, raw.as_ptr(), n as usize);
                 wu32(this.add(SY_VALLEN), n);
                 wu32(this.add(SY_TYPE), ty);
                 wu32(this.add(SY_SIZE), sz);
@@ -143,12 +148,10 @@ pub unsafe extern "C" fn __tplc_rt_FB_Sym(this: *mut u8, ctx: *mut u8) -> i32 {
             let v = f64::from_bits(ru64(this.add(SY_FB)));
             let mut b = [0u8; 8];
             let n = if sz == 4 || ty == 9 {
-                core::ptr::write_unaligned(
-                    b.as_mut_ptr() as *mut u32, (v as f32).to_bits());
+                core::ptr::write_unaligned(b.as_mut_ptr() as *mut u32, (v as f32).to_bits());
                 4
             } else {
-                core::ptr::write_unaligned(
-                    b.as_mut_ptr() as *mut u64, v.to_bits());
+                core::ptr::write_unaligned(b.as_mut_ptr() as *mut u64, v.to_bits());
                 8
             };
             sym_store(svc, name.as_ptr(), b.as_ptr(), n)
@@ -207,9 +210,10 @@ pub unsafe extern "C" fn __tplc_rt_FB_Sym(this: *mut u8, ctx: *mut u8) -> i32 {
             if rc == 0 {
                 *this.add(SY_FOUND) = 1;
                 wu32(this.add(SY_TYPE), desc[40] as u32);
-                wu32(this.add(SY_SIZE), u32::from_le_bytes([
-                    desc[36], desc[37], desc[38], desc[39],
-                ]));
+                wu32(
+                    this.add(SY_SIZE),
+                    u32::from_le_bytes([desc[36], desc[37], desc[38], desc[39]]),
+                );
             }
             rc
         }

@@ -145,8 +145,7 @@ pub fn discover(start: &Path) -> Option<PathBuf> {
 /// Load the project rooted at `root` (must contain `.tplc/project.json`).
 pub fn load(root: &Path) -> Result<Project, String> {
     let mpath = root.join(TPL_DIR).join(MANIFEST_NAME);
-    let txt = std::fs::read_to_string(&mpath)
-        .map_err(|e| format!("{}: {e}", mpath.display()))?;
+    let txt = std::fs::read_to_string(&mpath).map_err(|e| format!("{}: {e}", mpath.display()))?;
     let manifest: Manifest = serde_json::from_str(&txt)
         .map_err(|e| format!("{}: bad manifest: {e}", mpath.display()))?;
     if manifest.version > MANIFEST_VERSION {
@@ -222,11 +221,8 @@ build/
 /// and a git repo (via crate::git::init).  Records the project in the
 /// recent list.  Returns the loaded project.
 pub fn init(dir: &Path, name: Option<&str>) -> Result<Project, String> {
-    std::fs::create_dir_all(dir)
-        .map_err(|e| format!("{}: {e}", dir.display()))?;
-    let root = dir
-        .canonicalize()
-        .unwrap_or_else(|_| dir.to_path_buf());
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let root = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
 
     // load existing manifest if present, else default
     let mpath = root.join(TPL_DIR).join(MANIFEST_NAME);
@@ -250,12 +246,13 @@ pub fn init(dir: &Path, name: Option<&str>) -> Result<Project, String> {
     // scaffold source if the project has none yet
     let src_dir = root.join("src");
     let main_st = src_dir.join("main.st");
-    if manifest.sources.is_empty() || !manifest.sources.iter().any(|s| {
-        let p = root.join(s);
-        p.is_file()
-    }) {
-        std::fs::create_dir_all(&src_dir)
-            .map_err(|e| format!("{}: {e}", src_dir.display()))?;
+    if manifest.sources.is_empty()
+        || !manifest.sources.iter().any(|s| {
+            let p = root.join(s);
+            p.is_file()
+        })
+    {
+        std::fs::create_dir_all(&src_dir).map_err(|e| format!("{}: {e}", src_dir.display()))?;
         if !main_st.exists() {
             std::fs::write(&main_st, SCAFFOLD_ST)
                 .map_err(|e| format!("{}: {e}", main_st.display()))?;
@@ -388,11 +385,7 @@ mod tests {
     use super::*;
 
     fn tmpdir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "tplc-proj-test-{}-{}",
-            std::process::id(),
-            tag
-        ));
+        let d = std::env::temp_dir().join(format!("tplc-proj-test-{}-{}", std::process::id(), tag));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d

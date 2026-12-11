@@ -15,8 +15,8 @@ pub(crate) const ES_PARAMSOK: usize = 16;
 pub(crate) const ES_LASTERR: usize = 20;
 pub(crate) const ES_STATUS: usize = 24;
 pub(crate) const ES_ERRID: usize = 28;
-pub(crate) const ES_DIFFNS: usize = 32;   // f64
-pub(crate) const ES_REFNS: usize = 40;    // u64
+pub(crate) const ES_DIFFNS: usize = 32; // f64
+pub(crate) const ES_REFNS: usize = 40; // u64
 
 // tplc-ecsync service vtable offsets (TplcEcsyncService):
 // struct_size@0 u32, abi@4 u32, host@8 ptr(8B), ec_status@16,

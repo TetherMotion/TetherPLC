@@ -151,9 +151,7 @@ impl P {
     }
 
     fn local_id(&mut self, e: &quick_xml::events::BytesStart) -> NodeId {
-        match Self::attr(e, "localId")
-            .and_then(|s| s.parse::<u64>().ok())
-        {
+        match Self::attr(e, "localId").and_then(|s| s.parse::<u64>().ok()) {
             // foreign ids share the node-id space — keep the
             // allocator ahead so auto ids can't collide
             Some(id) => {
@@ -382,9 +380,7 @@ impl P {
             // their localId are dropped in merge_wires so fed
             // elements evaluate rail-powered.
             "leftPowerRail" | "rightPowerRail" | "powerRail" => {
-                if let Some(id) = Self::attr(e, "localId")
-                    .and_then(|s| s.parse::<u64>().ok())
-                {
+                if let Some(id) = Self::attr(e, "localId").and_then(|s| s.parse::<u64>().ok()) {
                     self.rail_ids.insert(id);
                 }
             }
@@ -429,10 +425,9 @@ impl P {
             }
             // IEC elementary type elements inside <type> — Beremiz
             // emits <type><INT/></type> rather than a type attribute
-            "BOOL" | "SINT" | "USINT" | "BYTE" | "INT" | "UINT" | "WORD"
-            | "DINT" | "UDINT" | "DWORD" | "LINT" | "ULINT" | "LWORD"
-            | "REAL" | "LREAL" | "TIME" | "DATE" | "TOD" | "DT"
-            | "STRING" | "WSTRING"
+            "BOOL" | "SINT" | "USINT" | "BYTE" | "INT" | "UINT" | "WORD" | "DINT" | "UDINT"
+            | "DWORD" | "LINT" | "ULINT" | "LWORD" | "REAL" | "LREAL" | "TIME" | "DATE" | "TOD"
+            | "DT" | "STRING" | "WSTRING"
                 if (self.pending_var.is_some() && self.depth_tag("type"))
                     || self.depth_tag("returnType") =>
             {
@@ -476,9 +471,7 @@ impl P {
                 let arr_elem = self.depth_tag("baseType") && self.depth_tag("array");
                 let bounds = self.arr_bounds.unwrap_or((0, 0));
                 if self.depth_tag("returnType") {
-                    if let (Some(p), Some(n)) =
-                        (&mut self.cur_pou, Self::attr(e, "name"))
-                    {
+                    if let (Some(p), Some(n)) = (&mut self.cur_pou, Self::attr(e, "name")) {
                         if p.ret_ty.is_none() {
                             p.ret_ty = Some(if arr_elem {
                                 format!("ARRAY[{}..{}] OF {n}", bounds.0, bounds.1)
@@ -858,7 +851,11 @@ impl P {
             .over(pou.networks.iter().flat_map(|n| n.node_ids()));
         let mut wires: Vec<Wire> = Vec::new();
         let mut key_of: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        for c in self.conns.drain(..).filter(|c| !rails.contains(&c.src.block)) {
+        for c in self
+            .conns
+            .drain(..)
+            .filter(|c| !rails.contains(&c.src.block))
+        {
             let key = match c.wire_id {
                 Some(id) => format!("w{id}"),
                 None => format!("s{}:{:?}", c.src.block, c.src.port),

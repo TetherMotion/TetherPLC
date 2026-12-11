@@ -16,13 +16,13 @@ use tplc_pkg::format::SectionType;
 use tplc_pkg::writer::PackageWriter;
 
 /* Per-invocation build scratch dir.  This used to be the fixed path
-   /tmp/tplcc_build shared by every tplcc process — under parallel
-   test/build loads concurrent invocations overwrote each other's
-   prog.o/libtplc_rt.a mid-link ("failed to open object file") or,
-   worse, silently packaged a neighbor's object.  pid+nanos is unique
-   among concurrent processes; the drop guard removes the debris on
-   normal returns (failure paths that process::exit leave it, which
-   aids debugging). */
+/tmp/tplcc_build shared by every tplcc process — under parallel
+test/build loads concurrent invocations overwrote each other's
+prog.o/libtplc_rt.a mid-link ("failed to open object file") or,
+worse, silently packaged a neighbor's object.  pid+nanos is unique
+among concurrent processes; the drop guard removes the debris on
+normal returns (failure paths that process::exit leave it, which
+aids debugging). */
 struct BuildTmp(PathBuf);
 impl BuildTmp {
     fn new() -> Self {
@@ -30,11 +30,8 @@ impl BuildTmp {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.subsec_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
-            "tplcc_build_{}_{}",
-            std::process::id(),
-            nanos
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("tplcc_build_{}_{}", std::process::id(), nanos));
         std::fs::create_dir_all(&dir).unwrap();
         Self(dir)
     }
@@ -569,10 +566,10 @@ fn link_monolith_executable(
     let mut cmd = std::process::Command::new(&core.linker);
     if strip {
         /* production artifacts ship stripped: the symtab is ~half the
-           bytes (15.3 -> 7.4 MB on the trivial program) and the
-           runtime-core ships without debug info anyway, so the table
-           buys little beyond function names in a backtrace.
-           --monolith-unstripped keeps them for fault analysis. */
+        bytes (15.3 -> 7.4 MB on the trivial program) and the
+        runtime-core ships without debug info anyway, so the table
+        buys little beyond function names in a backtrace.
+        --monolith-unstripped keeps them for fault analysis. */
         cmd.arg("-s");
     }
     cmd.arg("-o")
@@ -582,7 +579,9 @@ fn link_monolith_executable(
         .arg(rt_lib)
         .arg(embedded_pkg_obj)
         .args(&core.args);
-    let out = cmd.output().map_err(|e| format!("spawn monolith linker: {e}"))?;
+    let out = cmd
+        .output()
+        .map_err(|e| format!("spawn monolith linker: {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "monolith link failed: {}",
@@ -666,7 +665,9 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
                     "package" => monolith = false,
                     "monolith" => monolith = true,
                     other => {
-                        eprintln!("tplcc build: unsupported --emit {other} (want package|monolith)");
+                        eprintln!(
+                            "tplcc build: unsupported --emit {other} (want package|monolith)"
+                        );
                         return ExitCode::from(2);
                     }
                 }
@@ -712,16 +713,14 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     // The package compile cache cannot represent the runtime-core/linker
     // identity yet. Keep monolith builds correct by bypassing it; the
     // monolith artifact cache below keys the final executable correctly.
-    let compile_cache_dir = if no_cache
-        || monolith
-        || std::env::var_os("TPLC_NO_COMPILE_CACHE").is_some()
-    {
-        None
-    } else {
-        cache_dir.clone().or_else(|| {
-            std::env::var_os("TPLC_COMPILE_CACHE_DIR").map(PathBuf::from)
-        })
-    };
+    let compile_cache_dir =
+        if no_cache || monolith || std::env::var_os("TPLC_NO_COMPILE_CACHE").is_some() {
+            None
+        } else {
+            cache_dir
+                .clone()
+                .or_else(|| std::env::var_os("TPLC_COMPILE_CACHE_DIR").map(PathBuf::from))
+        };
     let host = host_triple();
     let eff_triple = target.clone().unwrap_or_else(|| host.clone());
     if monolith && eff_triple != host {
@@ -851,9 +850,9 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     /* layout has no recovery path for genuinely unknown FB member
-       types — it sizes structs by map lookup. Validate resolvability
-       up front and report through the diagnostic machinery, so a
-       missing library is a compile error instead of a compiler panic. */
+    types — it sizes structs by map lookup. Validate resolvability
+    up front and report through the diagnostic machinery, so a
+    missing library is a compile error instead of a compiler panic. */
     if errs == 0 {
         let missing = unresolved_fb_types(&out.module);
         for name in &missing {
@@ -946,8 +945,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
                         Ok(true) => {
                             timings.record("monolith_cache_lookup", t_cache);
                             if json_mode {
-                                let mut report =
-                                    diag_report(&diags, &srcs, 0, Some(&out_path));
+                                let mut report = diag_report(&diags, &srcs, 0, Some(&out_path));
                                 report["cache_hit"] = serde_json::json!(true);
                                 report["monolith"] = serde_json::json!(true);
                                 if time_mode {
@@ -1412,11 +1410,11 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
             .arg(&rt_lib)
             .arg(format!("-Wl,--version-script={}", map.display()))
             /* gc unreferenced archive members: rustc 1.99+ core/
-               compiler_builtins drag personality + io-error statics
-               into .data even for panic=abort leaf uses; they are
-               dead weight the hidden-state scan rightfully rejects.
-               exported tplc_* entry points are the gc roots, so live
-               rt builtins survive transitively. */
+            compiler_builtins drag personality + io-error statics
+            into .data even for panic=abort leaf uses; they are
+            dead weight the hidden-state scan rightfully rejects.
+            exported tplc_* entry points are the gc roots, so live
+            rt builtins survive transitively. */
             .arg("-Wl,--gc-sections");
         let cc = cc_cmd.output().unwrap();
         timings.record("link", t_link);
@@ -1434,13 +1432,13 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
         /* rustc 1.99+ compiler_builtins objects carry a weak
-           DW.ref.rust_eh_personality data object into .data even with
-           panic=abort; the runtime's hidden-state scan rejects any
-           .data/.bss symbol. The reference is dead (nothing unwinds),
-           so strip it from the fully-linked .so — relocs are resolved
-           by now, which is why objcopy can drop it here but not in
-           the archive. Failure to strip is non-fatal: older toolchains
-           simply have nothing to remove. */
+        DW.ref.rust_eh_personality data object into .data even with
+        panic=abort; the runtime's hidden-state scan rejects any
+        .data/.bss symbol. The reference is dead (nothing unwinds),
+        so strip it from the fully-linked .so — relocs are resolved
+        by now, which is why objcopy can drop it here but not in
+        the archive. Failure to strip is non-fatal: older toolchains
+        simply have nothing to remove. */
         let stripped = tmp.join("prog.stripped.so");
         let strip = std::process::Command::new("objcopy")
             .arg("--strip-symbol=DW.ref.rust_eh_personality")
@@ -1568,14 +1566,14 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     )
     .unwrap();
     /* --deploy-map FILE: explicit map replaces the generated one.
-       PackageWriter appends — there is no type-unique replacement —
-       so the generated section must not be emitted at all when an
-       override is given, or readers would see whichever the TOC
-       iteration hits first.  Same override semantics as
-       `pkg add-section`, except it lands in one compile pass and
-       therefore also reaches --monolith output (the embedded package
-       carries the map the static boot file-pumps / passes to the
-       in-process EC master). */
+    PackageWriter appends — there is no type-unique replacement —
+    so the generated section must not be emitted at all when an
+    override is given, or readers would see whichever the TOC
+    iteration hits first.  Same override semantics as
+    `pkg add-section`, except it lands in one compile pass and
+    therefore also reaches --monolith output (the embedded package
+    carries the map the static boot file-pumps / passes to the
+    in-process EC master). */
     let deploy_map_text: Option<String> = if let Some(dm_path) = &deploy_map_arg {
         match std::fs::read_to_string(dm_path) {
             Ok(t) => Some(t),
@@ -1780,7 +1778,9 @@ fn build_library_pkg(
     let bc = tmp.join("lib.bc");
     let obj = tmp.join("lib.o");
     timings.time("emit_bitcode", || emit_bitcode(&llmod, &bc).unwrap());
-    timings.time("emit_object", || emit_object(&llmod, &obj, &triple).unwrap());
+    timings.time("emit_object", || {
+        emit_object(&llmod, &obj, &triple).unwrap()
+    });
     let bc_bytes = std::fs::read(&bc).unwrap();
 
     /* library target_obj is always the relocatable object: POU symbols
@@ -1898,4 +1898,3 @@ fn build_library_pkg(
     }
     ExitCode::SUCCESS
 }
-

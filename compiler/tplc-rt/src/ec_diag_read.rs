@@ -76,16 +76,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_EcDiagRead(this: *mut u8, ctx: *mut u8) ->
             let mut ents = [0u8; ED_MAX * ED_ENT_SIZE];
             let mut info = [0u8; 24];
             let mut count: u32 = 0;
-            let f: unsafe extern "C" fn(
-                *const u8,
-                u32,
-                *mut u8,
-                u32,
-                *mut u32,
-                *mut u8,
-            ) -> i32 = core::mem::transmute(
-                (svc.add(ED_SVC_READ) as *const usize).read(),
-            );
+            let f: unsafe extern "C" fn(*const u8, u32, *mut u8, u32, *mut u32, *mut u8) -> i32 =
+                core::mem::transmute((svc.add(ED_SVC_READ) as *const usize).read());
             let rc = f(
                 svc,
                 ru32(this.add(ED_SLAVE)),

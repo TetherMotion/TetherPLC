@@ -142,5 +142,4 @@ impl<'e> Checker<'e> {
             }
         }
     }
-
 }

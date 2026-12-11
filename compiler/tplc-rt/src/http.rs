@@ -58,15 +58,8 @@ pub(crate) unsafe fn httpfn(svc: *const u8, off: usize) -> usize {
 }
 
 pub(crate) type FHttpBegin = unsafe extern "C" fn(*const u8, *const u8, *mut u32) -> i32;
-pub(crate) type FHttpPoll = unsafe extern "C" fn(
-    *const u8,
-    u32,
-    *mut u8,
-    *mut u8,
-    u32,
-    *mut u8,
-    u32,
-) -> i32;
+pub(crate) type FHttpPoll =
+    unsafe extern "C" fn(*const u8, u32, *mut u8, *mut u8, u32, *mut u8, u32) -> i32;
 pub(crate) type FHttpFeed = unsafe extern "C" fn(*const u8, u32, *const u8, u32) -> i32;
 pub(crate) type FHttpFeedFinish = unsafe extern "C" fn(*const u8, u32) -> i32;
 
@@ -108,7 +101,14 @@ pub unsafe extern "C" fn __tplc_rt_FB_HttpRequest(this: *mut u8, ctx: *mut u8) -
         timeout_ms u32 @1292, tls_flags u32 @1296 */
         let mut req = [0u8; 1336];
         ftp_str_to_buf(this, HTTP_METHOD_LEN, HTTP_METHOD, 7, req.as_mut_ptr(), 8);
-        ftp_str_to_buf(this, HTTP_URL_LEN, HTTP_URL, 255, req.as_mut_ptr().add(8), 256);
+        ftp_str_to_buf(
+            this,
+            HTTP_URL_LEN,
+            HTTP_URL,
+            255,
+            req.as_mut_ptr().add(8),
+            256,
+        );
         ftp_str_to_buf(
             this,
             HTTP_HDRS_LEN,
@@ -165,22 +165,16 @@ pub unsafe extern "C" fn __tplc_rt_FB_HttpRequest(this: *mut u8, ctx: *mut u8) -
     }
 
     /* feed the request body once (small STRING bodies fit the
-       service feed window in one shot) */
+    service feed window in one shot) */
     if !rb(this.add(HTTP_FEED_DONE)) {
         let blen = crate::rslen(this, HTTP_BODY_LEN).min(255);
         if blen > 0 {
             let mut body = [0u8; 256];
             crate::sunits_to_bytes(this, HTTP_BODY, body.as_mut_ptr(), blen);
             let ff: FHttpFeed = core::mem::transmute(httpfn(svc, HTTP_SVC_FEED));
-            ff(
-                svc,
-                ru32(this.add(HTTP_HANDLE)),
-                body.as_ptr(),
-                blen as u32,
-            );
+            ff(svc, ru32(this.add(HTTP_HANDLE)), body.as_ptr(), blen as u32);
         }
-        let ff: FHttpFeedFinish =
-            core::mem::transmute(httpfn(svc, HTTP_SVC_FEED_FINISH));
+        let ff: FHttpFeedFinish = core::mem::transmute(httpfn(svc, HTTP_SVC_FEED_FINISH));
         ff(svc, ru32(this.add(HTTP_HANDLE)));
         wb(this.add(HTTP_FEED_DONE), true);
     }
@@ -213,8 +207,14 @@ pub unsafe extern "C" fn __tplc_rt_FB_HttpRequest(this: *mut u8, ctx: *mut u8) -
             real -= 1;
         }
         let take = real.min(255);
-        crate::bytes_to_sunits(this, HTTP_RESP_HDRS_LEN, HTTP_RESP_HDRS,
-                               255, hdrbuf.as_ptr(), take);
+        crate::bytes_to_sunits(
+            this,
+            HTTP_RESP_HDRS_LEN,
+            HTTP_RESP_HDRS,
+            255,
+            hdrbuf.as_ptr(),
+            take,
+        );
     }
 
     /* response body: append the chunk to RESP_BODY (cap 2047) */
@@ -222,8 +222,13 @@ pub unsafe extern "C" fn __tplc_rt_FB_HttpRequest(this: *mut u8, ctx: *mut u8) -
     if chunk > 0 {
         let cur = crate::rslen(this, HTTP_RESP_BODY_LEN);
         let take = crate::append_bytes_to_sunits(
-            this, HTTP_RESP_BODY_LEN, HTTP_RESP_BODY, 255,
-            chunkbuf.as_ptr(), chunk);
+            this,
+            HTTP_RESP_BODY_LEN,
+            HTTP_RESP_BODY,
+            255,
+            chunkbuf.as_ptr(),
+            chunk,
+        );
         if take < chunk || cur >= 255 {
             wb(this.add(HTTP_TRUNCATED), true);
         }

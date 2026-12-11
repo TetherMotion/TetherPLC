@@ -20,7 +20,8 @@ use super::*;
 /// case-insensitive (RFC 9110 §5.1); browsers send `Upgrade:` but node's
 /// undici WebSocket lowercases to `upgrade:`.
 pub(crate) fn wants_ws_upgrade(head: &str) -> bool {
-    head.lines().any(|l| l.to_lowercase().starts_with("upgrade:"))
+    head.lines()
+        .any(|l| l.to_lowercase().starts_with("upgrade:"))
 }
 
 pub(crate) fn ws_accept(head: &str) -> Option<String> {
@@ -36,10 +37,11 @@ pub(crate) fn ws_accept(head: &str) -> Option<String> {
 }
 
 pub(crate) fn ws_handshake(cfd: &mut TcpStream, head: &str) -> bool {
-    let Some(accept) = ws_accept(head) else { return false };
+    let Some(accept) = ws_accept(head) else {
+        return false;
+    };
     let resp = format!(
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
     );
     cfd.write_all(resp.as_bytes()).is_ok()
 }
-

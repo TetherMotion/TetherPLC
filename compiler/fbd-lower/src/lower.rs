@@ -173,10 +173,7 @@ pub fn lower_mixed(project: &FbdProject, externs: &[ir::Pou]) -> LowerOutput {
                         other => {
                             out.diags.push(tplc_mir::diag::Diag::error(
                                 "TPLC_E_TASK_TRIG",
-                                format!(
-                                    "task {}: unknown trigger type '{other}'",
-                                    t.name
-                                ),
+                                format!("task {}: unknown trigger type '{other}'", t.name),
                                 tplc_mir::ir::Prov::None,
                             ));
                             ir::TaskTrig::Rise
@@ -489,7 +486,6 @@ impl<'a> Cx<'a> {
             prov: self.prov(0, 0),
         }
     }
-
 }
 
 fn region_ch(r: AtRegion) -> char {

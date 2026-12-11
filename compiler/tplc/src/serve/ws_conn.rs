@@ -1,6 +1,5 @@
 use super::*;
 
-
 /// One ctl frame carrying a TplcCtlError payload (flags bit15).
 pub(crate) fn ctl_error_frame(req_type: u16, req: u64, msg: &str) -> Vec<u8> {
     let mut p = Vec::with_capacity(10 + msg.len());
@@ -46,11 +45,11 @@ fn ctl_link(
                     break;
                 }
                 /* a successful PROG_START means a (re)deployed package
-                   is now live — its DEPLOY_MAP section may differ from
-                   the map the auto-rt bridge was spawned with.  Flag it;
-                   the supervisor compares hashes and restarts the
-                   bridge only on real drift (logic-only redeploys keep
-                   the same map and don't bounce the program). */
+                is now live — its DEPLOY_MAP section may differ from
+                the map the auto-rt bridge was spawned with.  Flag it;
+                the supervisor compares hashes and restarts the
+                bridge only on real drift (logic-only redeploys keep
+                the same map and don't bounce the program). */
                 let mtype = u16::from_le_bytes([fr[0], fr[1]]);
                 let flags = u16::from_le_bytes([fr[2], fr[3]]);
                 if mtype == op::PROG_START && flags & 0x8000 == 0 {
@@ -68,7 +67,12 @@ fn ctl_link(
     Some(uds)
 }
 
-pub(crate) fn handle_ws(mut cfd: TcpStream, head: String, cfg: &ServeCfg, cache: &Arc<Mutex<(String, bool)>>) {
+pub(crate) fn handle_ws(
+    mut cfd: TcpStream,
+    head: String,
+    cfg: &ServeCfg,
+    cache: &Arc<Mutex<(String, bool)>>,
+) {
     // ctl backend is best-effort: meta-ops (compile/blocks/…) work
     // without a runtime; ctl frames get a synthesized F_ERROR reply.
     // Handshake + meta worker come up FIRST — uds_connect retries a
@@ -107,11 +111,11 @@ pub(crate) fn handle_ws(mut cfd: TcpStream, head: String, cfg: &ServeCfg, cache:
     }
 
     /* ctl UDS connects in the background — set OnceLock when the retry
-       budget resolves either way. ctl-frame writers wait on it (same
-       ≤2s semantics as before); meta-ops and the ws upgrade don't. */
+    budget resolves either way. ctl-frame writers wait on it (same
+    ≤2s semantics as before); meta-ops and the ws upgrade don't. */
     /* The OnceLock resolves once the initial ≤2s connect budget is
-       spent — writers wait on it, then may re-link through the inner
-       Mutex when the backend comes up (or dies) later. */
+    spent — writers wait on it, then may re-link through the inner
+    Mutex when the backend comes up (or dies) later. */
     let uds_slot = Arc::new(std::sync::OnceLock::<Mutex<Option<UnixStream>>>::new());
     {
         let slot = uds_slot.clone();
@@ -127,7 +131,9 @@ pub(crate) fn handle_ws(mut cfd: TcpStream, head: String, cfg: &ServeCfg, cache:
     let mut wsmsg: Vec<u8> = Vec::new();
     let mut ws_is_text = false;
     loop {
-        let Some((op, payload, fin)) = ws_read_frame(&mut cfd) else { break };
+        let Some((op, payload, fin)) = ws_read_frame(&mut cfd) else {
+            break;
+        };
         match op {
             0x8 => {
                 let _ = ws_send_frame(&mut cfd, 0x8, &payload);
@@ -174,16 +180,21 @@ pub(crate) fn handle_ws(mut cfd: TcpStream, head: String, cfg: &ServeCfg, cache:
                         }
                     }
                     /* auto-rt: the supervisor may be spawning tether-plc
-                       right now — give ctl up to ~12s to appear instead
-                       of erroring the first deploy.  Only waits when a
-                       package exists to boot (otherwise nothing can
-                       come up and the wait is pure latency). */
+                    right now — give ctl up to ~12s to appear instead
+                    of erroring the first deploy.  Only waits when a
+                    package exists to boot (otherwise nothing can
+                    come up and the wait is pure latency). */
                     if !wrote
                         && cfg.auto_rt
-                        && cfg.last_pkg.lock().unwrap().as_ref().is_some_and(|p| !p.is_empty())
+                        && cfg
+                            .last_pkg
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .is_some_and(|p| !p.is_empty())
                     {
-                        let deadline = std::time::Instant::now()
-                            + std::time::Duration::from_secs(12);
+                        let deadline =
+                            std::time::Instant::now() + std::time::Duration::from_secs(12);
                         while std::time::Instant::now() < deadline {
                             std::thread::sleep(std::time::Duration::from_millis(300));
                             if let Some(mut u) = ctl_link(&cfg.ctl_sock, &cfd_w, 300, &cfg.rt) {
@@ -199,7 +210,8 @@ pub(crate) fn handle_ws(mut cfd: TcpStream, head: String, cfg: &ServeCfg, cache:
                         // no runtime: parse req id and error the call
                         let t = u16::from_le_bytes([msg[0], msg[1]]);
                         let req = u64::from_le_bytes(msg[8..16].try_into().unwrap());
-                        let err = ctl_error_frame(t, req, "ctl backend down — no runtime is running");
+                        let err =
+                            ctl_error_frame(t, req, "ctl backend down — no runtime is running");
                         let mut g = cfd_w.lock().unwrap();
                         if !ws_send_frame(&mut *g, 0x2, &err) {
                             break;
@@ -219,4 +231,3 @@ pub(crate) fn handle_ws(mut cfd: TcpStream, head: String, cfg: &ServeCfg, cache:
         }
     }
 }
-

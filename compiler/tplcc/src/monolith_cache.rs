@@ -38,8 +38,7 @@ fn valid_exe(path: &Path) -> bool {
 
 fn atomic_link_or_copy(src: &Path, dst: &Path) -> Result<(), String> {
     let parent = dst.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent)
-        .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
@@ -126,7 +125,10 @@ fn prune(root: &Path) {
 
 pub(crate) fn store(root: &Path, key: &str, built: &Path, pkg: &[u8]) -> Result<(), String> {
     if !valid_exe(built) {
-        return Err(format!("not caching invalid executable {}", built.display()));
+        return Err(format!(
+            "not caching invalid executable {}",
+            built.display()
+        ));
     }
     let exe = exe_path(root, key);
     if !exe.is_file() {
@@ -135,8 +137,7 @@ pub(crate) fn store(root: &Path, key: &str, built: &Path, pkg: &[u8]) -> Result<
     let pp = pkg_path(root, key);
     if !pp.is_file() {
         let parent = pp.parent().unwrap_or_else(|| Path::new("."));
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
         let tmp = parent.join(format!(".pkg.tmp-{}", std::process::id()));
         std::fs::write(&tmp, pkg).map_err(|e| format!("write {}: {e}", tmp.display()))?;
         std::fs::rename(&tmp, &pp).map_err(|e| format!("publish {}: {e}", pp.display()))?;

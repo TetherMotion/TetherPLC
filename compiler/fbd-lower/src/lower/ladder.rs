@@ -42,7 +42,6 @@ impl<'a> Cx<'a> {
         }
     }
 
-
     pub(super) fn lower_network(&mut self, net: &Network, stmts: &mut Vec<Stmt>) {
         if net.kind == NetworkKind::Ladder {
             self.lower_ladder(net, stmts);
@@ -169,7 +168,9 @@ impl<'a> Cx<'a> {
         // wires merge bands: a parallel branch drawn on its own row
         // still belongs to the same rung as the contacts it ties to
         let band_of = |id: NodeId, bands: &[Vec<&Block>]| -> Option<usize> {
-            bands.iter().position(|band| band.iter().any(|b| b.id == id))
+            bands
+                .iter()
+                .position(|band| band.iter().any(|b| b.id == id))
         };
         let mut parent: Vec<usize> = (0..bands.len()).collect();
         fn find(p: &mut Vec<usize>, i: usize) -> usize {
@@ -180,9 +181,7 @@ impl<'a> Cx<'a> {
         }
         for w in &net.wires {
             let mut first: Option<usize> = None;
-            for id in std::iter::once(w.src.block)
-                .chain(w.dsts.iter().map(|d| d.block))
-            {
+            for id in std::iter::once(w.src.block).chain(w.dsts.iter().map(|d| d.block)) {
                 if let Some(bi) = band_of(id, &bands) {
                     match first {
                         None => first = Some(bi),
@@ -322,11 +321,10 @@ impl<'a> Cx<'a> {
             return; // fb_decl already diagnosed
         };
         let sig = self.sigs.get(&b.id).cloned().unwrap_or_default();
-        let power_in = sig
-            .ins
-            .iter()
-            .enumerate()
-            .position(|(i, (_, t))| matches!(t, Type::Bool) && !sig.inouts.contains(&(i as u32)));
+        let power_in =
+            sig.ins.iter().enumerate().position(|(i, (_, t))| {
+                matches!(t, Type::Bool) && !sig.inouts.contains(&(i as u32))
+            });
         let power_out = sig.outs.iter().position(|(_, t)| matches!(t, Type::Bool));
         let mut args: Vec<(String, Expr)> = Vec::new();
         for (i, (pname, pty)) in sig.ins.iter().enumerate() {
@@ -449,10 +447,9 @@ impl<'a> Cx<'a> {
     /// lower by wire topology instead of positional x-order.
     pub(super) fn band_has_wires(&self, net: &Network, band: &[&Block]) -> bool {
         let ids: HashSet<NodeId> = band.iter().map(|b| b.id).collect();
-        net.wires.iter().any(|w| {
-            ids.contains(&w.src.block)
-                || w.dsts.iter().any(|d| ids.contains(&d.block))
-        })
+        net.wires
+            .iter()
+            .any(|w| ids.contains(&w.src.block) || w.dsts.iter().any(|d| ids.contains(&d.block)))
     }
 
     /// Wired rung evaluation. Variable blocks (contacts/coils/
@@ -470,23 +467,20 @@ impl<'a> Cx<'a> {
         band: &[&Block],
         stmts: &mut Vec<Stmt>,
     ) {
-        let ids: HashMap<NodeId, &Block> =
-            band.iter().map(|b| (b.id, *b)).collect();
-        let blocks_map: BTreeMap<NodeId, &Block> =
-            band.iter().map(|b| (b.id, *b)).collect();
+        let ids: HashMap<NodeId, &Block> = band.iter().map(|b| (b.id, *b)).collect();
+        let blocks_map: BTreeMap<NodeId, &Block> = band.iter().map(|b| (b.id, *b)).collect();
         // wires touching this band; cross-rung endpoints are an error.
         // `incoming` tracks flow dsts (variable blocks) with full src
         // PortRefs — data-pin dsts resolve through dst_input instead.
         let mut incoming: HashMap<NodeId, Vec<PortRef>> = HashMap::new();
         let mut wired: HashSet<NodeId> = HashSet::new();
         for w in &net.wires {
-            let touches = ids.contains_key(&w.src.block)
-                || w.dsts.iter().any(|d| ids.contains_key(&d.block));
+            let touches =
+                ids.contains_key(&w.src.block) || w.dsts.iter().any(|d| ids.contains_key(&d.block));
             if !touches {
                 continue;
             }
-            if !ids.contains_key(&w.src.block)
-                || w.dsts.iter().any(|d| !ids.contains_key(&d.block))
+            if !ids.contains_key(&w.src.block) || w.dsts.iter().any(|d| !ids.contains_key(&d.block))
             {
                 self.err(
                     codes::UNSUPPORTED,
@@ -509,10 +503,7 @@ impl<'a> Cx<'a> {
                 if matches!(dst.kind, BlockKind::St | BlockKind::JumpTarget) {
                     self.err(
                         codes::UNSUPPORTED,
-                        format!(
-                            "ladder wire destination block {} cannot sink",
-                            d.block
-                        ),
+                        format!("ladder wire destination block {} cannot sink", d.block),
                         d.block,
                     );
                     continue;
@@ -531,10 +522,7 @@ impl<'a> Cx<'a> {
         // contribute nothing to the flow graph. Dataflow blocks
         // (incl. data taps) still emit — params/assocs may drive them.
         for b in band {
-            if b.kind == BlockKind::Variable
-                && !is_data_var(b)
-                && !wired.contains(&b.id)
-            {
+            if b.kind == BlockKind::Variable && !is_data_var(b) && !wired.contains(&b.id) {
                 self.warn(
                     codes::ORPHAN,
                     format!("ladder element {} not in wire graph", b.id),
@@ -545,9 +533,7 @@ impl<'a> Cx<'a> {
         // unwired dataflow blocks emit unconditionally — their inputs
         // may come from params/assocs rather than wires
         for b in band {
-            if (b.kind != BlockKind::Variable || is_data_var(b))
-                && !wired.contains(&b.id)
-            {
+            if (b.kind != BlockKind::Variable || is_data_var(b)) && !wired.contains(&b.id) {
                 self.emit_block(net, b, &blocks_map, stmts);
             }
         }
@@ -572,12 +558,7 @@ impl<'a> Cx<'a> {
             .iter()
             .filter(|(_, &d)| d == 0)
             .map(|(&id, _)| id)
-            .chain(
-                wired
-                    .iter()
-                    .filter(|id| !deps.contains_key(*id))
-                    .copied(),
-            )
+            .chain(wired.iter().filter(|id| !deps.contains_key(*id)).copied())
             .collect();
         let mut seen: HashSet<NodeId> = HashSet::new();
         while let Some(id) = queue.pop_front() {
@@ -606,9 +587,7 @@ impl<'a> Cx<'a> {
             .copied()
             .collect();
         if !stuck.is_empty() {
-            self.lower_ladder_feedback(
-                net, &stuck, &ids, &blocks_map, &incoming, stmts, &mut seen,
-            );
+            self.lower_ladder_feedback(net, &stuck, &ids, &blocks_map, &incoming, stmts, &mut seen);
         }
         // cycle check: wired blocks still holding deps never evaluated
         for (&id, &d) in &deps {
@@ -772,8 +751,7 @@ impl<'a> Cx<'a> {
         ids: &HashMap<NodeId, &Block>,
         stmts: &mut Vec<Stmt>,
     ) {
-        let blocks_map: BTreeMap<NodeId, &Block> =
-            ids.iter().map(|(&k, &v)| (k, v)).collect();
+        let blocks_map: BTreeMap<NodeId, &Block> = ids.iter().map(|(&k, &v)| (k, v)).collect();
         // merged flow-in: OR of source signals, FALSE when unwired
         let mut fin = Expr {
             kind: ExprKind::Lit(Lit::Bool(false)),
@@ -840,7 +818,10 @@ impl<'a> Cx<'a> {
                 }
                 if let Some(lhs) = self.var_ref(b) {
                     stmts.push(Stmt {
-                        kind: StmtKind::Assign { lhs, rhs: fin.clone() },
+                        kind: StmtKind::Assign {
+                            lhs,
+                            rhs: fin.clone(),
+                        },
                         prov: self.prov(b.id, 0),
                     });
                 }
@@ -850,6 +831,4 @@ impl<'a> Cx<'a> {
             _ => {}
         }
     }
-
-
 }

@@ -1,9 +1,12 @@
 use super::*;
 
-
 /// Merged `tplcc blocks --json` catalog over every --libdir; returns
 /// the `{"libs":[…]}` JSON text (cached).
-pub(crate) fn do_blocks(cfg: &ServeCfg, refresh: bool, cache: &Arc<Mutex<(String, bool)>>) -> String {
+pub(crate) fn do_blocks(
+    cfg: &ServeCfg,
+    refresh: bool,
+    cache: &Arc<Mutex<(String, bool)>>,
+) -> String {
     let need = {
         let c = cache.lock().unwrap();
         refresh || c.1 || c.0.is_empty()
@@ -61,9 +64,10 @@ pub(crate) fn do_libsrc(cfg: &ServeCfg, lib: &str, file: &str) -> Option<Vec<u8>
     let dir = if let Ok(idx) = lib.parse::<usize>() {
         cfg.libdirs.get(idx).cloned()
     } else {
-        cfg.libdirs.iter().find(|d| {
-            d.trim_end_matches('/').rsplit('/').next().unwrap_or(d) == lib
-        }).cloned()
+        cfg.libdirs
+            .iter()
+            .find(|d| d.trim_end_matches('/').rsplit('/').next().unwrap_or(d) == lib)
+            .cloned()
     }?;
     let path = Path::new(&dir).join(file);
     let mut body = std::fs::read(&path).unwrap_or_default();
@@ -95,4 +99,3 @@ pub(crate) fn do_libsrc(cfg: &ServeCfg, lib: &str, file: &str) -> Option<Vec<u8>
         Some(body)
     }
 }
-

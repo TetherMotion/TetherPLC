@@ -160,10 +160,12 @@ pub(crate) unsafe fn mqfn(svc: *const u8, off: usize) -> usize {
     (svc.add(off) as *const usize).read()
 }
 
-pub(crate) type FMqttConnect = unsafe extern "C" fn(*const u8, *const u8, u32, *const u8, *mut u32) -> i32;
+pub(crate) type FMqttConnect =
+    unsafe extern "C" fn(*const u8, *const u8, u32, *const u8, *mut u32) -> i32;
 pub(crate) type FMqttDisconnect = unsafe extern "C" fn(*const u8, u32) -> i32;
 pub(crate) type FMqttStatus = unsafe extern "C" fn(*const u8, u32, *mut u8) -> i32;
-pub(crate) type FMqttPublish = unsafe extern "C" fn(*const u8, u32, *const u8, *const u8, u32, u32, u32) -> i32;
+pub(crate) type FMqttPublish =
+    unsafe extern "C" fn(*const u8, u32, *const u8, *const u8, u32, u32, u32) -> i32;
 pub(crate) type FMqttSubscribe = unsafe extern "C" fn(*const u8, u32, *const u8, u32) -> i32;
 pub(crate) type FMqttReceive = unsafe extern "C" fn(*const u8, u32, *mut u8) -> i32;
 pub(crate) type FMqttReceive5 = unsafe extern "C" fn(*const u8, u32, *mut u8) -> i32;
@@ -224,39 +226,50 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
             let mut pbuf2 = [0u8; 128];
             let mut cbuf = [0u8; 64];
             if crate::rslen(this, MQ_USERNAME_LEN) > 0 {
-                uacstr(this, MQ_USERNAME_LEN, MQ_USERNAME, 63,
-                       ubuf.as_mut_ptr());
+                uacstr(this, MQ_USERNAME_LEN, MQ_USERNAME, 63, ubuf.as_mut_ptr());
                 core::ptr::copy_nonoverlapping(
                     (ubuf.as_ptr() as usize).to_le_bytes().as_ptr(),
-                    cfgp.add(16), 8);
+                    cfgp.add(16),
+                    8,
+                );
             }
             if crate::rslen(this, MQ_PASSWORD_LEN) > 0 {
-                uacstr(this, MQ_PASSWORD_LEN, MQ_PASSWORD, 127,
-                       pbuf2.as_mut_ptr());
+                uacstr(this, MQ_PASSWORD_LEN, MQ_PASSWORD, 127, pbuf2.as_mut_ptr());
                 core::ptr::copy_nonoverlapping(
                     (pbuf2.as_ptr() as usize).to_le_bytes().as_ptr(),
-                    cfgp.add(24), 8);
+                    cfgp.add(24),
+                    8,
+                );
             }
             if crate::rslen(this, MQ_CLIENTID_LEN) > 0 {
-                uacstr(this, MQ_CLIENTID_LEN, MQ_CLIENTID, 63,
-                       cbuf.as_mut_ptr());
+                uacstr(this, MQ_CLIENTID_LEN, MQ_CLIENTID, 63, cbuf.as_mut_ptr());
                 core::ptr::copy_nonoverlapping(
                     (cbuf.as_ptr() as usize).to_le_bytes().as_ptr(),
-                    cfgp.add(32), 8);
+                    cfgp.add(32),
+                    8,
+                );
             }
             let mut wbuf = [0u8; 128];
             let mut pbuf = [0u8; 256];
             if crate::rslen(this, MQ_WILLTOPIC_LEN) > 0 {
-                uacstr(this, MQ_WILLTOPIC_LEN, MQ_WILLTOPIC, 127,
-                       wbuf.as_mut_ptr());
-                let plen = uacstr(this, MQ_WILLPAYLOAD_LEN,
-                                  MQ_WILLPAYLOAD, 255, pbuf.as_mut_ptr());
+                uacstr(this, MQ_WILLTOPIC_LEN, MQ_WILLTOPIC, 127, wbuf.as_mut_ptr());
+                let plen = uacstr(
+                    this,
+                    MQ_WILLPAYLOAD_LEN,
+                    MQ_WILLPAYLOAD,
+                    255,
+                    pbuf.as_mut_ptr(),
+                );
                 core::ptr::copy_nonoverlapping(
                     (wbuf.as_ptr() as usize).to_le_bytes().as_ptr(),
-                    cfgp.add(40), 8);
+                    cfgp.add(40),
+                    8,
+                );
                 core::ptr::copy_nonoverlapping(
                     (pbuf.as_ptr() as usize).to_le_bytes().as_ptr(),
-                    cfgp.add(48), 8);
+                    cfgp.add(48),
+                    8,
+                );
                 wi(56, plen as i32);
                 wi(60, ru32(this.add(MQ_WILLQOS)) as i32);
                 wi(64, ru32(this.add(MQ_WILLRETAIN)) as i32);
@@ -269,25 +282,28 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
             let mut certbuf = [0u8; 128];
             let mut keybuf = [0u8; 128];
             if crate::rslen(this, MQ_TLSCA_LEN) > 0 {
-                uacstr(this, MQ_TLSCA_LEN, MQ_TLSCA, 127,
-                       cabuf.as_mut_ptr());
+                uacstr(this, MQ_TLSCA_LEN, MQ_TLSCA, 127, cabuf.as_mut_ptr());
                 core::ptr::copy_nonoverlapping(
                     (cabuf.as_ptr() as usize).to_le_bytes().as_ptr(),
-                    cfgp.add(80), 8);
+                    cfgp.add(80),
+                    8,
+                );
             }
             if crate::rslen(this, MQ_TLSCERT_LEN) > 0 {
-                uacstr(this, MQ_TLSCERT_LEN, MQ_TLSCERT, 127,
-                       certbuf.as_mut_ptr());
+                uacstr(this, MQ_TLSCERT_LEN, MQ_TLSCERT, 127, certbuf.as_mut_ptr());
                 core::ptr::copy_nonoverlapping(
                     (certbuf.as_ptr() as usize).to_le_bytes().as_ptr(),
-                    cfgp.add(88), 8);
+                    cfgp.add(88),
+                    8,
+                );
             }
             if crate::rslen(this, MQ_TLSKEY_LEN) > 0 {
-                uacstr(this, MQ_TLSKEY_LEN, MQ_TLSKEY, 127,
-                       keybuf.as_mut_ptr());
+                uacstr(this, MQ_TLSKEY_LEN, MQ_TLSKEY, 127, keybuf.as_mut_ptr());
                 core::ptr::copy_nonoverlapping(
                     (keybuf.as_ptr() as usize).to_le_bytes().as_ptr(),
-                    cfgp.add(96), 8);
+                    cfgp.add(96),
+                    8,
+                );
             }
             // MQTT5 connect properties (cfg offsets 104..120)
             wi(104, ru32(this.add(MQ_M5SESSIONEXP)) as i32);
@@ -297,8 +313,13 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
             wi(120, ru32(this.add(MQ_M5REQPROB)) as i32);
             let f: FMqttConnect = core::mem::transmute(mqfn(svc, MQ_SVC_CONNECT));
             let mut h: u32 = 0;
-            let rc = f(svc, buf.as_ptr(), ru32(this.add(MQ_PORT)),
-                       cfg.as_ptr(), &mut h);
+            let rc = f(
+                svc,
+                buf.as_ptr(),
+                ru32(this.add(MQ_PORT)),
+                cfg.as_ptr(),
+                &mut h,
+            );
             set_rc(rc);
             if rc == 0 {
                 wu32(this.add(MQ_HANDLE), h);
@@ -336,17 +357,27 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
             let mut pbuf = [0u8; 512];
             crate::sunits_to_bytes(this, MQ_PAYLOAD, pbuf.as_mut_ptr(), n);
             let f: FMqttPublish = core::mem::transmute(mqfn(svc, MQ_SVC_PUBLISH));
-            let rc = f(svc, ru32(this.add(MQ_HANDLE)),
-                       tbuf.as_ptr(), pbuf.as_ptr(), n as u32,
-                       ru32(this.add(MQ_QOS)), ru32(this.add(MQ_FLG_RETAIN)));
+            let rc = f(
+                svc,
+                ru32(this.add(MQ_HANDLE)),
+                tbuf.as_ptr(),
+                pbuf.as_ptr(),
+                n as u32,
+                ru32(this.add(MQ_QOS)),
+                ru32(this.add(MQ_FLG_RETAIN)),
+            );
             set_rc(rc);
         }
         5 => {
             let mut tbuf = [0u8; 128];
             uacstr(this, MQ_TOPIC_LEN, MQ_TOPIC, 127, tbuf.as_mut_ptr());
             let f: FMqttSubscribe = core::mem::transmute(mqfn(svc, MQ_SVC_SUBSCRIBE));
-            let rc = f(svc, ru32(this.add(MQ_HANDLE)),
-                       tbuf.as_ptr(), ru32(this.add(MQ_QOS)));
+            let rc = f(
+                svc,
+                ru32(this.add(MQ_HANDLE)),
+                tbuf.as_ptr(),
+                ru32(this.add(MQ_QOS)),
+            );
             set_rc(rc);
         }
         6 => {
@@ -376,10 +407,14 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
             let pp = pstage.as_mut_ptr() as usize;
             core::ptr::copy_nonoverlapping(
                 (tp as usize).to_le_bytes().as_ptr(),
-                rx.as_mut_ptr().add(32), 8);
+                rx.as_mut_ptr().add(32),
+                8,
+            );
             core::ptr::copy_nonoverlapping(
                 (pp as usize).to_le_bytes().as_ptr(),
-                rx.as_mut_ptr().add(40), 8);
+                rx.as_mut_ptr().add(40),
+                8,
+            );
             let f: FMqttReceive = core::mem::transmute(mqfn(svc, MQ_SVC_RECEIVE));
             let rc = f(svc, ru32(this.add(MQ_HANDLE)), rx.as_mut_ptr());
             wi32(this.add(MQ_STATUS), rc);
@@ -391,11 +426,16 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
                     u32::from_le_bytes(b)
                 };
                 let tl = rd(8).min(127) as usize;
-                crate::bytes_to_sunits(this, MQ_RXTOPIC_LEN, MQ_RXTOPIC, 127,
-                                       tstage.as_ptr(), tl);
+                crate::bytes_to_sunits(this, MQ_RXTOPIC_LEN, MQ_RXTOPIC, 127, tstage.as_ptr(), tl);
                 let pl = rd(12).min(511) as usize;
-                crate::bytes_to_sunits(this, MQ_RXPAYLOAD_LEN, MQ_RXPAYLOAD, 511,
-                                       pstage.as_ptr(), pl);
+                crate::bytes_to_sunits(
+                    this,
+                    MQ_RXPAYLOAD_LEN,
+                    MQ_RXPAYLOAD,
+                    511,
+                    pstage.as_ptr(),
+                    pl,
+                );
                 wu32(this.add(MQ_RXQOS), rd(16));
                 wu32(this.add(MQ_RXMSGID), rd(20));
                 wu32(this.add(MQ_RXRETAIN), rd(24));
@@ -415,14 +455,15 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
         }
         10 => {
             // exponential backoff: BACKOFFMIN/MAX/EN -> watchdog
-            type FMqttBackoff = unsafe extern "C" fn(
-                *const u8, u32, u32, u32, u32) -> i32;
-            let f: FMqttBackoff =
-                core::mem::transmute(mqfn(svc, MQ_SVC_BACKOFF));
-            set_rc(f(svc, ru32(this.add(MQ_HANDLE)),
-                     ru32(this.add(MQ_BACKOFFMIN)),
-                     ru32(this.add(MQ_BACKOFFMAX)),
-                     ru32(this.add(MQ_BACKOFFEN))));
+            type FMqttBackoff = unsafe extern "C" fn(*const u8, u32, u32, u32, u32) -> i32;
+            let f: FMqttBackoff = core::mem::transmute(mqfn(svc, MQ_SVC_BACKOFF));
+            set_rc(f(
+                svc,
+                ru32(this.add(MQ_HANDLE)),
+                ru32(this.add(MQ_BACKOFFMIN)),
+                ru32(this.add(MQ_BACKOFFMAX)),
+                ru32(this.add(MQ_BACKOFFEN)),
+            ));
         }
         11 => {
             // MQTT5 publish with properties -> TplcMqtt5PubProps
@@ -440,8 +481,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
                 core::ptr::copy_nonoverlapping(b.as_ptr(), pp.add(off), 4);
             };
             let pptr = |off: usize, p: *const u8| {
-                core::ptr::copy_nonoverlapping(
-                    (p as usize).to_le_bytes().as_ptr(), pp.add(off), 8);
+                core::ptr::copy_nonoverlapping((p as usize).to_le_bytes().as_ptr(), pp.add(off), 8);
             };
             pw(0, ru32(this.add(MQ_M5PUBFMT)) as i32);
             pw(4, ru32(this.add(MQ_M5PUBEXPIRY)) as i32);
@@ -450,13 +490,23 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
             let mut xbuf = [0u8; 128];
             let mut ubuf = [0u8; 256];
             if crate::rslen(this, MQ_M5PUBCTYPE_LEN) > 0 {
-                uacstr(this, MQ_M5PUBCTYPE_LEN, MQ_M5PUBCTYPE, 127,
-                       cbuf.as_mut_ptr());
+                uacstr(
+                    this,
+                    MQ_M5PUBCTYPE_LEN,
+                    MQ_M5PUBCTYPE,
+                    127,
+                    cbuf.as_mut_ptr(),
+                );
                 pptr(8, cbuf.as_ptr());
             }
             if crate::rslen(this, MQ_M5PUBRTOPIC_LEN) > 0 {
-                uacstr(this, MQ_M5PUBRTOPIC_LEN, MQ_M5PUBRTOPIC, 127,
-                       rbuf.as_mut_ptr());
+                uacstr(
+                    this,
+                    MQ_M5PUBRTOPIC_LEN,
+                    MQ_M5PUBRTOPIC,
+                    127,
+                    rbuf.as_mut_ptr(),
+                );
                 pptr(16, rbuf.as_ptr());
             }
             let cn = ru32(this.add(MQ_M5PUBCORR_LEN)).min(127) as usize;
@@ -467,19 +517,36 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
                 pw(32, cn as i32);
             }
             if crate::rslen(this, MQ_M5PUBUPROPS_LEN) > 0 {
-                uacstr(this, MQ_M5PUBUPROPS_LEN, MQ_M5PUBUPROPS, 255,
-                       ubuf.as_mut_ptr());
+                uacstr(
+                    this,
+                    MQ_M5PUBUPROPS_LEN,
+                    MQ_M5PUBUPROPS,
+                    255,
+                    ubuf.as_mut_ptr(),
+                );
                 pptr(40, ubuf.as_ptr());
             }
             type FMqttPublish5 = unsafe extern "C" fn(
-                *const u8, u32, *const u8, *const u8, u32, u32, u32,
-                *const u8) -> i32;
-            let f: FMqttPublish5 =
-                core::mem::transmute(mqfn(svc, MQ_SVC_PUBLISH5));
-            set_rc(f(svc, ru32(this.add(MQ_HANDLE)),
-                     tbuf.as_ptr(), plbuf.as_ptr(), n as u32,
-                     ru32(this.add(MQ_QOS)), ru32(this.add(MQ_FLG_RETAIN)),
-                     pr.as_ptr()));
+                *const u8,
+                u32,
+                *const u8,
+                *const u8,
+                u32,
+                u32,
+                u32,
+                *const u8,
+            ) -> i32;
+            let f: FMqttPublish5 = core::mem::transmute(mqfn(svc, MQ_SVC_PUBLISH5));
+            set_rc(f(
+                svc,
+                ru32(this.add(MQ_HANDLE)),
+                tbuf.as_ptr(),
+                plbuf.as_ptr(),
+                n as u32,
+                ru32(this.add(MQ_QOS)),
+                ru32(this.add(MQ_FLG_RETAIN)),
+                pr.as_ptr(),
+            ));
         }
         12 => {
             // MQTT5 subscribe with properties -> TplcMqtt5SubProps
@@ -498,19 +565,29 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
             pw(8, ru32(this.add(MQ_M5SUBRH)) as i32);
             pw(12, ru32(this.add(MQ_M5SUBSID)) as i32);
             if crate::rslen(this, MQ_M5SUBUPROPS_LEN) > 0 {
-                uacstr(this, MQ_M5SUBUPROPS_LEN, MQ_M5SUBUPROPS, 255,
-                       ubuf.as_mut_ptr());
+                uacstr(
+                    this,
+                    MQ_M5SUBUPROPS_LEN,
+                    MQ_M5SUBUPROPS,
+                    255,
+                    ubuf.as_mut_ptr(),
+                );
                 core::ptr::copy_nonoverlapping(
                     (ubuf.as_ptr() as usize).to_le_bytes().as_ptr(),
-                    pp.add(16), 8);
+                    pp.add(16),
+                    8,
+                );
             }
-            type FMqttSubscribe5 = unsafe extern "C" fn(
-                *const u8, u32, *const u8, u32, *const u8) -> i32;
-            let f: FMqttSubscribe5 =
-                core::mem::transmute(mqfn(svc, MQ_SVC_SUBSCRIBE5));
-            set_rc(f(svc, ru32(this.add(MQ_HANDLE)),
-                     tbuf.as_ptr(), ru32(this.add(MQ_QOS)),
-                     pr.as_ptr()));
+            type FMqttSubscribe5 =
+                unsafe extern "C" fn(*const u8, u32, *const u8, u32, *const u8) -> i32;
+            let f: FMqttSubscribe5 = core::mem::transmute(mqfn(svc, MQ_SVC_SUBSCRIBE5));
+            set_rc(f(
+                svc,
+                ru32(this.add(MQ_HANDLE)),
+                tbuf.as_ptr(),
+                ru32(this.add(MQ_QOS)),
+                pr.as_ptr(),
+            ));
         }
         13 => {
             // MQTT5 receive with properties -> TplcMqttRx5 (648B):
@@ -532,12 +609,15 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
             let pp = pstage.as_mut_ptr() as usize;
             core::ptr::copy_nonoverlapping(
                 (tp as usize).to_le_bytes().as_ptr(),
-                rx.as_mut_ptr().add(32), 8);
+                rx.as_mut_ptr().add(32),
+                8,
+            );
             core::ptr::copy_nonoverlapping(
                 (pp as usize).to_le_bytes().as_ptr(),
-                rx.as_mut_ptr().add(40), 8);
-            let f: FMqttReceive5 = core::mem::transmute(
-                mqfn(svc, MQ_SVC_RECEIVE5));
+                rx.as_mut_ptr().add(40),
+                8,
+            );
+            let f: FMqttReceive5 = core::mem::transmute(mqfn(svc, MQ_SVC_RECEIVE5));
             let rc = f(svc, ru32(this.add(MQ_HANDLE)), rx.as_mut_ptr());
             wi32(this.add(MQ_STATUS), rc);
             wu32(this.add(MQ_ERRID), (-rc).max(0) as u32);
@@ -548,11 +628,16 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
                     u32::from_le_bytes(b)
                 };
                 let tl = rd(8).min(127) as usize;
-                crate::bytes_to_sunits(this, MQ_RXTOPIC_LEN, MQ_RXTOPIC, 127,
-                                       tstage.as_ptr(), tl);
+                crate::bytes_to_sunits(this, MQ_RXTOPIC_LEN, MQ_RXTOPIC, 127, tstage.as_ptr(), tl);
                 let pl = rd(12).min(511) as usize;
-                crate::bytes_to_sunits(this, MQ_RXPAYLOAD_LEN, MQ_RXPAYLOAD, 511,
-                                       pstage.as_ptr(), pl);
+                crate::bytes_to_sunits(
+                    this,
+                    MQ_RXPAYLOAD_LEN,
+                    MQ_RXPAYLOAD,
+                    511,
+                    pstage.as_ptr(),
+                    pl,
+                );
                 wu32(this.add(MQ_RXQOS), rd(16));
                 wu32(this.add(MQ_RXMSGID), rd(20));
                 wu32(this.add(MQ_RXRETAIN), rd(24));
@@ -562,12 +647,12 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
                 wu32(this.add(MQ_M5RXSUBID), rd(56));
                 // NUL-terminated prop strings -> wide-format Str
                 // members (u16le len + i16-unit data)
-                let cstr = |dst_len: usize, dst: usize, src: usize,
-                            cap: usize| {
+                let cstr = |dst_len: usize, dst: usize, src: usize, cap: usize| {
                     let mut n = 0usize;
-                    while n < cap && rx[src + n] != 0 { n += 1; }
-                    crate::bytes_to_sunits(this, dst_len, dst, cap,
-                                           rx.as_ptr().add(src), n);
+                    while n < cap && rx[src + n] != 0 {
+                        n += 1;
+                    }
+                    crate::bytes_to_sunits(this, dst_len, dst, cap, rx.as_ptr().add(src), n);
                 };
                 cstr(MQ_M5RXCTYPE_LEN, MQ_M5RXCTYPE, 64, 63);
                 cstr(MQ_M5RXRTOPIC_LEN, MQ_M5RXRTOPIC, 128, 127);
@@ -575,8 +660,14 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mqtt(this: *mut u8, ctx: *mut u8) -> i32 {
                 // correlation data @516, len @512 (binary)
                 let cn = rd(512).min(127) as usize;
                 wu32(this.add(MQ_M5RXCORRDLEN), cn as u32);
-                crate::bytes_to_sunits(this, MQ_M5RXCORR_SLEN, MQ_M5RXCORR,
-                                       127, rx.as_ptr().add(516), cn);
+                crate::bytes_to_sunits(
+                    this,
+                    MQ_M5RXCORR_SLEN,
+                    MQ_M5RXCORR,
+                    127,
+                    rx.as_ptr().add(516),
+                    cn,
+                );
             }
         }
         _ => {

@@ -364,11 +364,9 @@ pub fn emit_program_for_target<'ctx>(
     // all programs share the state blob (their fields are disjoint).
     let ft = lctx.i32_type().fn_type(&[i8p.into()], false);
     for (ti, t) in tasks.iter().enumerate() {
-        let f = g.module.add_function(
-            &format!("__tplc_task_{ti}"),
-            ft,
-            Some(Linkage::Internal),
-        );
+        let f = g
+            .module
+            .add_function(&format!("__tplc_task_{ti}"), ft, Some(Linkage::Internal));
         let bb = lctx.append_basic_block(f, "e");
         g.b.position_at_end(bb);
         let tctx = f.get_nth_param(0).unwrap().into_pointer_value();
@@ -388,15 +386,11 @@ pub fn emit_program_for_target<'ctx>(
                 .find(|p| p.kind == PouKind::Program && p.name.eq_ignore_ascii_case(pn))
                 .unwrap();
             let pf = g.pou_fn(&pou.name);
-            let cs = g
-                .b
-                .build_call(pf, &[prog.into(), blob.into()], "run")
-                .unwrap();
+            let cs =
+                g.b.build_call(pf, &[prog.into(), blob.into()], "run")
+                    .unwrap();
             let v = cs.try_as_basic_value().expect_basic("rc");
-            rc = g
-                .b
-                .build_or(rc, v.into_int_value(), "rc")
-                .unwrap();
+            rc = g.b.build_or(rc, v.into_int_value(), "rc").unwrap();
         }
         g.b.build_return(Some(&rc)).unwrap();
     }

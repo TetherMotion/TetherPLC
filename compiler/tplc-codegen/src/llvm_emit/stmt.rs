@@ -351,8 +351,7 @@ impl<'ctx> Gen<'ctx> {
                         // FUNCTION: result lives in the member named
                         // after the pou (same convention as the
                         // function-call site)
-                        let (rp, rty) =
-                            self.resolve(ctx, &Ref::Var(fname));
+                        let (rp, rty) = self.resolve(ctx, &Ref::Var(fname));
                         let v = self.expr(ctx, e);
                         let v = self.coerce(v, &e.ty, &rty);
                         self.b.build_store(rp, v).unwrap();
@@ -380,5 +379,4 @@ impl<'ctx> Gen<'ctx> {
             self.stmt(ctx, s);
         }
     }
-
 }

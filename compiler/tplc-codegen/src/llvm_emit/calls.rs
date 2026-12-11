@@ -50,7 +50,13 @@ impl<'ctx> Gen<'ctx> {
     /// carry array values, so element access is the only value path;
     /// args/assignments move the bytes raw. Returns false when the
     /// actual isn't a ref (arrays only exist behind refs).
-    pub(crate) fn agg_copy(&mut self, ctx: &Ctx, pe: &Expr, dst: PointerValue<'ctx>, bytes: u64) -> bool {
+    pub(crate) fn agg_copy(
+        &mut self,
+        ctx: &Ctx,
+        pe: &Expr,
+        dst: PointerValue<'ctx>,
+        bytes: u64,
+    ) -> bool {
         let ExprKind::Ref(r) = &pe.kind else {
             return false;
         };
@@ -167,7 +173,10 @@ impl<'ctx> Gen<'ctx> {
     }
 
     /// extend/truncate an int value to i32 (position/length maths)
-    pub(crate) fn as_i32(&mut self, v: inkwell::values::IntValue<'ctx>) -> inkwell::values::IntValue<'ctx> {
+    pub(crate) fn as_i32(
+        &mut self,
+        v: inkwell::values::IntValue<'ctx>,
+    ) -> inkwell::values::IntValue<'ctx> {
         let w = v.get_type().get_bit_width();
         let i32t = self.ctx.i32_type();
         if w < 32 {
@@ -856,5 +865,4 @@ impl<'ctx> Gen<'ctx> {
         let rp = self.off_ptr(scratch, roff);
         self.b.build_load(llty(self.ctx, &rty), rp, "ret").unwrap()
     }
-
 }

@@ -40,8 +40,8 @@ fn read_status_pid(sock: &str) -> Result<u32, String> {
         .call_ok(op::RT_STATUS, &[])
         .map_err(|e| format!("rt_status: {e}"))?;
     /* fixed struct: proto_ver..version[64] then ec tail, then pid at
-       byte offset 128 (proto v4 tail). Older runtimes reply shorter —
-       no pid, no update orchestration. */
+    byte offset 128 (proto v4 tail). Older runtimes reply shorter —
+    no pid, no update orchestration. */
     if pl.len() < 132 {
         return Err(format!(
             "rt_status reply too short for pid ({}B) — runtime predates proto v4",
@@ -64,7 +64,11 @@ fn launch_spec(pid: u32) -> Result<LaunchSpec, String> {
     if !parts.is_empty() {
         parts.remove(0); /* argv[0] — the exe path itself */
     }
-    Ok(LaunchSpec { exe, args: parts, pid })
+    Ok(LaunchSpec {
+        exe,
+        args: parts,
+        pid,
+    })
 }
 
 fn arg_value(args: &[String], key: &str) -> Option<String> {
@@ -78,8 +82,8 @@ fn arg_value(args: &[String], key: &str) -> Option<String> {
 }
 
 /* rebuild the launch args for the successor: drop any previous
-   --resume/--resume-required (the handoff is consumed exactly once —
-   re-resuming would rewind), then append this update's --resume. */
+--resume/--resume-required (the handoff is consumed exactly once —
+re-resuming would rewind), then append this update's --resume. */
 fn successor_args(args: &[String], freeze: &str, strict: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut it = args.iter().peekable();
@@ -90,7 +94,11 @@ fn successor_args(args: &[String], freeze: &str, strict: bool) -> Vec<String> {
         }
         out.push(a.clone());
     }
-    out.push(if strict { "--resume-required".into() } else { "--resume".into() });
+    out.push(if strict {
+        "--resume-required".into()
+    } else {
+        "--resume".into()
+    });
     out.push(freeze.into());
     out
 }
@@ -165,7 +173,9 @@ pub fn cmd_update(args: &[String]) -> i32 {
         i += 1;
     }
     let (Some(new_tplx), Some(sock)) = (new_tplx, sock) else {
-        eprintln!("usage: tplc update <new.tplx> --ctl <sock> [--freeze path] [--health-timeout-ms N]");
+        eprintln!(
+            "usage: tplc update <new.tplx> --ctl <sock> [--freeze path] [--health-timeout-ms N]"
+        );
         return 2;
     };
     if !Path::new(&new_tplx).exists() {
@@ -240,13 +250,20 @@ pub fn cmd_update(args: &[String]) -> i32 {
         }
     };
     if health_ok(&sock, health) {
-        println!("update: SUCCESS — {} now serving pid {} (rollback copy at {})",
-                 new_tplx, new_pid, prev.display());
+        println!(
+            "update: SUCCESS — {} now serving pid {} (rollback copy at {})",
+            new_tplx,
+            new_pid,
+            prev.display()
+        );
         return 0;
     }
 
     /* 8: rollback */
-    eprintln!("tplc update: no healthy ctl within {} ms — rolling back", health_ms);
+    eprintln!(
+        "tplc update: no healthy ctl within {} ms — rolling back",
+        health_ms
+    );
     kill_pid(new_pid);
     wait_pid_exit(new_pid, Duration::from_secs(5));
     rollback(&prev, &args, &sock, health)

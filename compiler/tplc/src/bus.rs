@@ -86,9 +86,9 @@ fn scan_bus(dir: &Path) -> Option<BusHealth> {
         .and_then(|_| file_age_ms(&dir.join(".state")));
     let mut endpoints = Vec::new();
     /* endpoint freshness — for rx files the consumer is the pump; a
-       rx file rewritten constantly proves the BRIDGE is alive, which
-       is exactly the layer confusion this command exists to untangle,
-       so report ages per direction with correct attribution */
+    rx file rewritten constantly proves the BRIDGE is alive, which
+    is exactly the layer confusion this command exists to untangle,
+    so report ages per direction with correct attribution */
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten().take(256) {
             let fname = e.file_name().to_string_lossy().into_owned();
@@ -162,7 +162,14 @@ fn report_bus(h: &BusHealth) -> bool {
     if h.pump_pids.is_empty() {
         println!("  pump      ✗ NO PUMP PROCESS — the wire is dead regardless of what anything above shows");
     } else {
-        println!("  pump      pid {}", h.pump_pids.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(","));
+        println!(
+            "  pump      pid {}",
+            h.pump_pids
+                .iter()
+                .map(|p| p.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        );
     }
 
     /* layer 2: heartbeat — the authoritative wire-health signal */
@@ -223,12 +230,22 @@ fn report_bus(h: &BusHealth) -> bool {
         println!("  endpoints (file exchange):");
         for (key, dir, age, hex) in &h.endpoints {
             /* the byte content IS the wire value for outputs — showing
-               it next to the producer attribution makes "image says ON,
-               wire carries 00" visible in one line */
+            it next to the producer attribution makes "image says ON,
+            wire carries 00" visible in one line */
             if dir == "rx" {
-                println!("    {}.rx = [{}]  written {} — producer: bridge (%Q image)", key, hex, fmt_age(*age));
+                println!(
+                    "    {}.rx = [{}]  written {} — producer: bridge (%Q image)",
+                    key,
+                    hex,
+                    fmt_age(*age)
+                );
             } else {
-                println!("    {}.tx = [{}]  written {} — producer: pump (slave inputs)", key, hex, fmt_age(*age));
+                println!(
+                    "    {}.tx = [{}]  written {} — producer: pump (slave inputs)",
+                    key,
+                    hex,
+                    fmt_age(*age)
+                );
             }
         }
     }
@@ -245,7 +262,7 @@ pub fn cmd_bus(args: &[String]) -> i32 {
         return 2;
     }
     /* same simdir resolution as serve: project walk-up, else the
-       /tmp fallback — the artifacts are the interface, no ctl needed */
+    /tmp fallback — the artifacts are the interface, no ctl needed */
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let simdir = crate::project::discover(&cwd)
         .map(|root| root.join(".tplc").join("sim"))
@@ -271,7 +288,10 @@ pub fn cmd_bus(args: &[String]) -> i32 {
     }
     buses.sort_by(|a, b| a.name.cmp(&b.name));
     if buses.is_empty() {
-        eprintln!("no bus artifacts under {} — nothing scanned or pumped yet", simdir.display());
+        eprintln!(
+            "no bus artifacts under {} — nothing scanned or pumped yet",
+            simdir.display()
+        );
         return 1;
     }
     let mut all_live = true;

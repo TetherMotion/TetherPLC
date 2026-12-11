@@ -164,8 +164,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Pjlink(this: *mut u8, ctx: *mut u8) -> i32
     while vl < 127 && vbuf[vl] != 0 {
         vl += 1;
     }
-    crate::bytes_to_sunits(this, PJL_R_VALUE_LEN, PJL_R_VALUE,
-                           127, vbuf.as_ptr(), vl);
+    crate::bytes_to_sunits(this, PJL_R_VALUE_LEN, PJL_R_VALUE, 127, vbuf.as_ptr(), vl);
     if st != 0 {
         wb(this.add(PJL_BUSY), false);
         wb(this.add(PJL_DONE), true);

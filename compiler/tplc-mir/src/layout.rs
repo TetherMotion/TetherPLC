@@ -11,20 +11,20 @@ use tplc_pkg::sections::{Layd, LaydField, LaydRegion};
 
 type Members = BTreeMap<String, (u64, Type)>;
 
-mod builtin_timers;
-mod builtin_io_svc;
-mod builtin_modbus_sacn;
 mod builtin_bacnet_s7;
 mod builtin_file_mail;
-mod builtin_iec;
-mod builtin_motion;
-mod builtin_ua_eip;
-mod builtin_mqtt_ec;
 mod builtin_ha;
 mod builtin_http;
+mod builtin_iec;
+mod builtin_io_svc;
 mod builtin_misc_fb;
+mod builtin_modbus_sacn;
+mod builtin_motion;
+mod builtin_mqtt_ec;
 mod builtin_tail_a;
 mod builtin_tail_b;
+mod builtin_timers;
+mod builtin_ua_eip;
 
 pub const REGION_GLOBAL: u8 = 0;
 pub const REGION_FB: u8 = 1;
@@ -136,9 +136,9 @@ fn prelayout_fb_types(module: &Module) -> BTreeMap<String, FbLayout> {
                 }
                 fb_type_deps(&v.ty, &mut deps);
             }
-            let ready = deps.iter().all(|n| {
-                fb_types.contains_key(n) || builtin_fb_layout(n).is_some()
-            });
+            let ready = deps
+                .iter()
+                .all(|n| fb_types.contains_key(n) || builtin_fb_layout(n).is_some());
             if ready {
                 let l = layout_fb(pou, &mut fb_types);
                 fb_types.insert(pou.name.clone(), l);
@@ -456,11 +456,7 @@ fn layout_impl(module: &Module, programs: &[Pou], qualify: bool) -> Layout {
         total_size: total.max(1),
         fields,
         fb_types,
-        gvls: module
-            .gvls
-            .iter()
-            .map(|g| g.name.clone())
-            .collect(),
+        gvls: module.gvls.iter().map(|g| g.name.clone()).collect(),
         retain_offset,
         retain_size,
         align: max_align,
@@ -472,7 +468,6 @@ fn layout_impl(module: &Module, programs: &[Pou], qualify: bool) -> Layout {
         },
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -512,11 +507,16 @@ mod tests {
     }
 
     fn fb_ty(name: &str) -> Type {
-        Type::Fb { name: name.to_string() }
+        Type::Fb {
+            name: name.to_string(),
+        }
     }
 
     fn dint() -> Type {
-        Type::Int { signed: true, bits: 32 }
+        Type::Int {
+            signed: true,
+            bits: 32,
+        }
     }
 
     /// The regression shape behind "unknown FB type FB_HaBridge":
@@ -526,7 +526,10 @@ mod tests {
     #[test]
     fn forward_fb_reference_layouts_in_dependency_order() {
         let m = module(vec![
-            fb("FB_Outer", vec![var("inner", fb_ty("FB_Inner")), var("x", dint())]),
+            fb(
+                "FB_Outer",
+                vec![var("inner", fb_ty("FB_Inner")), var("x", dint())],
+            ),
             fb("FB_Inner", vec![var("y", dint())]),
         ]);
         let types = prelayout_fb_types(&m);
@@ -535,7 +538,11 @@ mod tests {
         // outer must embed inner's size — not zero, not panicking
         assert!(inner.size >= 4);
         assert!(outer.size >= inner.size);
-        let (_, (off, ty)) = outer.members.iter().find(|(n, _)| n.as_str() == "inner").unwrap();
+        let (_, (off, ty)) = outer
+            .members
+            .iter()
+            .find(|(n, _)| n.as_str() == "inner")
+            .unwrap();
         assert!(matches!(ty, Type::Fb { name } if name == "FB_Inner"));
         assert_eq!(off % inner.align.max(1), 0, "member aligned");
     }
@@ -558,7 +565,11 @@ mod tests {
     /// FBs nested in arrays and structs count as layout dependencies too.
     #[test]
     fn array_and_struct_nested_fb_deps_order_layout() {
-        let arr = Type::Array { elem: Box::new(fb_ty("FB_Leaf")), lo: 0, hi: 1 };
+        let arr = Type::Array {
+            elem: Box::new(fb_ty("FB_Leaf")),
+            lo: 0,
+            hi: 1,
+        };
         let m = module(vec![
             fb("FB_Holder", vec![var("items", arr)]),
             fb("FB_Leaf", vec![var("x", dint())]),
@@ -571,9 +582,10 @@ mod tests {
     /// Builtin FB members never block ordering — they need no module decl.
     #[test]
     fn builtin_members_are_always_ready() {
-        let m = module(vec![
-            fb("FB_Mine", vec![var("t", fb_ty("FB_HaApi")), var("x", dint())]),
-        ]);
+        let m = module(vec![fb(
+            "FB_Mine",
+            vec![var("t", fb_ty("FB_HaApi")), var("x", dint())],
+        )]);
         let types = prelayout_fb_types(&m);
         assert!(types.contains_key("FB_Mine"));
     }

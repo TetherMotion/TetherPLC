@@ -123,10 +123,10 @@ unsafe fn wu64(p: *mut u8, v: u64) {
 }
 
 /* ---- wide-format string marshalling -------------------------------
-   narrow strings share the WSTRING memory shape: element 0 is the
-   length as u16le at the member offset, chars are zero-extended into
-   i16 slots at member+2 stride 2.  these helpers convert between the
-   FB memory and the byte buffers the service ABIs carry. */
+narrow strings share the WSTRING memory shape: element 0 is the
+length as u16le at the member offset, chars are zero-extended into
+i16 slots at member+2 stride 2.  these helpers convert between the
+FB memory and the byte buffers the service ABIs carry. */
 
 /// length of a wide-format string field (u16le prefix at member+0)
 #[inline]
@@ -184,145 +184,144 @@ pub(crate) unsafe fn append_bytes_to_sunits(
     take
 }
 
-
-mod std_fb;
-mod socket;
-mod serial;
 mod ads;
-mod rtmon;
+mod aes70;
+mod bacnet;
+mod cam;
+mod can_open;
+mod db;
+mod dmx;
+mod dyn_mem;
+mod ec_diag_read;
+mod ec_sync;
+mod eip;
+mod en_ocean;
+mod event_log;
+mod fifo;
+mod ftp;
+mod genibus;
+mod ha_api;
+mod http;
+mod iec61850;
+mod iec870;
+mod io_link;
+mod iof;
+mod kin;
+mod mbus;
+mod mcgroup;
 mod modbus;
 mod modbus_rtu;
-mod sacn;
-mod bacnet;
-mod pjlink;
-mod s7;
-mod s5;
-mod ftp;
-mod smtp;
-mod http;
-mod iec870;
 mod motion_axis;
-mod nci_chan;
-mod fifo;
-mod kin;
-mod mcgroup;
-mod cam;
-mod path;
-mod ua_client;
-mod eip;
-mod iec61850;
-mod mqtt;
-mod ha_api;
-mod ec_sync;
-mod ec_diag_read;
-mod can_open;
-mod io_link;
-mod profinet;
-mod soe;
-mod ocpp;
-mod aes70;
-mod dmx;
-mod mbus;
-mod en_ocean;
-mod genibus;
 mod mpbus;
-mod dyn_mem;
-mod event_log;
-mod db;
-mod xml_srv;
+mod mqtt;
+mod nci_chan;
+mod ocpp;
+mod path;
+mod pjlink;
+mod profinet;
+mod rtmon;
+mod s5;
+mod s7;
+mod sacn;
+mod serial;
+mod smtp;
+mod socket;
+mod soe;
+mod std_fb;
 mod sym;
-mod iof;
+mod ua_client;
+mod xml_srv;
 
-#[allow(unused_imports)]
-pub use std_fb::*;
-#[allow(unused_imports)]
-pub use socket::*;
-#[allow(unused_imports)]
-pub use serial::*;
 #[allow(unused_imports)]
 pub use ads::*;
 #[allow(unused_imports)]
-pub use rtmon::*;
+pub use aes70::*;
+#[allow(unused_imports)]
+pub use bacnet::*;
+#[allow(unused_imports)]
+pub use cam::*;
+#[allow(unused_imports)]
+pub use can_open::*;
+#[allow(unused_imports)]
+pub use db::*;
+#[allow(unused_imports)]
+pub use dmx::*;
+#[allow(unused_imports)]
+pub use dyn_mem::*;
+#[allow(unused_imports)]
+pub use ec_diag_read::*;
+#[allow(unused_imports)]
+pub use ec_sync::*;
+#[allow(unused_imports)]
+pub use eip::*;
+#[allow(unused_imports)]
+pub use en_ocean::*;
+#[allow(unused_imports)]
+pub use event_log::*;
+#[allow(unused_imports)]
+pub use fifo::*;
+#[allow(unused_imports)]
+pub use ftp::*;
+#[allow(unused_imports)]
+pub use genibus::*;
+#[allow(unused_imports)]
+pub use ha_api::*;
+pub use http::*;
+#[allow(unused_imports)]
+pub use iec61850::*;
+#[allow(unused_imports)]
+pub use iec870::*;
+#[allow(unused_imports)]
+pub use io_link::*;
+#[allow(unused_imports)]
+pub use iof::*;
+#[allow(unused_imports)]
+pub use kin::*;
+#[allow(unused_imports)]
+pub use mbus::*;
+#[allow(unused_imports)]
+pub use mcgroup::*;
 #[allow(unused_imports)]
 pub use modbus::*;
 #[allow(unused_imports)]
 pub use modbus_rtu::*;
 #[allow(unused_imports)]
-pub use sacn::*;
-#[allow(unused_imports)]
-pub use bacnet::*;
-#[allow(unused_imports)]
-pub use pjlink::*;
-#[allow(unused_imports)]
-pub use s7::*;
-#[allow(unused_imports)]
-pub use s5::*;
-#[allow(unused_imports)]
-pub use ftp::*;
-#[allow(unused_imports)]
-pub use smtp::*;
-pub use http::*;
-#[allow(unused_imports)]
-pub use iec870::*;
-#[allow(unused_imports)]
 pub use motion_axis::*;
-#[allow(unused_imports)]
-pub use nci_chan::*;
-#[allow(unused_imports)]
-pub use fifo::*;
-#[allow(unused_imports)]
-pub use kin::*;
-#[allow(unused_imports)]
-pub use mcgroup::*;
-#[allow(unused_imports)]
-pub use cam::*;
-#[allow(unused_imports)]
-pub use path::*;
-#[allow(unused_imports)]
-pub use ua_client::*;
-#[allow(unused_imports)]
-pub use eip::*;
-#[allow(unused_imports)]
-pub use iec61850::*;
-#[allow(unused_imports)]
-pub use mqtt::*;
-#[allow(unused_imports)]
-pub use ha_api::*;
-#[allow(unused_imports)]
-pub use ec_sync::*;
-#[allow(unused_imports)]
-pub use ec_diag_read::*;
-#[allow(unused_imports)]
-pub use can_open::*;
-#[allow(unused_imports)]
-pub use io_link::*;
-#[allow(unused_imports)]
-pub use profinet::*;
-#[allow(unused_imports)]
-pub use soe::*;
-#[allow(unused_imports)]
-pub use ocpp::*;
-#[allow(unused_imports)]
-pub use aes70::*;
-#[allow(unused_imports)]
-pub use dmx::*;
-#[allow(unused_imports)]
-pub use mbus::*;
-#[allow(unused_imports)]
-pub use en_ocean::*;
-#[allow(unused_imports)]
-pub use genibus::*;
 #[allow(unused_imports)]
 pub use mpbus::*;
 #[allow(unused_imports)]
-pub use dyn_mem::*;
+pub use mqtt::*;
 #[allow(unused_imports)]
-pub use event_log::*;
+pub use nci_chan::*;
 #[allow(unused_imports)]
-pub use db::*;
+pub use ocpp::*;
 #[allow(unused_imports)]
-pub use xml_srv::*;
+pub use path::*;
+#[allow(unused_imports)]
+pub use pjlink::*;
+#[allow(unused_imports)]
+pub use profinet::*;
+#[allow(unused_imports)]
+pub use rtmon::*;
+#[allow(unused_imports)]
+pub use s5::*;
+#[allow(unused_imports)]
+pub use s7::*;
+#[allow(unused_imports)]
+pub use sacn::*;
+#[allow(unused_imports)]
+pub use serial::*;
+#[allow(unused_imports)]
+pub use smtp::*;
+#[allow(unused_imports)]
+pub use socket::*;
+#[allow(unused_imports)]
+pub use soe::*;
+#[allow(unused_imports)]
+pub use std_fb::*;
 #[allow(unused_imports)]
 pub use sym::*;
 #[allow(unused_imports)]
-pub use iof::*;
+pub use ua_client::*;
+#[allow(unused_imports)]
+pub use xml_srv::*;

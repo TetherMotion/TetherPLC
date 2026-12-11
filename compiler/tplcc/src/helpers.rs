@@ -1,7 +1,7 @@
+use crate::libs;
 use std::time::{Duration, Instant};
 use tplc_mir::ir::Prov;
 use tplc_pkg::format::SectionType;
-use crate::libs;
 
 /// Always-on compile stage timings. Collection is a few `Instant::now()`
 /// calls and is effectively free next to even the smallest LLVM build;
@@ -105,11 +105,12 @@ pub(crate) fn read_srcs(files: &[String]) -> Vec<(String, String)> {
 /// expansion may append generated sources, and `Prov::St{file}` diag
 /// indices refer into that list (`.fbd.json` entries are masked to
 /// empty text for the ST frontend so indices stay aligned).
-pub(crate) fn compile_srcs(srcs: &[(String, String)]) -> (tplc_st::FrontendOutput, Vec<(String, String)>) {
+pub(crate) fn compile_srcs(
+    srcs: &[(String, String)],
+) -> (tplc_st::FrontendOutput, Vec<(String, String)>) {
     let has_fbd = srcs.iter().any(|(n, _)| n.ends_with(".fbd.json"));
     if !has_fbd {
-        let refs: Vec<(&str, &str)> =
-            srcs.iter().map(|(f, s)| (f.as_str(), s.as_str())).collect();
+        let refs: Vec<(&str, &str)> = srcs.iter().map(|(f, s)| (f.as_str(), s.as_str())).collect();
         return (tplc_st::compile(&refs), srcs.to_vec());
     }
 
@@ -141,7 +142,11 @@ pub(crate) fn compile_srcs(srcs: &[(String, String)]) -> (tplc_st::FrontendOutpu
         .map(|(n, c)| {
             (
                 n.as_str(),
-                if n.ends_with(".fbd.json") { "" } else { c.as_str() },
+                if n.ends_with(".fbd.json") {
+                    ""
+                } else {
+                    c.as_str()
+                },
             )
         })
         .collect();
@@ -181,13 +186,8 @@ fn merge_frontend(
                 )
             })
             .map(|v| {
-                format!(
-                    "{}|{:?}|{:?}",
-                    v.name.to_ascii_uppercase(),
-                    v.kind,
-                    v.ty
-                )
-                .to_ascii_uppercase()
+                format!("{}|{:?}|{:?}", v.name.to_ascii_uppercase(), v.kind, v.ty)
+                    .to_ascii_uppercase()
             })
             .collect();
         v.sort();
@@ -404,4 +404,3 @@ pub(crate) fn lib_sources(path: &str) -> Vec<(String, String)> {
     }
     out
 }
-

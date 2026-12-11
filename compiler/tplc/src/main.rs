@@ -263,9 +263,9 @@ fn cmd_serve(tools: &Tools, args: &[String]) -> i32 {
         v
     };
     let args = &filtered[..];
-    let project_root = std::sync::Arc::new(std::sync::Mutex::new(
-        resolve_serve_project(project_dir.as_deref()),
-    ));
+    let project_root = std::sync::Arc::new(std::sync::Mutex::new(resolve_serve_project(
+        project_dir.as_deref(),
+    )));
     let mut cfg = serve::ServeCfg {
         project_root,
         ctl_sock: String::new(),
@@ -285,9 +285,7 @@ fn cmd_serve(tools: &Tools, args: &[String]) -> i32 {
         ecpump: tools.find("tplc-ec-pump"),
         tools: tools.clone(),
         simdir: std::path::PathBuf::new(),
-        buses: std::sync::Arc::new(std::sync::Mutex::new(
-            serve::BusManager::default(),
-        )),
+        buses: std::sync::Arc::new(std::sync::Mutex::new(serve::BusManager::default())),
         auto_rt: false,
         last_pkg: std::sync::Arc::new(std::sync::Mutex::new(None)),
         deployed_pkg: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -351,11 +349,11 @@ fn cmd_serve(tools: &Tools, args: &[String]) -> i32 {
         };
     }
     /* Auto runtime: serve spawns/restarts tether-plc itself — but only
-       when the user didn't name a target.  --ctl/--socket or
-       TPLC_CTL_SOCK means "talk to THAT runtime", so hands off; a
-       session-resolved or default sock is "its own instance" territory.
-       TPLC_NO_AUTO_RT=1 / --no-auto-rt opts out; --auto-rt forces on
-       (e.g. tests that want a private sock AND supervision). */
+    when the user didn't name a target.  --ctl/--socket or
+    TPLC_CTL_SOCK means "talk to THAT runtime", so hands off; a
+    session-resolved or default sock is "its own instance" territory.
+    TPLC_NO_AUTO_RT=1 / --no-auto-rt opts out; --auto-rt forces on
+    (e.g. tests that want a private sock AND supervision). */
     let env_ctl = std::env::var("TPLC_CTL_SOCK")
         .ok()
         .filter(|s| !s.is_empty())
@@ -368,9 +366,7 @@ fn cmd_serve(tools: &Tools, args: &[String]) -> i32 {
     } else if auto_rt_flag {
         true
     } else {
-        !ctl_set
-            && !env_ctl
-            && std::env::var("TPLC_NO_AUTO_RT").ok().as_deref() != Some("1")
+        !ctl_set && !env_ctl && std::env::var("TPLC_NO_AUTO_RT").ok().as_deref() != Some("1")
     };
     if cfg.webui.is_none() && !no_webui {
         cfg.webui = ensure_webui_dir();
@@ -388,7 +384,7 @@ fn cmd_serve(tools: &Tools, args: &[String]) -> i32 {
             .unwrap_or_else(|| std::env::temp_dir().join("tplc-sim"));
     }
     /* --bus seeds buses.json before serve's autostart picks the
-       configs up — repeatable, upsert semantics */
+    configs up — repeatable, upsert semantics */
     for spec in &bus_specs {
         match serve::parse_bus_spec(spec) {
             Ok(b) => {
@@ -450,11 +446,11 @@ fn webui_candidates() -> Vec<std::path::PathBuf> {
 }
 
 /* ---------------- WebUI auto-build ----------------------------------
-   `cargo run -- dev` should just work: when a sibling TetherWebUI
-   checkout is found, its dist/ is (re)built when missing or stale —
-   any source newer than dist/index.html triggers `npm run build`
-   (with `npm install` first when node_modules is absent).
-   TPLC_NO_WEBUI_BUILD=1 opts out (CI/minimal environments). */
+`cargo run -- dev` should just work: when a sibling TetherWebUI
+checkout is found, its dist/ is (re)built when missing or stale —
+any source newer than dist/index.html triggers `npm run build`
+(with `npm install` first when node_modules is absent).
+TPLC_NO_WEBUI_BUILD=1 opts out (CI/minimal environments). */
 
 /// Newest mtime under `dir` (recursive, capped so pathological trees
 /// like node_modules can't stall startup).
@@ -463,7 +459,9 @@ fn newest_mtime(dir: &std::path::Path) -> Option<std::time::SystemTime> {
     let mut stack = vec![dir.to_path_buf()];
     let mut seen = 0usize;
     while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
         for e in rd.flatten() {
             seen += 1;
             if seen > 50_000 {
@@ -502,14 +500,15 @@ fn webui_stale(root: &std::path::Path, dist: &std::path::Path) -> bool {
             }
         }
     }
-    for f in ["index.html", "package.json", "package-lock.json",
-              "vite.config.ts", "vite.config.js", "tsconfig.json"] {
-        if let Some(t) = root
-            .join(f)
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-        {
+    for f in [
+        "index.html",
+        "package.json",
+        "package-lock.json",
+        "vite.config.ts",
+        "vite.config.js",
+        "tsconfig.json",
+    ] {
+        if let Some(t) = root.join(f).metadata().and_then(|m| m.modified()).ok() {
             if t > stamp {
                 return true;
             }
@@ -535,7 +534,10 @@ fn build_webui(root: &std::path::Path) -> bool {
             return false;
         }
     }
-    eprintln!("tplc: building WebUI (npm run build in {}) …", root.display());
+    eprintln!(
+        "tplc: building WebUI (npm run build in {}) …",
+        root.display()
+    );
     let ok = Command::new("npm")
         .args(["run", "build"])
         .current_dir(root)
@@ -668,10 +670,21 @@ fn cmd_new(args: &[String]) -> i32 {
     let path = std::path::PathBuf::from(&dir);
     match project::init(&path, name.as_deref()) {
         Ok(p) => {
-            println!("tplc: project `{}` at {}", p.display_name(), p.root.display());
+            println!(
+                "tplc: project `{}` at {}",
+                p.display_name(),
+                p.root.display()
+            );
             println!("  manifest  {}", p.manifest_path().display());
             println!("  sources   {:?}", p.manifest.sources);
-            println!("  git       {}", if git::is_repo(&p.root) { "initialized" } else { "unavailable" });
+            println!(
+                "  git       {}",
+                if git::is_repo(&p.root) {
+                    "initialized"
+                } else {
+                    "unavailable"
+                }
+            );
             println!("next: cd {} && tplc dev", p.root.display());
             0
         }
@@ -698,7 +711,10 @@ fn cmd_project(args: &[String]) -> i32 {
             0
         }
         "show" => {
-            println!("{}", serde_json::to_string_pretty(&proj.manifest).unwrap_or_default());
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&proj.manifest).unwrap_or_default()
+            );
             0
         }
         "set" => {
@@ -715,7 +731,10 @@ fn cmd_project(args: &[String]) -> i32 {
                 eprintln!("tplc project set: nothing changed (known keys: name description sources libs taskPeriodNs imageIn imageOut deployMap)");
                 return 2;
             }
-            let p2 = project::Project { root: proj.root.clone(), manifest: m };
+            let p2 = project::Project {
+                root: proj.root.clone(),
+                manifest: m,
+            };
             match p2.save() {
                 Ok(()) => {
                     println!("saved {}", p2.manifest_path().display());
@@ -742,8 +761,20 @@ fn set_manifest_field(m: &mut project::Manifest, k: &str, v: &str) -> bool {
         "imageIn" => m.image_in = v.parse().unwrap_or(64),
         "imageOut" => m.image_out = v.parse().unwrap_or(64),
         "deployMap" => m.deploy_map = Some(v.to_string()),
-        "sources" => m.sources = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
-        "libs" => m.libs = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
+        "sources" => {
+            m.sources = v
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        }
+        "libs" => {
+            m.libs = v
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        }
         _ => return false,
     }
     true

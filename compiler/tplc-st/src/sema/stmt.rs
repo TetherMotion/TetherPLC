@@ -165,7 +165,13 @@ impl<'e> Checker<'e> {
     }
 
     /// Record a case-selector interval; overlap → unreachable-case lint.
-    pub(crate) fn case_cover(&mut self, covered: &mut Vec<(i64, i64)>, lo: i64, hi: i64, prov: &Prov) {
+    pub(crate) fn case_cover(
+        &mut self,
+        covered: &mut Vec<(i64, i64)>,
+        lo: i64,
+        hi: i64,
+        prov: &Prov,
+    ) {
         if covered.iter().any(|&(l, h)| lo <= h && l <= hi) {
             self.diags.push(Diag::warning(
                 wcodes::UNREACHABLE_CASE,
@@ -175,5 +181,4 @@ impl<'e> Checker<'e> {
         }
         covered.push((lo, hi));
     }
-
 }

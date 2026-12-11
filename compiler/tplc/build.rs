@@ -88,9 +88,7 @@ fn pump_supports_scan(pump: &std::path::Path) -> bool {
         Ok(o) => {
             let mut s = String::from_utf8_lossy(&o.stdout).into_owned();
             s.push_str(&String::from_utf8_lossy(&o.stderr));
-            o.status.success()
-                && s.contains("--scan")
-                && !s.contains("unknown arg")
+            o.status.success() && s.contains("--scan") && !s.contains("unknown arg")
         }
         Err(_) => false,
     }
@@ -153,10 +151,17 @@ fn main() {
 
     // 1. configure once
     if !build.join("CMakeCache.txt").is_file() {
-        println!("cargo:warning=tplc: configuring CMake build dir {}", build.display());
-        let (ok, log) = run_capture(Command::new("cmake")
-            .arg("-S").arg(&root)
-            .arg("-B").arg(&build));
+        println!(
+            "cargo:warning=tplc: configuring CMake build dir {}",
+            build.display()
+        );
+        let (ok, log) = run_capture(
+            Command::new("cmake")
+                .arg("-S")
+                .arg(&root)
+                .arg("-B")
+                .arg(&build),
+        );
         if !ok {
             println!(
                 "cargo:warning=tplc: cmake configure failed — run `cmake -B build` manually; `tplc doctor` will list missing tools\n{}",
@@ -185,10 +190,15 @@ fn main() {
         let mut missing = Vec::new();
         let mut last_log = batch_log;
         for t in TOOLS {
-            let (ok, log) = run_capture(Command::new("cmake")
-                .arg("--build").arg(&build)
-                .arg("--target").arg(t)
-                .arg("--parallel").arg("8"));
+            let (ok, log) = run_capture(
+                Command::new("cmake")
+                    .arg("--build")
+                    .arg(&build)
+                    .arg("--target")
+                    .arg(t)
+                    .arg("--parallel")
+                    .arg("8"),
+            );
             if !ok {
                 missing.push(*t);
                 last_log = log;
@@ -223,19 +233,28 @@ fn main() {
             let _ = std::fs::remove_file(&pump);
         }
         let pump_build = |build: &std::path::Path| {
-            run_capture(Command::new("cmake")
-                .arg("--build").arg(build)
-                .arg("--target").arg("tplc-ec-pump")
-                .arg("--parallel").arg("8"))
+            run_capture(
+                Command::new("cmake")
+                    .arg("--build")
+                    .arg(build)
+                    .arg("--target")
+                    .arg("tplc-ec-pump")
+                    .arg("--parallel")
+                    .arg("8"),
+            )
         };
         let (mut ok, mut log) = pump_build(&build);
         if !ok {
             log_cmake_failure(&build, "tplc-ec-pump target build", &log);
             // A configure-drift failure (missing target, stale cache)
             // is recoverable: re-run configure, then build once more.
-            let (cok, clog) = run_capture(Command::new("cmake")
-                .arg("-S").arg(&root)
-                .arg("-B").arg(&build));
+            let (cok, clog) = run_capture(
+                Command::new("cmake")
+                    .arg("-S")
+                    .arg(&root)
+                    .arg("-B")
+                    .arg(&build),
+            );
             if !cok {
                 log_cmake_failure(&build, "cmake reconfigure", &clog);
             } else {
@@ -243,11 +262,7 @@ fn main() {
                 ok = r.0;
                 log = r.1;
                 if !ok {
-                    log_cmake_failure(
-                        &build,
-                        "tplc-ec-pump post-reconfigure build",
-                        &log,
-                    );
+                    log_cmake_failure(&build, "tplc-ec-pump post-reconfigure build", &log);
                 }
             }
         }

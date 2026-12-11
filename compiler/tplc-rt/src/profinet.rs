@@ -92,35 +92,37 @@ pub unsafe extern "C" fn __tplc_rt_FB_Profinet(this: *mut u8, ctx: *mut u8) -> i
     match op {
         1 => {
             let f: unsafe extern "C" fn(*const u8, u32) -> i32 =
-                core::mem::transmute(
-                    (svc.add(PN_SVC_OPEN) as *const usize).read(),
-                );
+                core::mem::transmute((svc.add(PN_SVC_OPEN) as *const usize).read());
             set_rc(f(svc, port));
         }
         2 => {
             let f: unsafe extern "C" fn(*const u8, u32) -> i32 =
-                core::mem::transmute(
-                    (svc.add(PN_SVC_CLOSE) as *const usize).read(),
-                );
+                core::mem::transmute((svc.add(PN_SVC_CLOSE) as *const usize).read());
             set_rc(f(svc, port));
         }
         3 => {
             let f: unsafe extern "C" fn(*const u8) -> i32 =
-                core::mem::transmute(
-                    (svc.add(PN_SVC_STATE) as *const usize).read(),
-                );
+                core::mem::transmute((svc.add(PN_SVC_STATE) as *const usize).read());
             set_rc(f(svc));
         }
         4 => {
             /* pn_identify(svc, port, xid, name*, cap, vendor*, device*,
-               role*, instance*, oem*, raw*, raw_cap, raw_len*) */
+            role*, instance*, oem*, raw*, raw_cap, raw_len*) */
             let f: unsafe extern "C" fn(
-                *const u8, u32, u32, *mut u8, u32, *mut u32, *mut u32,
-                *mut u32, *mut u32, *mut u32, *mut u8, u32,
+                *const u8,
+                u32,
+                u32,
+                *mut u8,
+                u32,
                 *mut u32,
-            ) -> i32 = core::mem::transmute(
-                (svc.add(PN_SVC_IDENT) as *const usize).read(),
-            );
+                *mut u32,
+                *mut u32,
+                *mut u32,
+                *mut u32,
+                *mut u8,
+                u32,
+                *mut u32,
+            ) -> i32 = core::mem::transmute((svc.add(PN_SVC_IDENT) as *const usize).read());
             let mut nbuf = [0u8; 40];
             let mut vendor: u32 = 0;
             let mut device: u32 = 0;
@@ -128,9 +130,18 @@ pub unsafe extern "C" fn __tplc_rt_FB_Profinet(this: *mut u8, ctx: *mut u8) -> i
             let mut inst: u32 = 0;
             let mut oem: u32 = 0;
             let rc = f(
-                svc, port, xid, nbuf.as_mut_ptr(), 32,
-                &mut vendor, &mut device, &mut role, &mut inst,
-                &mut oem, core::ptr::null_mut(), 0,
+                svc,
+                port,
+                xid,
+                nbuf.as_mut_ptr(),
+                32,
+                &mut vendor,
+                &mut device,
+                &mut role,
+                &mut inst,
+                &mut oem,
+                core::ptr::null_mut(),
+                0,
                 core::ptr::null_mut(),
             );
             /* Str{31}: u8 len + chars */
@@ -138,8 +149,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Profinet(this: *mut u8, ctx: *mut u8) -> i
             while nl < 31 && nbuf[nl] != 0 {
                 nl += 1;
             }
-            crate::bytes_to_sunits(this, PN_NAME, PN_NAME + 2,
-                                   31, nbuf.as_ptr(), nl);
+            crate::bytes_to_sunits(this, PN_NAME, PN_NAME + 2, 31, nbuf.as_ptr(), nl);
             wu32(this.add(PN_VENDOR), vendor);
             wu32(this.add(PN_DEVID), device);
             wu32(this.add(PN_ROLE), role);
@@ -149,74 +159,101 @@ pub unsafe extern "C" fn __tplc_rt_FB_Profinet(this: *mut u8, ctx: *mut u8) -> i
         }
         5 => {
             /* pn_dcp_get(svc, port, xid, option u8, sub u8, data*,
-               cap, out_len*) -> i32 */
+            cap, out_len*) -> i32 */
             let f: unsafe extern "C" fn(
-                *const u8, u32, u32, u8, u8, *mut u8, u32, *mut u32,
-            ) -> i32 = core::mem::transmute(
-                (svc.add(PN_SVC_DCPGET) as *const usize).read(),
-            );
+                *const u8,
+                u32,
+                u32,
+                u8,
+                u8,
+                *mut u8,
+                u32,
+                *mut u32,
+            ) -> i32 = core::mem::transmute((svc.add(PN_SVC_DCPGET) as *const usize).read());
             let mut out_len: u32 = 0;
             let rc = f(
-                svc, port, xid,
+                svc,
+                port,
+                xid,
                 ru32(this.add(PN_OPTION)) as u8,
                 ru32(this.add(PN_SUB)) as u8,
-                this.add(PN_OD), 64, &mut out_len,
+                this.add(PN_OD),
+                64,
+                &mut out_len,
             );
             wu32(this.add(PN_DLEN), out_len);
             set_rc(rc);
         }
         6 => {
             /* pn_dcp_set(svc, port, xid, option u8, sub u8, data*,
-               len) -> i32 */
-            let f: unsafe extern "C" fn(
-                *const u8, u32, u32, u8, u8, *const u8, u32,
-            ) -> i32 = core::mem::transmute(
-                (svc.add(PN_SVC_DCPSET) as *const usize).read(),
-            );
+            len) -> i32 */
+            let f: unsafe extern "C" fn(*const u8, u32, u32, u8, u8, *const u8, u32) -> i32 =
+                core::mem::transmute((svc.add(PN_SVC_DCPSET) as *const usize).read());
             let len = ru32(this.add(PN_DLEN)).min(64);
             set_rc(f(
-                svc, port, xid,
+                svc,
+                port,
+                xid,
                 ru32(this.add(PN_OPTION)) as u8,
                 ru32(this.add(PN_SUB)) as u8,
-                this.add(PN_OD), len,
+                this.add(PN_OD),
+                len,
             ));
         }
         7 => {
             /* pn_io_exchange(svc, port, out*, out_len, in*, in_cap,
-               in_len*) -> i32 */
+            in_len*) -> i32 */
             let f: unsafe extern "C" fn(
-                *const u8, u32, *const u8, u32, *mut u8, u32,
+                *const u8,
+                u32,
+                *const u8,
+                u32,
+                *mut u8,
+                u32,
                 *mut u32,
-            ) -> i32 = core::mem::transmute(
-                (svc.add(PN_SVC_IOEX) as *const usize).read(),
-            );
+            ) -> i32 = core::mem::transmute((svc.add(PN_SVC_IOEX) as *const usize).read());
             let out_len = ru32(this.add(PN_DLEN)).min(64);
             let mut in_len: u32 = 0;
             let rc = f(
-                svc, port,
-                this.add(PN_IOOUT), out_len,
-                this.add(PN_IOIN), 64, &mut in_len,
+                svc,
+                port,
+                this.add(PN_IOOUT),
+                out_len,
+                this.add(PN_IOIN),
+                64,
+                &mut in_len,
             );
             wu32(this.add(PN_DLEN), in_len);
             set_rc(rc);
         }
         8 => {
             /* pn_io_cr(svc, port, frame_id, out*, out_len, in*,
-               in_cap, in_len*, cyc*, stat*) -> i32: IOCR APDU
-               exchange — XID=frame_id (0=keep), DLEN=out len,
-               PNCYC/PNSTAT receive the device trailer. */
+            in_cap, in_len*, cyc*, stat*) -> i32: IOCR APDU
+            exchange — XID=frame_id (0=keep), DLEN=out len,
+            PNCYC/PNSTAT receive the device trailer. */
             let f: unsafe extern "C" fn(
-                *const u8, u32, u32, *const u8, u32, *mut u8, u32,
-                *mut u32, *mut u32, *mut u32,
-            ) -> i32 = core::mem::transmute(
-                (svc.add(PN_SVC_IOCR) as *const usize).read(),
-            );
+                *const u8,
+                u32,
+                u32,
+                *const u8,
+                u32,
+                *mut u8,
+                u32,
+                *mut u32,
+                *mut u32,
+                *mut u32,
+            ) -> i32 = core::mem::transmute((svc.add(PN_SVC_IOCR) as *const usize).read());
             let out_len = ru32(this.add(PN_DLEN)).min(64);
             let mut in_len: u32 = 0;
             let rc = f(
-                svc, port, ru32(this.add(PN_XID)),
-                this.add(PN_IOOUT), out_len,
-                this.add(PN_IOIN), 64, &mut in_len,
+                svc,
+                port,
+                ru32(this.add(PN_XID)),
+                this.add(PN_IOOUT),
+                out_len,
+                this.add(PN_IOIN),
+                64,
+                &mut in_len,
                 this.add(PN_PNCYC) as *mut u32,
                 this.add(PN_PNSTAT) as *mut u32,
             );
@@ -224,9 +261,9 @@ pub unsafe extern "C" fn __tplc_rt_FB_Profinet(this: *mut u8, ctx: *mut u8) -> i
             set_rc(rc);
         }
         /* PNIO-CM AR ops: ARBLK[0..DLEN) carries encoded PNIO blocks
-           in; the service copies input before writing the response, so
-           the same buffer receives res_blocks and DLEN becomes
-           res_len. ARPSTAT receives the NDR pnio_status. */
+        in; the service copies input before writing the response, so
+        the same buffer receives res_blocks and DLEN becomes
+        res_len. ARPSTAT receives the NDR pnio_status. */
         9..=11 | 14 => {
             let vt = match op {
                 9 => PN_SVC_ARCONN,
@@ -239,33 +276,55 @@ pub unsafe extern "C" fn __tplc_rt_FB_Profinet(this: *mut u8, ctx: *mut u8) -> i
             let mut pstat: u32 = 0;
             let rc = if op == 9 {
                 /* pn_ar_connect(svc, port, dev*, act*, ar*, blocks,
-                   blen, res*, res_cap, res_len*, pnio_status*) */
+                blen, res*, res_cap, res_len*, pnio_status*) */
                 let f: unsafe extern "C" fn(
-                    *const u8, u32, *const u8, *const u8, *const u8,
-                    *const u8, u32, *mut u8, u32, *mut u32, *mut u32,
-                ) -> i32 = core::mem::transmute(
-                    (svc.add(vt) as *const usize).read(),
-                );
+                    *const u8,
+                    u32,
+                    *const u8,
+                    *const u8,
+                    *const u8,
+                    *const u8,
+                    u32,
+                    *mut u8,
+                    u32,
+                    *mut u32,
+                    *mut u32,
+                ) -> i32 = core::mem::transmute((svc.add(vt) as *const usize).read());
                 f(
-                    svc, port,
-                    this.add(PN_DEVOBJ), this.add(PN_ACTUUID),
+                    svc,
+                    port,
+                    this.add(PN_DEVOBJ),
+                    this.add(PN_ACTUUID),
                     this.add(PN_ARUUID),
-                    this.add(PN_ARBLK), blk_len,
-                    this.add(PN_ARBLK), 512, &mut res_len, &mut pstat,
+                    this.add(PN_ARBLK),
+                    blk_len,
+                    this.add(PN_ARBLK),
+                    512,
+                    &mut res_len,
+                    &mut pstat,
                 )
             } else {
                 /* pn_ar_write/control/read(svc, port, blocks, blen,
-                   res*, res_cap, res_len*, pnio_status*) */
+                res*, res_cap, res_len*, pnio_status*) */
                 let f: unsafe extern "C" fn(
-                    *const u8, u32, *const u8, u32, *mut u8, u32,
-                    *mut u32, *mut u32,
-                ) -> i32 = core::mem::transmute(
-                    (svc.add(vt) as *const usize).read(),
-                );
+                    *const u8,
+                    u32,
+                    *const u8,
+                    u32,
+                    *mut u8,
+                    u32,
+                    *mut u32,
+                    *mut u32,
+                ) -> i32 = core::mem::transmute((svc.add(vt) as *const usize).read());
                 f(
-                    svc, port,
-                    this.add(PN_ARBLK), blk_len,
-                    this.add(PN_ARBLK), 512, &mut res_len, &mut pstat,
+                    svc,
+                    port,
+                    this.add(PN_ARBLK),
+                    blk_len,
+                    this.add(PN_ARBLK),
+                    512,
+                    &mut res_len,
+                    &mut pstat,
                 )
             };
             wu32(this.add(PN_DLEN), res_len);
@@ -274,27 +333,30 @@ pub unsafe extern "C" fn __tplc_rt_FB_Profinet(this: *mut u8, ctx: *mut u8) -> i
         }
         12 => {
             /* pn_ar_service(svc, port, timeout_ms, ar_state*) -> i32:
-               pumps one CM datagram; STATUS 1 = AppReady consumed. */
+            pumps one CM datagram; STATUS 1 = AppReady consumed. */
             let f: unsafe extern "C" fn(*const u8, u32, u32, *mut u32) -> i32 =
-                core::mem::transmute(
-                    (svc.add(PN_SVC_ARSRV) as *const usize).read(),
-                );
-            let rc = f(svc, port, ru32(this.add(PN_XID)),
-                       this.add(PN_ARSTATE) as *mut u32);
+                core::mem::transmute((svc.add(PN_SVC_ARSRV) as *const usize).read());
+            let rc = f(
+                svc,
+                port,
+                ru32(this.add(PN_XID)),
+                this.add(PN_ARSTATE) as *mut u32,
+            );
             set_rc(rc);
         }
         13 => {
             /* pn_ar_state(svc, port, ar_state*, session_key*,
-               ar_uuid*) -> i32 */
-            let f: unsafe extern "C" fn(
-                *const u8, u32, *mut u32, *mut u16, *mut u8,
-            ) -> i32 = core::mem::transmute(
-                (svc.add(PN_SVC_ARSTATE) as *const usize).read(),
-            );
+            ar_uuid*) -> i32 */
+            let f: unsafe extern "C" fn(*const u8, u32, *mut u32, *mut u16, *mut u8) -> i32 =
+                core::mem::transmute((svc.add(PN_SVC_ARSTATE) as *const usize).read());
             let mut key: u16 = 0;
-            let rc = f(svc, port,
-                       this.add(PN_ARSTATE) as *mut u32,
-                       &mut key, this.add(PN_ARUUID));
+            let rc = f(
+                svc,
+                port,
+                this.add(PN_ARSTATE) as *mut u32,
+                &mut key,
+                this.add(PN_ARUUID),
+            );
             wu32(this.add(PN_ARKEY), u32::from(key));
             set_rc(rc);
         }

@@ -1,6 +1,6 @@
-use std::process::ExitCode;
 use crate::helpers::*;
 use crate::libs;
+use std::process::ExitCode;
 pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     let mut timings = Timings::new();
     let mut json_mode = false;

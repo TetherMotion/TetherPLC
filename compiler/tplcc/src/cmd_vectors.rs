@@ -1,8 +1,8 @@
+use crate::helpers::*;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use tplc_mir::ir::{AtRegion, IoBind, Pou};
 use tplc_mir::layout::layout_program;
-use crate::helpers::*;
 /* ------------------------------------------------------------------ */
 /* vectors — behavior-vector runner (P1-10, doc 14 §3.1)               */
 /* JSONL vectors drive the L1 interpreter; oracle-matiec produces      */
@@ -686,12 +686,7 @@ END_PROGRAM
     }
 
     /// Read a program var by qualified "PROG.name" or bare name.
-    fn read<'a>(
-        rt: &Rt<'a>,
-        layout: &tplc_mir::layout::Layout,
-        prog: &str,
-        name: &str,
-    ) -> Value {
+    fn read<'a>(rt: &Rt<'a>, layout: &tplc_mir::layout::Layout, prog: &str, name: &str) -> Value {
         let key = if layout.fields.contains_key(&format!("{prog}.{name}")) {
             format!("{prog}.{name}")
         } else {
@@ -794,8 +789,11 @@ END_PROGRAM
             ("lib.st".to_string(), st),
         ];
         let out = compile_all(&srcs);
-        assert!(errs(&out).iter().any(|e| e.contains("TPLC_E_MIX_DUP_POU")),
-            "expected dup impl error, got {:?}", errs(&out));
+        assert!(
+            errs(&out).iter().any(|e| e.contains("TPLC_E_MIX_DUP_POU")),
+            "expected dup impl error, got {:?}",
+            errs(&out)
+        );
     }
 
     #[test]
@@ -836,8 +834,11 @@ END_PROGRAM
             ("lib.st".to_string(), ST.to_string()),
         ];
         let out = compile_all(&srcs);
-        assert!(errs(&out).iter().any(|e| e.contains("TPLC_E_MIX_IFACE")),
-            "expected iface mismatch, got {:?}", errs(&out));
+        assert!(
+            errs(&out).iter().any(|e| e.contains("TPLC_E_MIX_IFACE")),
+            "expected iface mismatch, got {:?}",
+            errs(&out)
+        );
     }
 
     /// An FBD-authored `FUNCTION` POU (ret_ty + implicit return var)
@@ -1002,7 +1003,10 @@ END_PROGRAM
             "EK_PID.__dev11_AI0",
             "EK_PID.__dev12_DO0",
         ] {
-            assert!(binds.iter().any(|(n, _)| n == want), "missing io binding {want}");
+            assert!(
+                binds.iter().any(|(n, _)| n == want),
+                "missing io binding {want}"
+            );
         }
 
         let layout = tplc_mir::layout::layout_module(&out.module);
@@ -1053,16 +1057,10 @@ END_PROGRAM
             rt.exec_all(&ctx, &stmts);
             let t = (i + 1) as f64 * 0.01;
             if (t - 2.0).abs() < 1e-6 {
-                do_early = matches!(
-                    rt.read_field(&q("__dev12_DO0")),
-                    Value::Bool(true)
-                );
+                do_early = matches!(rt.read_field(&q("__dev12_DO0")), Value::Bool(true));
             }
             if (t - 4.0).abs() < 1e-6 {
-                do_late = matches!(
-                    rt.read_field(&q("__dev12_DO0")),
-                    Value::Bool(true)
-                );
+                do_late = matches!(rt.read_field(&q("__dev12_DO0")), Value::Bool(true));
                 pid_out = f(member(&mut rt, "pid", "Out"));
             }
         }

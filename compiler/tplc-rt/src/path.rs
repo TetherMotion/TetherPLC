@@ -16,11 +16,11 @@ pub(crate) const PT_STATUS: usize = 20;
 pub(crate) const PT_ERRID: usize = 24;
 pub(crate) const PT_NSEG: usize = 28;
 pub(crate) const PT_DONE: usize = 32;
-pub(crate) const PT_NOW: usize = 40;  // f64
-pub(crate) const PT_F1: usize = 48;   // f64
-pub(crate) const PT_F2: usize = 56;   // f64
-pub(crate) const PT_F3: usize = 64;   // f64
-pub(crate) const PT_POS: usize = 72;  // f64[16]
+pub(crate) const PT_NOW: usize = 40; // f64
+pub(crate) const PT_F1: usize = 48; // f64
+pub(crate) const PT_F2: usize = 56; // f64
+pub(crate) const PT_F3: usize = 64; // f64
+pub(crate) const PT_POS: usize = 72; // f64[16]
 pub(crate) const PT_AUXP: usize = 200; // f64[16]
 pub(crate) const PT_TRID: usize = 328; // u32[10]
 pub(crate) const PT_TACT: usize = 368; // u32[10]
@@ -60,31 +60,38 @@ pub(crate) unsafe fn ptfn(svc: *const u8, off: usize) -> usize {
 
 pub(crate) type FNptCreate = unsafe extern "C" fn(*const u8, *mut u32) -> i32;
 pub(crate) type FNptPathOp = unsafe extern "C" fn(*const u8, u32) -> i32;
-pub(crate) type FNptAdd = unsafe extern "C" fn(
-    *const u8, u32, u32, *const f64, u32, f64, f64, f64,
-) -> i32;
-pub(crate) type FNptSetStart =
-    unsafe extern "C" fn(*const u8, u32, *const f64, u32) -> i32;
-pub(crate) type FNptEval = unsafe extern "C" fn(
-    *const u8, u32, f64, *mut f64, u32, *mut u32, *mut i32,
-    *mut u32,
-) -> i32;
-pub(crate) type FNptInfo =
-    unsafe extern "C" fn(*const u8, u32, *mut u32, *mut f64) -> i32;
+pub(crate) type FNptAdd =
+    unsafe extern "C" fn(*const u8, u32, u32, *const f64, u32, f64, f64, f64) -> i32;
+pub(crate) type FNptSetStart = unsafe extern "C" fn(*const u8, u32, *const f64, u32) -> i32;
+pub(crate) type FNptEval =
+    unsafe extern "C" fn(*const u8, u32, f64, *mut f64, u32, *mut u32, *mut i32, *mut u32) -> i32;
+pub(crate) type FNptInfo = unsafe extern "C" fn(*const u8, u32, *mut u32, *mut f64) -> i32;
 pub(crate) type FNptAddCirc = unsafe extern "C" fn(
-    *const u8, u32, u32, *const f64, u32, *const f64, u32, f64,
-    f64, f64,
+    *const u8,
+    u32,
+    u32,
+    *const f64,
+    u32,
+    *const f64,
+    u32,
+    f64,
+    f64,
+    f64,
 ) -> i32;
 pub(crate) type FNptRelease = unsafe extern "C" fn(*const u8, f64) -> i32;
-pub(crate) type FNptBlocker =
-    unsafe extern "C" fn(*const u8, *mut f64, *mut i32) -> i32;
+pub(crate) type FNptBlocker = unsafe extern "C" fn(*const u8, *mut f64, *mut i32) -> i32;
 pub(crate) type FNptBindGroup = unsafe extern "C" fn(*const u8, u32, u32) -> i32;
 pub(crate) type FNptTraj = unsafe extern "C" fn(
-    *const u8, u32, *mut f64, *mut f64, *mut u32, *mut u32, u32,
+    *const u8,
+    u32,
+    *mut f64,
+    *mut f64,
+    *mut u32,
+    *mut u32,
+    u32,
     *mut u32,
 ) -> i32;
-pub(crate) type FNptTrafo =
-    unsafe extern "C" fn(*const u8, u32, *mut f64, *mut u32) -> i32;
+pub(crate) type FNptTrafo = unsafe extern "C" fn(*const u8, u32, *mut f64, *mut u32) -> i32;
 
 /// `__tplc_rt_FB_Path` — synchronous op dispatch over the tplc-path
 /// path-object table. OP: 0=create, 1=clear, 2=add segment,
@@ -115,8 +122,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Path(this: *mut u8, ctx: *mut u8) -> i32 {
     match op {
         0 => {
             let mut out = 0u32;
-            let f: FNptCreate =
-                core::mem::transmute(ptfn(svc, PT_SVC_CREATE));
+            let f: FNptCreate = core::mem::transmute(ptfn(svc, PT_SVC_CREATE));
             let rc = f(svc, &mut out);
             if rc == 0 {
                 wu32(this.add(PT_HANDLE), out);
@@ -124,38 +130,52 @@ pub unsafe extern "C" fn __tplc_rt_FB_Path(this: *mut u8, ctx: *mut u8) -> i32 {
             fail(this, rc);
         }
         1 => {
-            let f: FNptPathOp =
-                core::mem::transmute(ptfn(svc, PT_SVC_CLEAR));
+            let f: FNptPathOp = core::mem::transmute(ptfn(svc, PT_SVC_CLEAR));
             fail(this, f(svc, ru32(this.add(PT_HANDLE))));
         }
         2 => {
-            let f: FNptAdd =
-                core::mem::transmute(ptfn(svc, PT_SVC_ADD));
-            fail(this, f(svc, ru32(this.add(PT_HANDLE)),
-                         ru32(this.add(PT_AUX)),
-                         this.add(PT_POS) as *const f64,
-                         ru32(this.add(PT_AUX2)),
-                         f64::from_bits(ru64(this.add(PT_F1))),
-                         f64::from_bits(ru64(this.add(PT_F2))),
-                         f64::from_bits(ru64(this.add(PT_F3)))));
+            let f: FNptAdd = core::mem::transmute(ptfn(svc, PT_SVC_ADD));
+            fail(
+                this,
+                f(
+                    svc,
+                    ru32(this.add(PT_HANDLE)),
+                    ru32(this.add(PT_AUX)),
+                    this.add(PT_POS) as *const f64,
+                    ru32(this.add(PT_AUX2)),
+                    f64::from_bits(ru64(this.add(PT_F1))),
+                    f64::from_bits(ru64(this.add(PT_F2))),
+                    f64::from_bits(ru64(this.add(PT_F3))),
+                ),
+            );
         }
         3 => {
-            let f: FNptSetStart =
-                core::mem::transmute(ptfn(svc, PT_SVC_SET_START));
-            fail(this, f(svc, ru32(this.add(PT_HANDLE)),
-                         this.add(PT_POS) as *const f64,
-                         ru32(this.add(PT_AUX))));
+            let f: FNptSetStart = core::mem::transmute(ptfn(svc, PT_SVC_SET_START));
+            fail(
+                this,
+                f(
+                    svc,
+                    ru32(this.add(PT_HANDLE)),
+                    this.add(PT_POS) as *const f64,
+                    ru32(this.add(PT_AUX)),
+                ),
+            );
         }
         4 => {
             let mut seg = 0u32;
             let mut done = 0i32;
             let mut nout = 0u32;
-            let f: FNptEval =
-                core::mem::transmute(ptfn(svc, PT_SVC_EVAL));
-            let rc = f(svc, ru32(this.add(PT_HANDLE)),
-                       f64::from_bits(ru64(this.add(PT_F1))),
-                       this.add(PT_POS) as *mut f64, 16,
-                       &mut seg, &mut done, &mut nout);
+            let f: FNptEval = core::mem::transmute(ptfn(svc, PT_SVC_EVAL));
+            let rc = f(
+                svc,
+                ru32(this.add(PT_HANDLE)),
+                f64::from_bits(ru64(this.add(PT_F1))),
+                this.add(PT_POS) as *mut f64,
+                16,
+                &mut seg,
+                &mut done,
+                &mut nout,
+            );
             fail(this, rc);
             if rc == 0 {
                 wu32(this.add(PT_AUX), seg);
@@ -166,8 +186,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Path(this: *mut u8, ctx: *mut u8) -> i32 {
         5 => {
             let mut ns = 0u32;
             let mut dur = 0.0f64;
-            let f: FNptInfo =
-                core::mem::transmute(ptfn(svc, PT_SVC_INFO));
+            let f: FNptInfo = core::mem::transmute(ptfn(svc, PT_SVC_INFO));
             let rc = f(svc, ru32(this.add(PT_HANDLE)), &mut ns, &mut dur);
             fail(this, rc);
             if rc == 0 {
@@ -176,24 +195,28 @@ pub unsafe extern "C" fn __tplc_rt_FB_Path(this: *mut u8, ctx: *mut u8) -> i32 {
             }
         }
         6 => {
-            let f: FNptAddCirc =
-                core::mem::transmute(ptfn(svc, PT_SVC_ADDCIRC));
-            fail(this, f(svc, ru32(this.add(PT_HANDLE)),
-                         ru32(this.add(PT_AUX)),
-                         this.add(PT_AUXP) as *const f64,
-                         ru32(this.add(PT_FLAGS)),
-                         this.add(PT_POS) as *const f64,
-                         ru32(this.add(PT_AUX2)),
-                         f64::from_bits(ru64(this.add(PT_F1))),
-                         f64::from_bits(ru64(this.add(PT_F2))),
-                         f64::from_bits(ru64(this.add(PT_F3)))));
+            let f: FNptAddCirc = core::mem::transmute(ptfn(svc, PT_SVC_ADDCIRC));
+            fail(
+                this,
+                f(
+                    svc,
+                    ru32(this.add(PT_HANDLE)),
+                    ru32(this.add(PT_AUX)),
+                    this.add(PT_AUXP) as *const f64,
+                    ru32(this.add(PT_FLAGS)),
+                    this.add(PT_POS) as *const f64,
+                    ru32(this.add(PT_AUX2)),
+                    f64::from_bits(ru64(this.add(PT_F1))),
+                    f64::from_bits(ru64(this.add(PT_F2))),
+                    f64::from_bits(ru64(this.add(PT_F3))),
+                ),
+            );
         }
         7 => {
             /* blocker wait query: AUX=waiting, F1=blocker id */
             let mut id = 0.0f64;
             let mut w = 0i32;
-            let f: FNptBlocker =
-                core::mem::transmute(ptfn(svc, PT_SVC_BLOCKER));
+            let f: FNptBlocker = core::mem::transmute(ptfn(svc, PT_SVC_BLOCKER));
             let rc = f(svc, &mut id, &mut w);
             fail(this, rc);
             if rc == 0 {
@@ -203,25 +226,23 @@ pub unsafe extern "C" fn __tplc_rt_FB_Path(this: *mut u8, ctx: *mut u8) -> i32 {
         }
         8 => {
             /* release blocker id carried in F1 */
-            let f: FNptRelease =
-                core::mem::transmute(ptfn(svc, PT_SVC_RELEASE));
+            let f: FNptRelease = core::mem::transmute(ptfn(svc, PT_SVC_RELEASE));
             fail(this, f(svc, f64::from_bits(ru64(this.add(PT_F1)))));
         }
         9 => {
             /* bind path handle to group AUX */
-            let f: FNptBindGroup =
-                core::mem::transmute(ptfn(svc, PT_SVC_BINDGROUP));
-            fail(this, f(svc, ru32(this.add(PT_HANDLE)),
-                         ru32(this.add(PT_AUX))));
+            let f: FNptBindGroup = core::mem::transmute(ptfn(svc, PT_SVC_BINDGROUP));
+            fail(
+                this,
+                f(svc, ru32(this.add(PT_HANDLE)), ru32(this.add(PT_AUX))),
+            );
         }
         11 => {
             /* pending coordinate transform: F1=id, AUX2=gen */
             let mut id = 0.0f64;
             let mut gen = 0u32;
-            let f: FNptTrafo =
-                core::mem::transmute(ptfn(svc, PT_SVC_TRAFO));
-            let rc = f(svc, ru32(this.add(PT_HANDLE)), &mut id,
-                       &mut gen);
+            let f: FNptTrafo = core::mem::transmute(ptfn(svc, PT_SVC_TRAFO));
+            let rc = f(svc, ru32(this.add(PT_HANDLE)), &mut id, &mut gen);
             fail(this, rc);
             if rc == 0 {
                 wu64(this.add(PT_F1), id.to_bits());
@@ -230,16 +251,20 @@ pub unsafe extern "C" fn __tplc_rt_FB_Path(this: *mut u8, ctx: *mut u8) -> i32 {
         }
         10 => {
             /* trajectory readback for group AUX: POS=remLen f64[16],
-               AUXP=remDur f64[16], TRID=u32[10] ids, TACT=u32[10]
-               active, NSEG=count */
+            AUXP=remDur f64[16], TRID=u32[10] ids, TACT=u32[10]
+            active, NSEG=count */
             let mut cnt = 0u32;
-            let f: FNptTraj =
-                core::mem::transmute(ptfn(svc, PT_SVC_TRAJ));
-            let rc = f(svc, ru32(this.add(PT_AUX)),
-                       this.add(PT_POS) as *mut f64,
-                       this.add(PT_AUXP) as *mut f64,
-                       this.add(PT_TRID) as *mut u32,
-                       this.add(PT_TACT) as *mut u32, 10, &mut cnt);
+            let f: FNptTraj = core::mem::transmute(ptfn(svc, PT_SVC_TRAJ));
+            let rc = f(
+                svc,
+                ru32(this.add(PT_AUX)),
+                this.add(PT_POS) as *mut f64,
+                this.add(PT_AUXP) as *mut f64,
+                this.add(PT_TRID) as *mut u32,
+                this.add(PT_TACT) as *mut u32,
+                10,
+                &mut cnt,
+            );
             fail(this, rc);
             if rc == 0 {
                 wu32(this.add(PT_NSEG), cnt);

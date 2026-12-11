@@ -61,11 +61,7 @@ impl<'a> Cx<'a> {
     /// FUNCTION block → sig only (no instance state).
     pub(super) fn fn_sig(&mut self, b: &Block) {
         let tref = b.type_ref.to_ascii_uppercase();
-        if let Some(p) = self
-            .pous
-            .get(&tref)
-            .filter(|p| p.kind == PouKind::Function)
-        {
+        if let Some(p) = self.pous.get(&tref).filter(|p| p.kind == PouKind::Function) {
             self.sigs.insert(b.id, pou_sig(p, self.fb_names));
             return;
         }
@@ -287,6 +283,4 @@ impl<'a> Cx<'a> {
     }
 
     // ---- network lowering ----
-
-
 }

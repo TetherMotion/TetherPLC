@@ -82,7 +82,7 @@
           "type": "string"
         },
         "endpoint": {
-          "description": "device blocks: bus PDO endpoint key (e.g. `el1014.c1`) the deploy map binds `pdo=` channels to. Transport metadata — the compiler ignores it; the WebUI deploy-map generator consumes it.",
+          "description": "device blocks: bus PDO endpoint key (e.g. `el1014.c1`) the compiler turns into `pdo=` channels in the generated DEPLOY_MAP. Bus payload sizing/topology stays runtime/Tether-owned.",
           "type": [
             "string",
             "null"
@@ -137,7 +137,7 @@
           }
         },
         "params": {
-          "description": "literal/customized parameters keyed by pin name (\"PT\":\"T#200ms\"). For `st` blocks, `params[\"CODE\"]` holds the ST statement body.",
+          "description": "literal/customized parameters keyed by pin name (\"PT\":\"T#200ms\"; graphical TIME params also accept shorthand durations like \"3s\"). For `st` blocks, `params[\"CODE\"]` holds the ST statement body.",
           "type": "object",
           "additionalProperties": {
             "type": "string"

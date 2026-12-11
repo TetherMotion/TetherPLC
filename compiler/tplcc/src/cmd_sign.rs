@@ -234,4 +234,3 @@ pub(crate) fn cmd_sign(args: &[String]) -> ExitCode {
         }
     }
 }
-

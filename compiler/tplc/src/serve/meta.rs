@@ -1,6 +1,5 @@
 use super::*;
 
-
 /// JSON meta-op dispatch — runs on the meta worker thread.
 pub(crate) fn meta_dispatch(
     cfg: &ServeCfg,
@@ -38,7 +37,10 @@ pub(crate) fn meta_dispatch(
             serde_json::json!({"ok": true, "data": do_compile(cfg, &files, build, time)})
         }
         "blocks" => {
-            let refresh = req.get("refresh").and_then(|v| v.as_bool()).unwrap_or(false);
+            let refresh = req
+                .get("refresh")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             let text = do_blocks(cfg, refresh, cache);
             match serde_json::from_str::<serde_json::Value>(&text) {
                 Ok(v) => serde_json::json!({"ok": true, "data": v}),

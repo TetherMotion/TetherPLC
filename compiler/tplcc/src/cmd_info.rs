@@ -19,4 +19,3 @@ pub(crate) fn cmd_info(files: &[String]) -> ExitCode {
     }
     ExitCode::SUCCESS
 }
-

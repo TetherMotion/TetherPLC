@@ -57,7 +57,8 @@ pub(crate) type FMbusOpen = unsafe extern "C" fn(*const u8, *const u8, *mut u32)
 pub(crate) type FMbusClose = unsafe extern "C" fn(*const u8, u32) -> i32;
 pub(crate) type FMbusStatus = unsafe extern "C" fn(*const u8, u32, *mut u8) -> i32;
 pub(crate) type FMbusShort = unsafe extern "C" fn(*const u8, u32, u32, u32) -> i32;
-pub(crate) type FMbusLong = unsafe extern "C" fn(*const u8, u32, u32, u32, u32, *const u8, u32) -> i32;
+pub(crate) type FMbusLong =
+    unsafe extern "C" fn(*const u8, u32, u32, u32, u32, *const u8, u32) -> i32;
 pub(crate) type FMbusReceive = unsafe extern "C" fn(*const u8, u32, *mut u32, *mut u8, u32) -> i32;
 
 /// `__tplc_rt_FB_Mbus` — synchronous op dispatch over the tplc-mbus
@@ -123,32 +124,52 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mbus(this: *mut u8, ctx: *mut u8) -> i32 {
         }
         4 => {
             let f: FMbusShort = core::mem::transmute(mbusfn(svc, MB_SVC_SHORT));
-            set_rc(f(svc, ru32(this.add(MBUS_HANDLE)),
-                     ru32(this.add(MBUS_CONTROL)), ru32(this.add(MBUS_ADDRESS))));
+            set_rc(f(
+                svc,
+                ru32(this.add(MBUS_HANDLE)),
+                ru32(this.add(MBUS_CONTROL)),
+                ru32(this.add(MBUS_ADDRESS)),
+            ));
         }
         5 => {
             let n = crate::rslen(this, MBUS_DATA_LEN).min(255);
             let mut data = [0u8; 256];
             crate::sunits_to_bytes(this, MBUS_DATA, data.as_mut_ptr(), n);
             let f: FMbusLong = core::mem::transmute(mbusfn(svc, MB_SVC_LONG));
-            set_rc(f(svc, ru32(this.add(MBUS_HANDLE)),
-                     ru32(this.add(MBUS_CONTROL)), ru32(this.add(MBUS_ADDRESS)),
-                     ru32(this.add(MBUS_CI)),
-                     data.as_ptr(), n as u32));
+            set_rc(f(
+                svc,
+                ru32(this.add(MBUS_HANDLE)),
+                ru32(this.add(MBUS_CONTROL)),
+                ru32(this.add(MBUS_ADDRESS)),
+                ru32(this.add(MBUS_CI)),
+                data.as_ptr(),
+                n as u32,
+            ));
         }
         6 => {
             let mut out = [0u8; 255];
             let mut kind: u32 = 0;
             let f: FMbusReceive = core::mem::transmute(mbusfn(svc, MB_SVC_RECEIVE));
-            let rc = f(svc, ru32(this.add(MBUS_HANDLE)),
-                       &mut kind, out.as_mut_ptr(), 255);
+            let rc = f(
+                svc,
+                ru32(this.add(MBUS_HANDLE)),
+                &mut kind,
+                out.as_mut_ptr(),
+                255,
+            );
             wi32(this.add(MBUS_STATUS), rc);
             wu32(this.add(MBUS_ERRID), (-rc).max(0) as u32);
             if rc >= 0 {
                 wu32(this.add(MBUS_KIND), kind);
                 let n = (rc as usize).min(255);
-                crate::bytes_to_sunits(this, MBUS_RXPAYLOAD_LEN, MBUS_RXPAYLOAD,
-                                       255, out.as_ptr(), n);
+                crate::bytes_to_sunits(
+                    this,
+                    MBUS_RXPAYLOAD_LEN,
+                    MBUS_RXPAYLOAD,
+                    255,
+                    out.as_ptr(),
+                    n,
+                );
             }
         }
         _ => {

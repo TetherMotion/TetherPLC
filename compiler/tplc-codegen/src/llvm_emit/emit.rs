@@ -46,9 +46,7 @@ impl<'ctx> Gen<'ctx> {
                 lctx.const_struct(
                     &[
                         lctx.const_string(&name_b, false).into(),
-                        lctx.i8_type()
-                            .const_int(t.kind as u64, false)
-                            .into(), // TplcTaskKind
+                        lctx.i8_type().const_int(t.kind as u64, false).into(), // TplcTaskKind
                         lctx.i8_type().const_int(3, false).into(), // ENABLED|WATCHDOGGED
                         lctx.i8_type().const_int(t.priority as u64, false).into(),
                         lctx.i8_type().const_zero().into(),
@@ -207,15 +205,11 @@ impl<'ctx> Gen<'ctx> {
                     .const_int(img_bytes(io_binds, AtRegion::M), false)
                     .into(),
                 lctx.i32_type().const_zero().into(),
-                lctx.i32_type()
-                    .const_int(tasks.len() as u64, false)
-                    .into(), // task_count
+                lctx.i32_type().const_int(tasks.len() as u64, false).into(), // task_count
                 lctx.i32_type().const_zero().into(),
                 g_tasks.as_pointer_value().into(),
                 g_fns.as_pointer_value().into(),
-                lctx.i32_type()
-                    .const_int(tasks.len() as u64, false)
-                    .into(), // task_fn_count
+                lctx.i32_type().const_int(tasks.len() as u64, false).into(), // task_fn_count
                 lctx.i32_type().const_zero().into(),
                 g_io.as_pointer_value().into(),
                 lctx.i32_type()
@@ -263,20 +257,17 @@ impl<'ctx> Gen<'ctx> {
                     return None;
                 }
                 nb[..bytes.len()].copy_from_slice(bytes);
-                let (is_at, region, tc, unit, img) = match io_binds
-                    .iter()
-                    .find(|b| {
-                        // binds are "POU.var"; single-program fields are
-                        // bare "var", qualified fields match in full
-                        b.name.eq_ignore_ascii_case(name.as_str())
-                            || (!name.contains('.')
-                                && b.name
-                                    .rsplit('.')
-                                    .next()
-                                    .map(|s| s.eq_ignore_ascii_case(name.as_str()))
-                                    == Some(true))
-                    })
-                {
+                let (is_at, region, tc, unit, img) = match io_binds.iter().find(|b| {
+                    // binds are "POU.var"; single-program fields are
+                    // bare "var", qualified fields match in full
+                    b.name.eq_ignore_ascii_case(name.as_str())
+                        || (!name.contains('.')
+                            && b.name
+                                .rsplit('.')
+                                .next()
+                                .map(|s| s.eq_ignore_ascii_case(name.as_str()))
+                                == Some(true))
+                }) {
                     Some(b) => {
                         let (r, t, u) = io_codes(&b.at, ty);
                         (1u64, r, t, u, b.at.byte)
@@ -310,47 +301,35 @@ impl<'ctx> Gen<'ctx> {
 
         // tplc_get_vars(uint32_t* count) -> const TplcVarDesc*
         let ft = i8p.fn_type(&[i8p.into()], false);
-        let fv = self.module.add_function(
-            "tplc_get_vars",
-            ft,
-            Some(Linkage::External),
-        );
+        let fv = self
+            .module
+            .add_function("tplc_get_vars", ft, Some(Linkage::External));
         let vb = lctx.append_basic_block(fv, "e");
         self.b.position_at_end(vb);
         let cp = fv.get_nth_param(0).unwrap().into_pointer_value();
         self.b
-            .build_store(
-                cp,
-                lctx.i32_type()
-                    .const_int(ventries.len() as u64, false),
-            )
+            .build_store(cp, lctx.i32_type().const_int(ventries.len() as u64, false))
             .unwrap();
         self.b
             .build_return(Some(&g_vars.as_pointer_value()))
             .unwrap();
 
         // -- TplcTaskEvent[N] + tplc_get_task_events (event tasks only)
-        let ev_tasks: Vec<&TaskDecl> = tasks
-            .iter()
-            .filter(|t| t.kind == TaskKind::Event)
-            .collect();
+        let ev_tasks: Vec<&TaskDecl> = tasks.iter().filter(|t| t.kind == TaskKind::Event).collect();
         if !ev_tasks.is_empty() {
             let ev_ty = lctx.struct_type(
                 &[
-                    lctx.i8_type().array_type(32).into(),  // task name
-                    lctx.i8_type().into(),                 // trig
-                    lctx.i8_type().array_type(7).into(),   // _pad
-                    lctx.i8_type().array_type(48).into(),  // signal
+                    lctx.i8_type().array_type(32).into(), // task name
+                    lctx.i8_type().into(),                // trig
+                    lctx.i8_type().array_type(7).into(),  // _pad
+                    lctx.i8_type().array_type(48).into(), // signal
                 ],
                 false,
             );
             let ev_consts: Vec<_> = ev_tasks
                 .iter()
                 .map(|t| {
-                    let (tt, sig) = t
-                        .trig
-                        .clone()
-                        .unwrap_or((TaskTrig::Manual, String::new()));
+                    let (tt, sig) = t.trig.clone().unwrap_or((TaskTrig::Manual, String::new()));
                     let mut tn = [0u8; 32];
                     let tb = t.name.as_bytes();
                     tn[..tb.len().min(32)].copy_from_slice(&tb[..tb.len().min(32)]);
@@ -378,24 +357,19 @@ impl<'ctx> Gen<'ctx> {
 
             // tplc_get_task_events(uint32_t* count) -> const TplcTaskEvent*
             let ft = i8p.fn_type(&[i8p.into()], false);
-            let fe = self.module.add_function(
-                "tplc_get_task_events",
-                ft,
-                Some(Linkage::External),
-            );
+            let fe = self
+                .module
+                .add_function("tplc_get_task_events", ft, Some(Linkage::External));
             let eb = lctx.append_basic_block(fe, "e");
             self.b.position_at_end(eb);
             let ecp = fe.get_nth_param(0).unwrap().into_pointer_value();
             self.b
                 .build_store(
                     ecp,
-                    lctx.i32_type()
-                        .const_int(ev_consts.len() as u64, false),
+                    lctx.i32_type().const_int(ev_consts.len() as u64, false),
                 )
                 .unwrap();
-            self.b
-                .build_return(Some(&g_ev.as_pointer_value()))
-                .unwrap();
+            self.b.build_return(Some(&g_ev.as_pointer_value())).unwrap();
         }
 
         // tplc_get_descriptor() -> ptr
@@ -773,5 +747,4 @@ impl<'ctx> Gen<'ctx> {
             .unwrap();
         self.b.build_return(Some(&i32t.const_zero())).unwrap();
     }
-
 }

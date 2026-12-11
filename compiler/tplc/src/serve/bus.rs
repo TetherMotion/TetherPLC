@@ -11,11 +11,8 @@ struct ScanRun {
 }
 
 fn run_scan_command(cmd: &mut Command, timeout: Duration) -> std::io::Result<ScanRun> {
-    let base = std::env::temp_dir().join(format!(
-        "tplc_bus_scan_{}_{}",
-        std::process::id(),
-        unique()
-    ));
+    let base =
+        std::env::temp_dir().join(format!("tplc_bus_scan_{}_{}", std::process::id(), unique()));
     let out_path = base.with_extension("out");
     let err_path = base.with_extension("err");
     let out = std::fs::File::create(&out_path)?;
@@ -58,7 +55,10 @@ fn run_scan_command(cmd: &mut Command, timeout: Duration) -> std::io::Result<Sca
 /// discovered fleet lands in <simdir>/.fleet for GET /bus to serve.
 /// Needs a link target from the request — EtherCAT discovery is
 /// environment-gated, so failures return the pump's own error text.
-pub(crate) fn do_bus_scan(cfg: &ServeCfg, req: &serde_json::Value) -> Result<serde_json::Value, String> {
+pub(crate) fn do_bus_scan(
+    cfg: &ServeCfg,
+    req: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
     // cfg.ecpump is resolved once at session start; re-resolve lazily so a
     // pump built (or fixed) mid-session is picked up without a restart.
     let mut pump = cfg
@@ -77,7 +77,7 @@ pub(crate) fn do_bus_scan(cfg: &ServeCfg, req: &serde_json::Value) -> Result<ser
         .clamp(50, 5000) as u32;
     let hard_ms = scan_ms.saturating_add(1000).clamp(500, 6000);
     /* `bus` namespaces the scan into <simdir>/<bus>/ — endpoints on that
-       bus are then referenced as pdo=<bus>/<endpoint>. */
+    bus are then referenced as pdo=<bus>/<endpoint>. */
     let bus = req.get("bus").and_then(|v| v.as_str()).unwrap_or("");
     if !bus.is_empty() && !valid_bus_name(bus) {
         return Err("bad bus name — [A-Za-z0-9_.-], 1-32 chars, no leading '.'".into());
@@ -98,7 +98,12 @@ pub(crate) fn do_bus_scan(cfg: &ServeCfg, req: &serde_json::Value) -> Result<ser
     let mut args: Vec<String> = if !iface.is_empty() {
         vec!["--iface".into(), iface.into()]
     } else {
-        vec!["--peer".into(), peer.into(), "--port".into(), port.to_string()]
+        vec![
+            "--peer".into(),
+            peer.into(),
+            "--port".into(),
+            port.to_string(),
+        ]
     };
     args.extend([
         "--simdir".into(),
@@ -233,8 +238,7 @@ pub(crate) fn do_iface_list(cfg: &ServeCfg, _req: &serde_json::Value) -> serde_j
             let virt = std::fs::canonicalize(&dir)
                 .map(|p| p.to_string_lossy().contains("/devices/virtual/"))
                 .unwrap_or(false);
-            let wireless =
-                dir.join("wireless").exists() || dir.join("phy80211").exists();
+            let wireless = dir.join("wireless").exists() || dir.join("phy80211").exists();
             let kind = if arphrd == 772 {
                 "loopback"
             } else if wireless {
@@ -260,9 +264,12 @@ pub(crate) fn do_iface_list(cfg: &ServeCfg, _req: &serde_json::Value) -> serde_j
         _ => 3,
     };
     ifaces.sort_by(|a, b| {
-        rank(a)
-            .cmp(&rank(b))
-            .then_with(|| a["name"].as_str().unwrap_or("").cmp(b["name"].as_str().unwrap_or("")))
+        rank(a).cmp(&rank(b)).then_with(|| {
+            a["name"]
+                .as_str()
+                .unwrap_or("")
+                .cmp(b["name"].as_str().unwrap_or(""))
+        })
     });
     let phys: Vec<&str> = ifaces
         .iter()
@@ -304,8 +311,7 @@ pub(crate) fn raw_link_capable(cfg: &ServeCfg) -> bool {
     else {
         return false;
     };
-    raw_cap_route(&pump, crate::tools::which_on_path("runec").as_deref())
-        != RawCapRoute::Missing
+    raw_cap_route(&pump, crate::tools::which_on_path("runec").as_deref()) != RawCapRoute::Missing
 }
 
 #[cfg(unix)]
@@ -400,11 +406,17 @@ pub(crate) fn raw_link_capable(_cfg: &ServeCfg) -> bool {
 /// `tether-plc-sim --steps` against it. Returns the sim's combined
 /// output (step results + trace) and exit code; the pass/fail verdict
 /// is the sim's own "N pass, M fail" trailer.
-pub(crate) fn do_sim_run(cfg: &ServeCfg, req: &serde_json::Value) -> Result<serde_json::Value, String> {
+pub(crate) fn do_sim_run(
+    cfg: &ServeCfg,
+    req: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
     let Some(sim) = &cfg.sim else {
         return Err("tether-plc-sim binary not found".into());
     };
-    let plc = cfg.plc.clone().unwrap_or_else(|| PathBuf::from("tether-plc"));
+    let plc = cfg
+        .plc
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("tether-plc"));
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     for f in req
         .get("files")
@@ -427,7 +439,10 @@ pub(crate) fn do_sim_run(cfg: &ServeCfg, req: &serde_json::Value) -> Result<serd
         return Err("no sources to simulate".into());
     }
     let compiled = do_compile(cfg, &files, true, false);
-    let pkg_b64 = compiled.get("package").and_then(|v| v.as_str()).unwrap_or("");
+    let pkg_b64 = compiled
+        .get("package")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     if pkg_b64.is_empty() {
         return Ok(serde_json::json!({
             "exit": -1,
@@ -464,7 +479,7 @@ pub(crate) fn do_sim_run(cfg: &ServeCfg, req: &serde_json::Value) -> Result<serd
         .output()
         .map_err(|e| format!("tether-plc-sim spawn failed: {e}"))?;
     /* sim creates a POSIX shm at /dev/shm/<name> — best-effort cleanup;
-       the spawned tether-plc unlinks on exit when it gets there first */
+    the spawned tether-plc unlinks on exit when it gets there first */
     let _ =
         std::fs::remove_file(std::path::Path::new("/dev/shm").join(image.trim_start_matches('/')));
     let _ = std::fs::remove_dir_all(&dir);

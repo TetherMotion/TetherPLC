@@ -1,5 +1,5 @@
-use std::process::ExitCode;
 use crate::helpers::*;
+use std::process::ExitCode;
 
 /// `tplcc src` — print the ST_SOURCES embedded in a `.tplc` package.
 ///
@@ -57,4 +57,3 @@ pub(crate) fn cmd_src(args: &[String]) -> ExitCode {
     }
     ExitCode::SUCCESS
 }
-

@@ -42,7 +42,8 @@ pub(crate) unsafe fn db_service(ctx: *const u8) -> *const u8 {
 pub(crate) type FDbOpen = unsafe extern "C" fn(*const u8, *const u8, *mut u32) -> i32;
 pub(crate) type FDbClose = unsafe extern "C" fn(*const u8, u32) -> i32;
 pub(crate) type FDbExec = unsafe extern "C" fn(*const u8, u32, *const u8, *mut u32) -> i32;
-pub(crate) type FDbQuery = unsafe extern "C" fn(*const u8, u32, *const u8, *mut u8, u32, *mut u32, *mut u32) -> i32;
+pub(crate) type FDbQuery =
+    unsafe extern "C" fn(*const u8, u32, *const u8, *mut u8, u32, *mut u32, *mut u32) -> i32;
 pub(crate) type FDbError = unsafe extern "C" fn(*const u8, u32, *mut u8, u32, *mut u32) -> i32;
 
 /// `__tplc_rt_FB_Db` — synchronous op dispatch over the tplc-db
@@ -97,15 +98,21 @@ pub unsafe extern "C" fn __tplc_rt_FB_Db(this: *mut u8, ctx: *mut u8) -> i32 {
             let f: FDbQuery = core::mem::transmute(mbusfn(svc, DB_SVC_QUERY));
             let mut rows: u32 = 0;
             let mut cols: u32 = 0;
-            let rc = f(svc, ru32(this.add(DB_HANDLE)), sql.as_ptr(),
-                       out.as_mut_ptr(), 255, &mut rows, &mut cols);
+            let rc = f(
+                svc,
+                ru32(this.add(DB_HANDLE)),
+                sql.as_ptr(),
+                out.as_mut_ptr(),
+                255,
+                &mut rows,
+                &mut cols,
+            );
             set_rc(rc);
             if rc == 0 {
                 wu32(this.add(DB_ROWS), rows);
                 wu32(this.add(DB_COLS), cols);
                 let n = (0..256).position(|i| out[i] == 0).unwrap_or(255);
-                crate::bytes_to_sunits(this, DB_BUF_LEN, DB_BUF,
-                                       255, out.as_ptr(), n);
+                crate::bytes_to_sunits(this, DB_BUF_LEN, DB_BUF, 255, out.as_ptr(), n);
             }
         }
         4 => {
@@ -116,12 +123,16 @@ pub unsafe extern "C" fn __tplc_rt_FB_Db(this: *mut u8, ctx: *mut u8) -> i32 {
             let mut out = [0u8; 128];
             let mut n: u32 = 0;
             let f: FDbError = core::mem::transmute(mbusfn(svc, DB_SVC_ERROR));
-            let rc = f(svc, ru32(this.add(DB_HANDLE)), out.as_mut_ptr(),
-                       127, &mut n);
+            let rc = f(
+                svc,
+                ru32(this.add(DB_HANDLE)),
+                out.as_mut_ptr(),
+                127,
+                &mut n,
+            );
             set_rc(rc);
             if rc == 0 {
-                crate::bytes_to_sunits(this, DB_ERR_LEN, DB_ERR,
-                                       127, out.as_ptr(), n as usize);
+                crate::bytes_to_sunits(this, DB_ERR_LEN, DB_ERR, 127, out.as_ptr(), n as usize);
                 wu32(this.add(DB_ERRLEN), n);
             }
         }

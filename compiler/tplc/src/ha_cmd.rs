@@ -196,7 +196,10 @@ fn add(args: &[String]) -> i32 {
         url: String::new(),
         token: String::new(),
         mode: "auto".into(),
-        broker: HaBroker { link: "mqtt".into(), ..HaBroker::default() },
+        broker: HaBroker {
+            link: "mqtt".into(),
+            ..HaBroker::default()
+        },
         out: None,
         json: false,
         fb_name: "FB_HaGenerated".into(),

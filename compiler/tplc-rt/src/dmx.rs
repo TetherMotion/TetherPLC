@@ -119,8 +119,12 @@ pub unsafe extern "C" fn __tplc_rt_FB_Dmx(this: *mut u8, ctx: *mut u8) -> i32 {
         }
         4 => {
             let f: FDmxSetChannel = core::mem::transmute(dxfn(svc, DX_SVC_SETCHANNEL));
-            set_rc(f(svc, ru32(this.add(DX_HANDLE)),
-                     ru32(this.add(DX_CHANNEL)), ru32(this.add(DX_VALUE))));
+            set_rc(f(
+                svc,
+                ru32(this.add(DX_HANDLE)),
+                ru32(this.add(DX_CHANNEL)),
+                ru32(this.add(DX_VALUE)),
+            ));
         }
         5 => {
             let n = crate::rslen(this, DX_VALUES_LEN)
@@ -129,9 +133,13 @@ pub unsafe extern "C" fn __tplc_rt_FB_Dmx(this: *mut u8, ctx: *mut u8) -> i32 {
             let mut values = [0u8; 256];
             crate::sunits_to_bytes(this, DX_VALUES, values.as_mut_ptr(), n);
             let f: FDmxSetChannels = core::mem::transmute(dxfn(svc, DX_SVC_SETCHANNELS));
-            set_rc(f(svc, ru32(this.add(DX_HANDLE)),
-                     ru32(this.add(DX_START)),
-                     values.as_ptr(), n as u32));
+            set_rc(f(
+                svc,
+                ru32(this.add(DX_HANDLE)),
+                ru32(this.add(DX_START)),
+                values.as_ptr(),
+                n as u32,
+            ));
         }
         6 => {
             let f: FDmxSendFrame = core::mem::transmute(dxfn(svc, DX_SVC_SENDFRAME));

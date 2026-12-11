@@ -66,7 +66,11 @@ fn check_json_clean_program_is_ok() {
 #[test]
 fn build_json_emits_package_path_on_success() {
     let src = "PROGRAM P\nVAR x : INT; END_VAR\nx := 1;\nEND_PROGRAM\n";
-    let (v, ok) = run(&["build", "--json", "--time", "-o", "out.tplc"], src, "p.st");
+    let (v, ok) = run(
+        &["build", "--json", "--time", "-o", "out.tplc"],
+        src,
+        "p.st",
+    );
     assert!(ok);
     assert_eq!(v["ok"], true);
     let pkg = v["package"].as_str().unwrap();

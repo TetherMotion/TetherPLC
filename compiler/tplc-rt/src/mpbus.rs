@@ -46,8 +46,20 @@ pub(crate) unsafe fn mpbus_service(ctx: *const u8) -> *const u8 {
 pub(crate) type FMpOpen = unsafe extern "C" fn(*const u8, *const u8, *mut u32) -> i32;
 pub(crate) type FMpClose = unsafe extern "C" fn(*const u8, u32) -> i32;
 pub(crate) type FMpStatus = unsafe extern "C" fn(*const u8, u32, *mut u8) -> i32;
-pub(crate) type FMpTransact = unsafe extern "C" fn(*const u8, u32, u32, u32, *const u8, u32, *mut u32, *mut u32, *mut u8, u32) -> i32;
-pub(crate) type FMpReceive = unsafe extern "C" fn(*const u8, u32, *mut u32, *mut u32, *mut u8, u32) -> i32;
+pub(crate) type FMpTransact = unsafe extern "C" fn(
+    *const u8,
+    u32,
+    u32,
+    u32,
+    *const u8,
+    u32,
+    *mut u32,
+    *mut u32,
+    *mut u8,
+    u32,
+) -> i32;
+pub(crate) type FMpReceive =
+    unsafe extern "C" fn(*const u8, u32, *mut u32, *mut u32, *mut u8, u32) -> i32;
 
 /// `__tplc_rt_FB_Mpbus` — synchronous op dispatch over the
 /// tplc-mpbus service.  OP: 1=open (PATH -> HANDLE), 2=close,
@@ -115,14 +127,28 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mpbus(this: *mut u8, ctx: *mut u8) -> i32 
                 let mut apdu = [0u8; 251];
                 crate::sunits_to_bytes(this, MPB_APDU, apdu.as_mut_ptr(), n);
                 let f: FMpTransact = core::mem::transmute(mbusfn(svc, MPB_SVC_TRANSACT));
-                f(svc, ru32(this.add(MPB_HANDLE)),
-                  ru32(this.add(MPB_DA)), ru32(this.add(MPB_CMD)),
-                  apdu.as_ptr(), n as u32,
-                  &mut da, &mut rc2, out.as_mut_ptr(), 250)
+                f(
+                    svc,
+                    ru32(this.add(MPB_HANDLE)),
+                    ru32(this.add(MPB_DA)),
+                    ru32(this.add(MPB_CMD)),
+                    apdu.as_ptr(),
+                    n as u32,
+                    &mut da,
+                    &mut rc2,
+                    out.as_mut_ptr(),
+                    250,
+                )
             } else {
                 let f: FMpReceive = core::mem::transmute(mbusfn(svc, MPB_SVC_RECEIVE));
-                f(svc, ru32(this.add(MPB_HANDLE)),
-                  &mut da, &mut rc2, out.as_mut_ptr(), 250)
+                f(
+                    svc,
+                    ru32(this.add(MPB_HANDLE)),
+                    &mut da,
+                    &mut rc2,
+                    out.as_mut_ptr(),
+                    250,
+                )
             };
             wi32(this.add(MPB_STATUS), rc);
             wu32(this.add(MPB_ERRID), (-rc).max(0) as u32);
@@ -130,8 +156,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Mpbus(this: *mut u8, ctx: *mut u8) -> i32 
                 wu32(this.add(MPB_RDA), da);
                 wu32(this.add(MPB_RCMD), rc2);
                 let n = (rc as usize).min(250);
-                crate::bytes_to_sunits(this, MPB_RXAPDU_LEN, MPB_RXAPDU,
-                                       250, out.as_ptr(), n);
+                crate::bytes_to_sunits(this, MPB_RXAPDU_LEN, MPB_RXAPDU, 250, out.as_ptr(), n);
                 wu32(this.add(MPB_RXB0), if n > 0 { out[0] as u32 } else { 0 });
             }
         }

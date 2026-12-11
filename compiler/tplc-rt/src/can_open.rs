@@ -62,13 +62,17 @@ pub unsafe extern "C" fn __tplc_rt_FB_CanOpen(this: *mut u8, ctx: *mut u8) -> i3
     match op {
         1 => {
             /* co_sdo_read(svc, slave u16, index u16, sub u8,
-               out ptr, cap u32, out_len* u32, abort* u32) -> i32 */
+            out ptr, cap u32, out_len* u32, abort* u32) -> i32 */
             let f: unsafe extern "C" fn(
-                *const u8, u16, u16, u8, *mut u8, u32, *mut u32,
+                *const u8,
+                u16,
+                u16,
+                u8,
+                *mut u8,
+                u32,
                 *mut u32,
-            ) -> i32 = core::mem::transmute(
-                (svc.add(CO_SVC_READ) as *const usize).read(),
-            );
+                *mut u32,
+            ) -> i32 = core::mem::transmute((svc.add(CO_SVC_READ) as *const usize).read());
             let mut out_len: u32 = 0;
             let mut abort: u32 = 0;
             let mut cap = ru32(this.add(CO_DLEN));
@@ -91,13 +95,17 @@ pub unsafe extern "C" fn __tplc_rt_FB_CanOpen(this: *mut u8, ctx: *mut u8) -> i3
         }
         2 => {
             /* co_sdo_write(svc, slave u16, index u16, sub u8,
-               data ptr, len u32, verify u8, abort* u32) -> i32 */
+            data ptr, len u32, verify u8, abort* u32) -> i32 */
             let f: unsafe extern "C" fn(
-                *const u8, u16, u16, u8, *const u8, u32, u8,
+                *const u8,
+                u16,
+                u16,
+                u8,
+                *const u8,
+                u32,
+                u8,
                 *mut u32,
-            ) -> i32 = core::mem::transmute(
-                (svc.add(CO_SVC_WRITE) as *const usize).read(),
-            );
+            ) -> i32 = core::mem::transmute((svc.add(CO_SVC_WRITE) as *const usize).read());
             let mut abort: u32 = 0;
             let len = ru32(this.add(CO_DLEN)).min(CO_DATA_CAP);
             let rc = f(
@@ -115,9 +123,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_CanOpen(this: *mut u8, ctx: *mut u8) -> i3
         }
         3 => {
             let f: unsafe extern "C" fn(*const u8) -> i32 =
-                core::mem::transmute(
-                    (svc.add(CO_SVC_STATE) as *const usize).read(),
-                );
+                core::mem::transmute((svc.add(CO_SVC_STATE) as *const usize).read());
             set_rc(f(svc));
         }
         _ => {

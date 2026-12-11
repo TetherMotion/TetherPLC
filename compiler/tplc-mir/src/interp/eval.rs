@@ -302,7 +302,12 @@ impl<'a> Rt<'a> {
     }
 
     /// LEN/CONCAT over narrow and wide strings (IEC string functions)
-    pub(crate) fn builtin_call(&mut self, caller: &Ctx, b: BuiltinFn, args: &[(String, Expr)]) -> Value {
+    pub(crate) fn builtin_call(
+        &mut self,
+        caller: &Ctx,
+        b: BuiltinFn,
+        args: &[(String, Expr)],
+    ) -> Value {
         match b {
             BuiltinFn::Len => {
                 let v = args
@@ -542,5 +547,4 @@ impl<'a> Rt<'a> {
             })
             .unwrap_or(Value::I(0))
     }
-
 }

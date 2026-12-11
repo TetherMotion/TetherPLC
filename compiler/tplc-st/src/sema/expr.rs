@@ -149,7 +149,12 @@ impl<'e> Checker<'e> {
     }
 
     /// builtin function typing (LEN/CONCAT — IEC string functions)
-    pub(crate) fn builtin_ty(&mut self, b: BuiltinFn, args: &mut [(String, Expr)], prov: &Prov) -> Type {
+    pub(crate) fn builtin_ty(
+        &mut self,
+        b: BuiltinFn,
+        args: &mut [(String, Expr)],
+        prov: &Prov,
+    ) -> Type {
         match b {
             BuiltinFn::Len => {
                 if args.len() != 1 {
@@ -520,7 +525,12 @@ impl<'e> Checker<'e> {
         }
     }
 
-    pub(crate) fn fn_ty(&mut self, fun: &mut String, args: &mut [(String, Expr)], prov: &Prov) -> Type {
+    pub(crate) fn fn_ty(
+        &mut self,
+        fun: &mut String,
+        args: &mut [(String, Expr)],
+        prov: &Prov,
+    ) -> Type {
         if let Some(b) = builtin_fn(fun) {
             return self.builtin_ty(b, args, prov);
         }
@@ -648,5 +658,4 @@ impl<'e> Checker<'e> {
             );
         }
     }
-
 }

@@ -53,8 +53,8 @@ fn build(dir: &Path, src: &Path, out: &Path, cache: &Path, extra: &[&str]) -> (V
         .output()
         .unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
-    let value = serde_json::from_str(&stdout)
-        .unwrap_or_else(|_| panic!("stdout not JSON: {stdout:?}"));
+    let value =
+        serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("stdout not JSON: {stdout:?}"));
     (value, output.status.success())
 }
 

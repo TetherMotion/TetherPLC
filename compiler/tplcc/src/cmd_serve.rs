@@ -1,5 +1,5 @@
-use std::process::ExitCode;
 use crate::helpers::*;
+use std::process::ExitCode;
 pub(crate) fn cmd_serve(args: &[String]) -> ExitCode {
     use std::io::Write;
     use std::os::unix::net::UnixListener;
@@ -87,4 +87,3 @@ fn serve_check(s: &mut std::os::unix::net::UnixStream) -> String {
     })
     .to_string()
 }
-

@@ -57,9 +57,11 @@ pub(crate) unsafe fn a7fn(svc: *const u8, off: usize) -> usize {
 pub(crate) type FAes70Connect = unsafe extern "C" fn(*const u8, *const u8, u32, *mut u32) -> i32;
 pub(crate) type FAes70Disconnect = unsafe extern "C" fn(*const u8, u32) -> i32;
 pub(crate) type FAes70Status = unsafe extern "C" fn(*const u8, u32, *mut u8) -> i32;
-pub(crate) type FAes70Call = unsafe extern "C" fn(*const u8, u32, u32, u32, *const u8, u32, *mut u32) -> i32;
+pub(crate) type FAes70Call =
+    unsafe extern "C" fn(*const u8, u32, u32, u32, *const u8, u32, *mut u32) -> i32;
 pub(crate) type FAes70Keepalive = unsafe extern "C" fn(*const u8, u32) -> i32;
-pub(crate) type FAes70Receive = unsafe extern "C" fn(*const u8, u32, *mut u32, *mut u32, *mut u8, u32) -> i32;
+pub(crate) type FAes70Receive =
+    unsafe extern "C" fn(*const u8, u32, *mut u32, *mut u32, *mut u8, u32) -> i32;
 
 /// `__tplc_rt_FB_Aes70` — synchronous op dispatch over the tplc-aes70
 /// OCA client. OP: 1=connect (HOST/PORT -> HANDLE), 2=disconnect,
@@ -128,9 +130,15 @@ pub unsafe extern "C" fn __tplc_rt_FB_Aes70(this: *mut u8, ctx: *mut u8) -> i32 
             crate::sunits_to_bytes(this, A7_PARAMS, payload.as_mut_ptr(), n);
             let f: FAes70Call = core::mem::transmute(a7fn(svc, A7_SVC_CALL));
             let mut h2: u32 = 0;
-            let rc = f(svc, ru32(this.add(A7_HANDLE)),
-                       ru32(this.add(A7_TARGET)), ru32(this.add(A7_METH)),
-                       payload.as_ptr(), n as u32, &mut h2);
+            let rc = f(
+                svc,
+                ru32(this.add(A7_HANDLE)),
+                ru32(this.add(A7_TARGET)),
+                ru32(this.add(A7_METH)),
+                payload.as_ptr(),
+                n as u32,
+                &mut h2,
+            );
             set_rc(rc);
             if rc == 0 {
                 wu32(this.add(A7_HANDLE2), h2);
@@ -145,16 +153,21 @@ pub unsafe extern "C" fn __tplc_rt_FB_Aes70(this: *mut u8, ctx: *mut u8) -> i32 
             let mut h2: u32 = 0;
             let mut sc: u32 = 0;
             let f: FAes70Receive = core::mem::transmute(a7fn(svc, A7_SVC_RECEIVE));
-            let rc = f(svc, ru32(this.add(A7_HANDLE)),
-                       &mut h2, &mut sc, out.as_mut_ptr(), 255);
+            let rc = f(
+                svc,
+                ru32(this.add(A7_HANDLE)),
+                &mut h2,
+                &mut sc,
+                out.as_mut_ptr(),
+                255,
+            );
             wi32(this.add(A7_STATUS), rc);
             wu32(this.add(A7_ERRID), (-rc).max(0) as u32);
             if rc >= 0 {
                 wu32(this.add(A7_HANDLE2), h2);
                 wu32(this.add(A7_STATUSCODE), sc);
                 let n = (rc as usize).min(255);
-                crate::bytes_to_sunits(this, A7_RXPAYLOAD_LEN, A7_RXPAYLOAD,
-                                       255, out.as_ptr(), n);
+                crate::bytes_to_sunits(this, A7_RXPAYLOAD_LEN, A7_RXPAYLOAD, 255, out.as_ptr(), n);
             }
         }
         _ => {

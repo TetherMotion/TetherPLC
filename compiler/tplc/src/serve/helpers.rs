@@ -11,8 +11,16 @@ pub(crate) fn b64e(data: &[u8]) -> String {
             | (*c.get(2).unwrap_or(&0) as u32);
         o.push(T[(v >> 18) as usize & 63] as char);
         o.push(T[(v >> 12) as usize & 63] as char);
-        o.push(if c.len() > 1 { T[(v >> 6) as usize & 63] as char } else { '=' });
-        o.push(if c.len() > 2 { T[v as usize & 63] as char } else { '=' });
+        o.push(if c.len() > 1 {
+            T[(v >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        o.push(if c.len() > 2 {
+            T[v as usize & 63] as char
+        } else {
+            '='
+        });
     }
     o
 }
@@ -117,7 +125,8 @@ pub(crate) fn uds_connect(path: &str, timeout_ms: u64) -> Option<std::os::unix::
     loop {
         match std::os::unix::net::UnixStream::connect(path) {
             Ok(s) => {
-                s.set_read_timeout(Some(std::time::Duration::from_secs(5))).ok();
+                s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .ok();
                 return Some(s);
             }
             Err(e)
@@ -131,4 +140,3 @@ pub(crate) fn uds_connect(path: &str, timeout_ms: u64) -> Option<std::os::unix::
         }
     }
 }
-

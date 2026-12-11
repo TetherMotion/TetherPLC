@@ -63,9 +63,9 @@ pub(crate) fn do_deploy(sock: &str, path: &str) -> i32 {
         }
     };
     /* the runtime meters mutating ctl ops (20/s sustained, burst 40)
-       and DEPLOY_CHUNK spends a token — unpaced chunks 413 mid-upload
-       on any package over ~1.9 MB. Pace under the sustained rate and
-       back off+retry if a throttle still lands. */
+    and DEPLOY_CHUNK spends a token — unpaced chunks 413 mid-upload
+    on any package over ~1.9 MB. Pace under the sustained rate and
+    back off+retry if a throttle still lands. */
     let rate_limited = |pl: &[u8]| {
         pl.len() >= 4 && u32::from_le_bytes(pl[0..4].try_into().unwrap()) == (-413i32) as u32
     };
@@ -171,12 +171,21 @@ pub(crate) fn cmd_events(sock: &str, secs: u64) -> i32 {
                     let to = f.payload[17];
                     let reason = f.payload[18];
                     let epoch = u64::from_le_bytes(f.payload[32..40].try_into().unwrap());
-                    print!(" {}->{} reason={} epoch={} uuid={}", from, to, reason, epoch, hex(&f.payload[0..2]));
+                    print!(
+                        " {}->{} reason={} epoch={} uuid={}",
+                        from,
+                        to,
+                        reason,
+                        epoch,
+                        hex(&f.payload[0..2])
+                    );
                 }
                 println!();
                 std::io::stdout().flush().ok();
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut => {}
             Err(_) => break,
         }
         if std::time::Instant::now() >= end {

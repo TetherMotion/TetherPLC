@@ -21,9 +21,9 @@ pub(crate) const MG_NAXES: usize = 40;
 pub(crate) const MG_ENABLED: usize = 44;
 #[allow(dead_code)] // reserved ABI slot
 pub(crate) const MG_SRC: usize = 48;
-pub(crate) const MG_OVR: usize = 56;    // f64
+pub(crate) const MG_OVR: usize = 56; // f64
 pub(crate) const MG_OVRACT: usize = 64; // f64
-pub(crate) const MG_AXES: usize = 72;   // u32[16]
+pub(crate) const MG_AXES: usize = 72; // u32[16]
 
 // tplc-mcgroup service vtable offsets (TplcMcGroupService):
 // struct_size@0 u32, abi@4 u32, host@8 ptr(8B), then fn ptrs.
@@ -65,11 +65,9 @@ pub(crate) type FNmgEnsure = unsafe extern "C" fn(*const u8, u32, *mut u32) -> i
 pub(crate) type FNmgAxisOp = unsafe extern "C" fn(*const u8, u32, u32, u32) -> i32;
 pub(crate) type FNmgUngroup = unsafe extern "C" fn(*const u8, u32) -> i32;
 pub(crate) type FNmgSetState = unsafe extern "C" fn(*const u8, u32, i32) -> i32;
-pub(crate) type FNmgStatus = unsafe extern "C" fn(
-    *const u8, u32, *mut i32, *mut i32, *mut i32, *mut i32,
-) -> i32;
-pub(crate) type FNmgSetOverride =
-    unsafe extern "C" fn(*const u8, u32, f64, *mut f64) -> i32;
+pub(crate) type FNmgStatus =
+    unsafe extern "C" fn(*const u8, u32, *mut i32, *mut i32, *mut i32, *mut i32) -> i32;
+pub(crate) type FNmgSetOverride = unsafe extern "C" fn(*const u8, u32, f64, *mut f64) -> i32;
 pub(crate) type FNmgSetSource = unsafe extern "C" fn(*const u8, u32, i32) -> i32;
 pub(crate) type FNmgSetTransform = unsafe extern "C" fn(*const u8, u32, u32) -> i32;
 #[allow(dead_code)] // reserved ABI slot
@@ -77,9 +75,7 @@ pub(crate) type FNmgGetI32 = unsafe extern "C" fn(*const u8, u32, *mut i32) -> i
 pub(crate) type FNmgGetU32 = unsafe extern "C" fn(*const u8, u32, *mut u32) -> i32;
 #[allow(dead_code)] // reserved ABI slot
 pub(crate) type FNmgGetF64 = unsafe extern "C" fn(*const u8, u32, *mut f64) -> i32;
-pub(crate) type FNmgAxes = unsafe extern "C" fn(
-    *const u8, u32, *mut u32, u32, *mut i32,
-) -> i32;
+pub(crate) type FNmgAxes = unsafe extern "C" fn(*const u8, u32, *mut u32, u32, *mut i32) -> i32;
 
 /// `__tplc_rt_FB_McGroup` — synchronous op dispatch over the
 /// tplc-mcgroup coordinated-motion group table. OP: 1=ensure,
@@ -110,8 +106,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_McGroup(this: *mut u8, ctx: *mut u8) -> i3
     match op {
         1 => {
             let mut out = 0u32;
-            let f: FNmgEnsure =
-                core::mem::transmute(mgfn(svc, MG_SVC_ENSURE));
+            let f: FNmgEnsure = core::mem::transmute(mgfn(svc, MG_SVC_ENSURE));
             let rc = f(svc, grp, &mut out);
             if rc == 0 {
                 wu32(this.add(MG_GRP), out);
@@ -119,25 +114,25 @@ pub unsafe extern "C" fn __tplc_rt_FB_McGroup(this: *mut u8, ctx: *mut u8) -> i3
             fail(this, rc);
         }
         2 => {
-            let f: FNmgAxisOp =
-                core::mem::transmute(mgfn(svc, MG_SVC_ADD_AXIS));
-            fail(this, f(svc, grp, ru32(this.add(MG_AXIS)),
-                         ru32(this.add(MG_IDENT))));
+            let f: FNmgAxisOp = core::mem::transmute(mgfn(svc, MG_SVC_ADD_AXIS));
+            fail(
+                this,
+                f(svc, grp, ru32(this.add(MG_AXIS)), ru32(this.add(MG_IDENT))),
+            );
         }
         3 => {
-            let f: FNmgAxisOp =
-                core::mem::transmute(mgfn(svc, MG_SVC_REMOVE_AXIS));
-            fail(this, f(svc, grp, ru32(this.add(MG_AXIS)),
-                         ru32(this.add(MG_IDENT))));
+            let f: FNmgAxisOp = core::mem::transmute(mgfn(svc, MG_SVC_REMOVE_AXIS));
+            fail(
+                this,
+                f(svc, grp, ru32(this.add(MG_AXIS)), ru32(this.add(MG_IDENT))),
+            );
         }
         4 => {
-            let f: FNmgUngroup =
-                core::mem::transmute(mgfn(svc, MG_SVC_UNGROUP));
+            let f: FNmgUngroup = core::mem::transmute(mgfn(svc, MG_SVC_UNGROUP));
             fail(this, f(svc, grp));
         }
         5 => {
-            let f: FNmgSetState =
-                core::mem::transmute(mgfn(svc, MG_SVC_SET_STATE));
+            let f: FNmgSetState = core::mem::transmute(mgfn(svc, MG_SVC_SET_STATE));
             fail(this, f(svc, grp, ri32(this.add(MG_ENABLE))));
         }
         6 => {
@@ -145,8 +140,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_McGroup(this: *mut u8, ctx: *mut u8) -> i3
             let mut n = 0i32;
             let mut en = 0i32;
             let mut err = 0i32;
-            let f: FNmgStatus =
-                core::mem::transmute(mgfn(svc, MG_SVC_STATUS));
+            let f: FNmgStatus = core::mem::transmute(mgfn(svc, MG_SVC_STATUS));
             let rc = f(svc, grp, &mut st, &mut n, &mut en, &mut err);
             wi32(this.add(MG_STATUS), rc);
             if rc == 0 {
@@ -161,8 +155,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_McGroup(this: *mut u8, ctx: *mut u8) -> i3
         7 => {
             let ovr = f64::from_bits(ru64(this.add(MG_OVR)));
             let mut act = 0.0f64;
-            let f: FNmgSetOverride =
-                core::mem::transmute(mgfn(svc, MG_SVC_SET_OVERRIDE));
+            let f: FNmgSetOverride = core::mem::transmute(mgfn(svc, MG_SVC_SET_OVERRIDE));
             let rc = f(svc, grp, ovr, &mut act);
             fail(this, rc);
             if rc == 0 {
@@ -170,18 +163,15 @@ pub unsafe extern "C" fn __tplc_rt_FB_McGroup(this: *mut u8, ctx: *mut u8) -> i3
             }
         }
         8 => {
-            let f: FNmgSetSource =
-                core::mem::transmute(mgfn(svc, MG_SVC_SET_SOURCE));
+            let f: FNmgSetSource = core::mem::transmute(mgfn(svc, MG_SVC_SET_SOURCE));
             fail(this, f(svc, grp, ri32(this.add(MG_SOURCE))));
         }
         9 => {
-            let f: FNmgSetTransform =
-                core::mem::transmute(mgfn(svc, MG_SVC_SET_TRANSFORM));
+            let f: FNmgSetTransform = core::mem::transmute(mgfn(svc, MG_SVC_SET_TRANSFORM));
             fail(this, f(svc, grp, ru32(this.add(MG_COORD))));
         }
         11 => {
-            let f: FNmgGetU32 =
-                core::mem::transmute(mgfn(svc, MG_SVC_GET_TRANSFORM));
+            let f: FNmgGetU32 = core::mem::transmute(mgfn(svc, MG_SVC_GET_TRANSFORM));
             let mut c = 0u32;
             let rc = f(svc, grp, &mut c);
             wi32(this.add(MG_STATUS), rc);
@@ -193,10 +183,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_McGroup(this: *mut u8, ctx: *mut u8) -> i3
         }
         10 => {
             let mut n = 0i32;
-            let f: FNmgAxes =
-                core::mem::transmute(mgfn(svc, MG_SVC_AXES));
-            let rc = f(svc, grp, this.add(MG_AXES) as *mut u32,
-                       16, &mut n);
+            let f: FNmgAxes = core::mem::transmute(mgfn(svc, MG_SVC_AXES));
+            let rc = f(svc, grp, this.add(MG_AXES) as *mut u32, 16, &mut n);
             wi32(this.add(MG_STATUS), rc);
             if rc == 0 {
                 wi32(this.add(MG_NAXES), n);

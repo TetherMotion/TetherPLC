@@ -12,4 +12,4 @@ mod resolve;
 mod ty;
 
 pub use lower::{codes, expand_st_blocks, lower, lower_mixed, LowerDiag, LowerOutput};
-pub use ty::parse_at;
+pub use ty::{parse_at, parse_lit};

@@ -47,7 +47,8 @@ pub(crate) unsafe fn eventlog_service(ctx: *const u8) -> *const u8 {
     gs(host, c"tplc-eventlog".as_ptr() as *const u8, 13) as *const u8
 }
 
-pub(crate) type FEvRaise = unsafe extern "C" fn(*const u8, u32, u32, u32, *const u8, u32, u32) -> i32;
+pub(crate) type FEvRaise =
+    unsafe extern "C" fn(*const u8, u32, u32, u32, *const u8, u32, u32) -> i32;
 pub(crate) type FEvId = unsafe extern "C" fn(*const u8, u32) -> i32;
 pub(crate) type FEvQuery = unsafe extern "C" fn(*const u8, u32, *mut u8) -> i32;
 pub(crate) type FEvStats = unsafe extern "C" fn(*const u8, *mut u8) -> i32;
@@ -78,9 +79,15 @@ pub unsafe extern "C" fn __tplc_rt_FB_EventLog(this: *mut u8, ctx: *mut u8) -> i
             let mut buf = [0u8; 81];
             let n = uacstr(this, EV_TEXT_LEN, EV_TEXT, 80, buf.as_mut_ptr());
             let f: FEvRaise = core::mem::transmute(mbusfn(svc, EV_SVC_RAISE));
-            let rc = f(svc, ru32(this.add(EV_ECLASS)), ru32(this.add(EV_EVTID)),
-                       ru32(this.add(EV_SEV)), buf.as_ptr(), n,
-                       ru32(this.add(EV_ARGS)));
+            let rc = f(
+                svc,
+                ru32(this.add(EV_ECLASS)),
+                ru32(this.add(EV_EVTID)),
+                ru32(this.add(EV_SEV)),
+                buf.as_ptr(),
+                n,
+                ru32(this.add(EV_ARGS)),
+            );
             if rc > 0 {
                 wu32(this.add(EV_ID), rc as u32);
                 wi32(this.add(EV_STATUS), 0);
@@ -89,13 +96,17 @@ pub unsafe extern "C" fn __tplc_rt_FB_EventLog(this: *mut u8, ctx: *mut u8) -> i
             }
         }
         2 | 3 => {
-            let off = if op == 2 { EV_SVC_CLEAR } else { EV_SVC_CONFIRM };
+            let off = if op == 2 {
+                EV_SVC_CLEAR
+            } else {
+                EV_SVC_CONFIRM
+            };
             let f: FEvId = core::mem::transmute(mbusfn(svc, off));
             set_rc(f(svc, ru32(this.add(EV_ID))));
         }
         4 => {
             /* TplcEventlogInfo is 136B — the old 112B buffer
-               overflowed the stack on every query                 */
+            overflowed the stack on every query                 */
             let mut info = [0u8; 160];
             let f: FEvQuery = core::mem::transmute(mbusfn(svc, EV_SVC_QUERY));
             let rc = f(svc, ru32(this.add(EV_ID)), info.as_mut_ptr());
@@ -122,8 +133,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_EventLog(this: *mut u8, ctx: *mut u8) -> i
                 wu64(this.add(EV_CSTAMP), rd64(112));
                 wu64(this.add(EV_FSTAMP), rd64(120));
                 let n = info[100].min(80) as usize;
-                crate::bytes_to_sunits(this, EV_TXTO_LEN, EV_TXTO,
-                                       80, info.as_ptr().add(20), n);
+                crate::bytes_to_sunits(this, EV_TXTO_LEN, EV_TXTO, 80, info.as_ptr().add(20), n);
             } else {
                 wu32(this.add(EV_ERRID), (-rc).max(0) as u32);
             }

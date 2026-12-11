@@ -144,9 +144,7 @@ fn decl_lints(pou: &Pou, scope: &Scope, diags: &mut Vec<Diag>) {
         if !seen.insert(un.clone()) {
             diags.push(Diag::error(
                 codes::DUP_NAME,
-                format!(
-                    "duplicate identifier `{un}` — IEC names are case-insensitive"
-                ),
+                format!("duplicate identifier `{un}` — IEC names are case-insensitive"),
                 v.prov.clone(),
             ));
             continue;
@@ -173,11 +171,9 @@ fn decl_lints(pou: &Pou, scope: &Scope, diags: &mut Vec<Diag>) {
     }
 }
 
-
-mod resolve;
 mod expr;
+mod resolve;
 mod stmt;
-
 
 /// Constant-fold an integer literal expr (post-`expr()` typing).
 fn const_int(e: &Expr) -> Option<i64> {

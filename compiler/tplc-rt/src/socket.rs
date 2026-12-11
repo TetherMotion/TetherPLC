@@ -254,8 +254,14 @@ pub unsafe extern "C" fn __tplc_rt_FB_Socket(this: *mut u8, ctx: *mut u8) -> i32
                 &mut done,
             ) {
                 0 => {
-                    crate::bytes_to_sunits(this, SO_DATA_LEN, SO_DATA,
-                                           256, data.as_ptr(), done as usize);
+                    crate::bytes_to_sunits(
+                        this,
+                        SO_DATA_LEN,
+                        SO_DATA,
+                        256,
+                        data.as_ptr(),
+                        done as usize,
+                    );
                     wu32(this.add(SO_DLEN), done);
                     sock_done(this, done as i32);
                 }
@@ -319,16 +325,21 @@ pub unsafe extern "C" fn __tplc_rt_FB_Socket(this: *mut u8, ctx: *mut u8) -> i32
                 &mut done,
             ) {
                 0 => {
-                    crate::bytes_to_sunits(this, SO_DATA_LEN, SO_DATA,
-                                           256, data.as_ptr(), done as usize);
+                    crate::bytes_to_sunits(
+                        this,
+                        SO_DATA_LEN,
+                        SO_DATA,
+                        256,
+                        data.as_ptr(),
+                        done as usize,
+                    );
                     wu32(this.add(SO_DLEN), done);
                     // peer endpoint -> HOST string + AUX port
                     let mut n = 0usize;
                     while n < 15 && peer[n] != 0 {
                         n += 1;
                     }
-                    crate::bytes_to_sunits(this, SO_HOST_LEN, SO_HOST,
-                                           15, peer.as_ptr(), n);
+                    crate::bytes_to_sunits(this, SO_HOST_LEN, SO_HOST, 15, peer.as_ptr(), n);
                     wu32(this.add(SO_AUX), pport as u32);
                     sock_done(this, done as i32);
                 }

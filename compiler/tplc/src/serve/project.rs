@@ -1,12 +1,12 @@
 use super::*;
 
 /* ---------------- project & git meta-ops ----------------
-   WS ops (JSON {"id":N,"op":"…"} → {"id":N,"ok":bool,"data"|"error"}):
-     project_get / projects / project_open / project_save
-     project_files / project_file_get / project_file_put / project_file_delete
-     git_status / git_log / git_diff / git_branch / git_commit
-   The active project root lives in cfg.project_root (Arc<Mutex>) so
-   project_open re-roots every connection. */
+WS ops (JSON {"id":N,"op":"…"} → {"id":N,"ok":bool,"data"|"error"}):
+  project_get / projects / project_open / project_save
+  project_files / project_file_get / project_file_put / project_file_delete
+  git_status / git_log / git_diff / git_branch / git_commit
+The active project root lives in cfg.project_root (Arc<Mutex>) so
+project_open re-roots every connection. */
 
 pub(crate) fn proj_root(cfg: &ServeCfg) -> Option<PathBuf> {
     cfg.project_root.lock().ok().and_then(|g| g.clone())
@@ -32,7 +32,11 @@ pub(crate) fn project_manifest_json(p: &crate::project::Project) -> serde_json::
 
 /// Dispatch for ops starting with `project`/`git_`/`projects`.
 /// Returns Some(reply) for handled ops, None for unknown.
-pub(crate) fn project_meta(cfg: &ServeCfg, op: &str, req: &serde_json::Value) -> Option<serde_json::Value> {
+pub(crate) fn project_meta(
+    cfg: &ServeCfg,
+    op: &str,
+    req: &serde_json::Value,
+) -> Option<serde_json::Value> {
     let s = |k: &str| req.get(k).and_then(|v| v.as_str()).unwrap_or("");
     match op {
         "project_get" => {
@@ -81,18 +85,20 @@ pub(crate) fn project_meta(cfg: &ServeCfg, op: &str, req: &serde_json::Value) ->
             let name = s("name");
             // init() creates the directory, scaffolds src/main.st,
             // writes .tplc/project.json + .gitignore and git-inits.
-            return Some(match crate::project::init(
-                &PathBuf::from(path),
-                if name.is_empty() { None } else { Some(name) },
-            ) {
-                Ok(p) => {
-                    if let Ok(mut g) = cfg.project_root.lock() {
-                        *g = Some(p.root.clone());
+            return Some(
+                match crate::project::init(
+                    &PathBuf::from(path),
+                    if name.is_empty() { None } else { Some(name) },
+                ) {
+                    Ok(p) => {
+                        if let Ok(mut g) = cfg.project_root.lock() {
+                            *g = Some(p.root.clone());
+                        }
+                        pj_ok(project_manifest_json(&p))
                     }
-                    pj_ok(project_manifest_json(&p))
-                }
-                Err(e) => pj_err(&e),
-            });
+                    Err(e) => pj_err(&e),
+                },
+            );
         }
         "project_save" => {
             let Some(root) = proj_root(cfg) else {
@@ -138,7 +144,9 @@ pub(crate) fn project_meta(cfg: &ServeCfg, op: &str, req: &serde_json::Value) ->
                 if out.len() >= 5000 {
                     break;
                 }
-                let Ok(rd) = std::fs::read_dir(&d) else { continue };
+                let Ok(rd) = std::fs::read_dir(&d) else {
+                    continue;
+                };
                 for e in rd.flatten() {
                     let p = e.path();
                     let name = e.file_name().to_string_lossy().to_string();

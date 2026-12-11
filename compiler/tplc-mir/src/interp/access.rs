@@ -290,5 +290,4 @@ impl<'a> Rt<'a> {
         let (off, ty) = self.resolve(ctx, r);
         self.wr(off, &ty, v);
     }
-
 }

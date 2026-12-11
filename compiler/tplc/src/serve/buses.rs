@@ -114,7 +114,7 @@ fn load_bus_configs(cfg: &ServeCfg, mgr: &mut BusManager) -> Vec<BusCfg> {
 
 fn save_bus_configs(cfg: &ServeCfg, mgr: &mut BusManager, list: &[BusCfg]) -> Result<(), String> {
     /* simdir may not exist yet on a fresh project — nothing else
-       creates it until a scan/pump runs */
+    creates it until a scan/pump runs */
     std::fs::create_dir_all(&cfg.simdir).map_err(|e| format!("simdir: {e}"))?;
     let text = serde_json::json!({ "buses": list }).to_string();
     std::fs::write(buses_path(cfg), text).map_err(|e| format!("buses.json: {e}"))?;
@@ -124,7 +124,7 @@ fn save_bus_configs(cfg: &ServeCfg, mgr: &mut BusManager, list: &[BusCfg]) -> Re
 
 pub(crate) fn bus_dir(cfg: &ServeCfg, name: &str) -> PathBuf {
     /* "default" is the root bus — artifacts live directly in simdir
-       and endpoints carry no bus prefix. */
+    and endpoints carry no bus prefix. */
     if name == "default" {
         cfg.simdir.clone()
     } else {
@@ -174,7 +174,7 @@ fn reap(mgr: &mut BusManager) {
             mgr.procs.remove(&n);
             mgr.exits.insert(n.clone(), code);
             /* supervisor bookkeeping: a >10 s life resets the crash
-               counter, a quick death grows the respawn backoff */
+            counter, a quick death grows the respawn backoff */
             let life = mgr
                 .restart
                 .get(&n)
@@ -242,11 +242,11 @@ fn bus_pump_args(cfg: &ServeCfg, b: &BusCfg) -> (Vec<String>, bool) {
 
 fn spawn_bus_pump(cfg: &ServeCfg, mgr: &mut BusManager, b: &BusCfg) -> Result<(), String> {
     /* ALL cyclic bus pumping is in-process in the PLC itself
-       (--ec-buses) — raw NICs and udp slave-chain links alike.  There
-       is no external cyclic pump to spawn; the standalone tplc-ec-pump
-       binary remains for discovery scans and legacy/direct use only.
-       bus_start only needs the config in buses.json; the PLC picks it
-       up within ~2 s on its own re-read. */
+    (--ec-buses) — raw NICs and udp slave-chain links alike.  There
+    is no external cyclic pump to spawn; the standalone tplc-ec-pump
+    binary remains for discovery scans and legacy/direct use only.
+    bus_start only needs the config in buses.json; the PLC picks it
+    up within ~2 s on its own re-read. */
     if b.kind == "raw" || b.kind == "udp" {
         return Ok(());
     }
@@ -259,12 +259,12 @@ fn spawn_bus_pump(cfg: &ServeCfg, mgr: &mut BusManager, b: &BusCfg) -> Result<()
     let dir = bus_dir(cfg, &b.name);
     std::fs::create_dir_all(&dir).map_err(|e| format!("bus dir: {e}"))?;
     /* fresh log per spawn — an append-only log accumulates stale
-       failures from previous runs and the tail then misleads the very
-       diagnostics it feeds.  Append mode + cloned handles so stdout
-       and stderr interleave correctly (O_APPEND writes atomically at
-       end-of-file).  stdout MUST be captured: Tether's TETHER_LOG
-       diagnostics (interface-not-found, permission errors, slave
-       tables) are printf-based and go to stdout, not stderr.      */
+    failures from previous runs and the tail then misleads the very
+    diagnostics it feeds.  Append mode + cloned handles so stdout
+    and stderr interleave correctly (O_APPEND writes atomically at
+    end-of-file).  stdout MUST be captured: Tether's TETHER_LOG
+    diagnostics (interface-not-found, permission errors, slave
+    tables) are printf-based and go to stdout, not stderr.      */
     let logpath = dir.join("pump.log");
     let _ = std::fs::write(&logpath, "");
     let logfile = std::fs::OpenOptions::new()
@@ -277,9 +277,7 @@ fn spawn_bus_pump(cfg: &ServeCfg, mgr: &mut BusManager, b: &BusCfg) -> Result<()
         .and_then(|f| f.try_clone().ok())
         .map(Stdio::from)
         .unwrap_or_else(|| Stdio::null());
-    let logerr = logfile
-        .map(Stdio::from)
-        .unwrap_or_else(|| Stdio::null());
+    let logerr = logfile.map(Stdio::from).unwrap_or_else(|| Stdio::null());
     let runec = crate::tools::which_on_path("runec");
     let via_runec = if raw {
         match raw_cap_route(&pump, runec.as_deref()) {
@@ -397,7 +395,7 @@ pub(crate) fn pump_live_state(dir: &Path) -> (Option<serde_json::Value>, &'stati
         .unwrap_or(0);
     let age_ms = now.saturating_sub(ts);
     /* tolerate slow writeout/scheduling jitter but catch a dead pump
-       fast — 3s at 1Hz heartbeat means roughly two missed writes */
+    fast — 3s at 1Hz heartbeat means roughly two missed writes */
     let assessment = if age_ms < 3_000 {
         "live"
     } else if age_ms < 30_000 {
@@ -435,10 +433,10 @@ fn bus_entry(cfg: &ServeCfg, mgr: &mut BusManager, b: &BusCfg) -> serde_json::Va
         }
         if b.kind == "raw" || b.kind == "udp" {
             /* There is intentionally no serve child process: the pump
-               thread lives inside tether-plc.  Report that explicitly
-               and derive `running` from the fresh in-process .state
-               heartbeat rather than claiming a missing child means the
-               bus is down. */
+            thread lives inside tether-plc.  Report that explicitly
+            and derive `running` from the fresh in-process .state
+            heartbeat rather than claiming a missing child means the
+            bus is down. */
             m.insert("inprocess".into(), serde_json::json!(true));
             if !b.enabled {
                 m.insert("running".into(), serde_json::json!(false));
@@ -460,10 +458,11 @@ pub(crate) fn do_bus_list(cfg: &ServeCfg, _req: &serde_json::Value) -> serde_jso
     let mut mgr = cfg.buses.lock().unwrap();
     reap(&mut mgr);
     let configs = load_bus_configs(cfg, &mut mgr);
-    let mut buses: Vec<serde_json::Value> =
-        configs.iter().map(|b| bus_entry(cfg, &mut mgr, b)).collect();
-    let known: std::collections::HashSet<&str> =
-        configs.iter().map(|b| b.name.as_str()).collect();
+    let mut buses: Vec<serde_json::Value> = configs
+        .iter()
+        .map(|b| bus_entry(cfg, &mut mgr, b))
+        .collect();
+    let known: std::collections::HashSet<&str> = configs.iter().map(|b| b.name.as_str()).collect();
     if let Ok(rd) = std::fs::read_dir(&cfg.simdir) {
         for e in rd.flatten().take(128) {
             let p = e.path();
@@ -494,59 +493,63 @@ pub(crate) fn do_bus_list(cfg: &ServeCfg, _req: &serde_json::Value) -> serde_jso
 
 /// `bus_save` — upsert a bus config {name,kind,peer,port,iface,hz};
 /// restarts the pump when the link config changed.
-pub(crate) fn do_bus_save(cfg: &ServeCfg, req: &serde_json::Value) -> Result<serde_json::Value, String> {
+pub(crate) fn do_bus_save(
+    cfg: &ServeCfg,
+    req: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
     let name = req.get("name").and_then(|v| v.as_str()).unwrap_or("");
     if !valid_bus_name(name) {
-        return Err(
-            "bus name must be 1-32 chars of [A-Za-z0-9_.-], no leading '.'".into(),
-        );
+        return Err("bus name must be 1-32 chars of [A-Za-z0-9_.-], no leading '.'".into());
     }
     let kind = req.get("kind").and_then(|v| v.as_str()).unwrap_or("");
     let explicit_enabled = req.get("enabled").and_then(|v| v.as_bool());
     let mut b = BusCfg {
         name: name.to_string(),
         kind: kind.to_string(),
-        peer: req.get("peer").and_then(|v| v.as_str()).unwrap_or("").into(),
+        peer: req
+            .get("peer")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .into(),
         port: req.get("port").and_then(|v| v.as_u64()).unwrap_or(34980) as u16,
-        iface: req.get("iface").and_then(|v| v.as_str()).unwrap_or("").into(),
+        iface: req
+            .get("iface")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .into(),
         hz: req.get("hz").and_then(|v| v.as_u64()).unwrap_or(500) as u32,
         enabled: true,
     };
     match b.kind.as_str() {
         "udp" if !b.peer.is_empty() => {}
         "raw" if !b.iface.is_empty() => {}
-        _ => {
-            return Err(
-                "bus needs a link: kind 'udp' + peer, or kind 'raw' + iface".into(),
-            )
-        }
+        _ => return Err("bus needs a link: kind 'udp' + peer, or kind 'raw' + iface".into()),
     }
     let mut mgr = cfg.buses.lock().unwrap();
     let mut configs = load_bus_configs(cfg, &mut mgr);
     let old = configs.iter().find(|c| c.name == b.name).cloned();
     /* bus_save edits link/config, not lifecycle: preserve the current
-       enabled state unless the caller explicitly passes one.  This
-       keeps an I/O-map save from silently restarting a stopped bus. */
-    b.enabled = explicit_enabled.or_else(|| old.as_ref().map(|o| o.enabled)).unwrap_or(true);
+    enabled state unless the caller explicitly passes one.  This
+    keeps an I/O-map save from silently restarting a stopped bus. */
+    b.enabled = explicit_enabled
+        .or_else(|| old.as_ref().map(|o| o.enabled))
+        .unwrap_or(true);
     let was_running = mgr.procs.contains_key(&b.name);
-    let link_changed = old
-        .as_ref()
-        .map(|o| {
-            (
-                o.kind.as_str(),
-                o.peer.as_str(),
-                o.port,
-                o.iface.as_str(),
-                o.hz,
-            )
-        })
-        != Some((
-            b.kind.as_str(),
-            b.peer.as_str(),
-            b.port,
-            b.iface.as_str(),
-            b.hz,
-        ));
+    let link_changed = old.as_ref().map(|o| {
+        (
+            o.kind.as_str(),
+            o.peer.as_str(),
+            o.port,
+            o.iface.as_str(),
+            o.hz,
+        )
+    }) != Some((
+        b.kind.as_str(),
+        b.peer.as_str(),
+        b.port,
+        b.iface.as_str(),
+        b.hz,
+    ));
     configs.retain(|c| c.name != b.name);
     configs.push(b.clone());
     save_bus_configs(cfg, &mut mgr, &configs)?;
@@ -555,7 +558,10 @@ pub(crate) fn do_bus_save(cfg: &ServeCfg, req: &serde_json::Value) -> Result<ser
     if was_running && link_changed {
         stop_bus(&mut mgr, &b.name);
         if let Err(e) = spawn_bus_pump(cfg, &mut mgr, &b) {
-            return Err(format!("bus '{}' saved but pump restart failed: {e}", b.name));
+            return Err(format!(
+                "bus '{}' saved but pump restart failed: {e}",
+                b.name
+            ));
         }
     }
     Ok(serde_json::json!({ "saved": b.name, "restarted": was_running && link_changed }))
@@ -564,7 +570,10 @@ pub(crate) fn do_bus_save(cfg: &ServeCfg, req: &serde_json::Value) -> Result<ser
 /// `bus_delete` — stop the pump and drop the config. Named-bus dirs and
 /// artifacts stay on disk; the root bus has no dir of its own, so its
 /// artifacts are purged to make the default bus actually disappear.
-pub(crate) fn do_bus_delete(cfg: &ServeCfg, req: &serde_json::Value) -> Result<serde_json::Value, String> {
+pub(crate) fn do_bus_delete(
+    cfg: &ServeCfg,
+    req: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
     let name = req.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let mut mgr = cfg.buses.lock().unwrap();
     let mut configs = load_bus_configs(cfg, &mut mgr);
@@ -595,11 +604,8 @@ fn purge_default_bus_artifacts(cfg: &ServeCfg) -> bool {
     if let Ok(rd) = std::fs::read_dir(&cfg.simdir) {
         for e in rd.flatten().take(4096) {
             let p = e.path();
-            let is_endpoint = p.is_file()
-                && matches!(
-                    p.extension().and_then(|x| x.to_str()),
-                    Some("tx" | "rx")
-                );
+            let is_endpoint =
+                p.is_file() && matches!(p.extension().and_then(|x| x.to_str()), Some("tx" | "rx"));
             if is_endpoint && std::fs::remove_file(&p).is_ok() {
                 removed = true;
             }
@@ -610,7 +616,12 @@ fn purge_default_bus_artifacts(cfg: &ServeCfg) -> bool {
 
 /// Persist the desired enabled/disabled state for one configured bus.
 /// Returns true when the state actually changed.
-fn set_bus_enabled(cfg: &ServeCfg, mgr: &mut BusManager, name: &str, enabled: bool) -> Result<bool, String> {
+fn set_bus_enabled(
+    cfg: &ServeCfg,
+    mgr: &mut BusManager,
+    name: &str,
+    enabled: bool,
+) -> Result<bool, String> {
     let mut configs = load_bus_configs(cfg, mgr);
     let Some(ix) = configs.iter().position(|c| c.name == name) else {
         return Err(format!("unknown bus '{name}' — bus_save it first"));
@@ -626,7 +637,10 @@ fn set_bus_enabled(cfg: &ServeCfg, mgr: &mut BusManager, name: &str, enabled: bo
 /// `bus_start` — enable cyclic data for a configured bus.  udp buses
 /// spawn a managed pump here; raw buses are picked up by the PLC's
 /// in-process pump on its next buses.json re-read.
-pub(crate) fn do_bus_start(cfg: &ServeCfg, req: &serde_json::Value) -> Result<serde_json::Value, String> {
+pub(crate) fn do_bus_start(
+    cfg: &ServeCfg,
+    req: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
     let name = req.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let mut mgr = cfg.buses.lock().unwrap();
     reap(&mut mgr);
@@ -654,14 +668,17 @@ pub(crate) fn do_bus_start(cfg: &ServeCfg, req: &serde_json::Value) -> Result<se
 }
 
 /// `bus_stop` — SIGTERM the managed pump.
-pub(crate) fn do_bus_stop(cfg: &ServeCfg, req: &serde_json::Value) -> Result<serde_json::Value, String> {
+pub(crate) fn do_bus_stop(
+    cfg: &ServeCfg,
+    req: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
     let name = req.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let mut mgr = cfg.buses.lock().unwrap();
     let configs = load_bus_configs(cfg, &mut mgr);
     let b = configs.iter().find(|c| c.name == name).cloned();
     let Some(b) = b else {
         /* historical API semantics: stopping an unknown bus is a no-op,
-           not an error (unlike bus_start, which needs a saved link) */
+        not an error (unlike bus_start, which needs a saved link) */
         let stopped = stop_bus(&mut mgr, name);
         if stopped {
             mgr.stopped.insert(name.to_string());
@@ -671,7 +688,7 @@ pub(crate) fn do_bus_stop(cfg: &ServeCfg, req: &serde_json::Value) -> Result<ser
     let was_enabled = b.enabled;
     set_bus_enabled(cfg, &mut mgr, name, false)?;
     /* stopped is the in-memory supervisor gate for this serve process;
-       enabled:false is the persistent gate both serve and the PLC read */
+    enabled:false is the persistent gate both serve and the PLC read */
     mgr.stopped.insert(name.to_string());
     if b.kind == "raw" || b.kind == "udp" {
         return Ok(serde_json::json!({
@@ -706,11 +723,13 @@ pub(crate) fn upsert_bus_cfg(cfg: &ServeCfg, b: BusCfg) -> Result<(), String> {
 /// Parse a `--bus` spec: `name=udp:peer[:port]` for a UDP slave chain,
 /// `name=raw:iface` or bare `name=iface` for a raw NIC.
 pub(crate) fn parse_bus_spec(spec: &str) -> Result<BusCfg, String> {
-    let (name, link) = spec
-        .split_once('=')
-        .ok_or_else(|| "--bus needs name=link (e.g. cell1=eth1 or cell2=udp:192.168.1.10)".to_string())?;
+    let (name, link) = spec.split_once('=').ok_or_else(|| {
+        "--bus needs name=link (e.g. cell1=eth1 or cell2=udp:192.168.1.10)".to_string()
+    })?;
     if !valid_bus_name(name) {
-        return Err(format!("bad bus name '{name}' — [A-Za-z0-9_.-], 1-32 chars"));
+        return Err(format!(
+            "bad bus name '{name}' — [A-Za-z0-9_.-], 1-32 chars"
+        ));
     }
     let mut b = BusCfg {
         name: name.to_string(),
@@ -724,7 +743,7 @@ pub(crate) fn parse_bus_spec(spec: &str) -> Result<BusCfg, String> {
     if let Some(rest) = link.strip_prefix("udp:") {
         b.kind = "udp".into();
         /* host:port only when exactly one colon separates them —
-           bare hosts and ipv6 peers pass through whole */
+        bare hosts and ipv6 peers pass through whole */
         if rest.matches(':').count() == 1 {
             let (h, p) = rest.split_once(':').unwrap();
             if let Ok(port) = p.parse::<u16>() {
@@ -836,12 +855,11 @@ fn supervise_buses_once(cfg: &ServeCfg) {
             Ok(()) => eprintln!("tplc serve: bus '{}' ({link}) pump respawned", b.name),
             Err(e) => {
                 /* spawn-level failure (missing binary, NIC gone) —
-                   back off like a crash so a broken bus can't spin */
+                back off like a crash so a broken bus can't spin */
                 let r = mgr.restart.entry(b.name.clone()).or_default();
                 r.fails = r.fails.saturating_add(1).min(6);
-                r.next_at = Some(
-                    now + std::time::Duration::from_secs((1u64 << r.fails.min(5)).min(30)),
-                );
+                r.next_at =
+                    Some(now + std::time::Duration::from_secs((1u64 << r.fails.min(5)).min(30)));
                 eprintln!("tplc serve: bus '{}' ({link}) respawn failed: {e}", b.name);
             }
         }
@@ -888,10 +906,10 @@ pub(crate) fn bus_artifact_entries(cfg: &ServeCfg) -> Vec<serde_json::Value> {
             }
             if b.kind == "raw" || b.kind == "udp" {
                 /* No serve child exists for a raw/udp bus — the pump
-                   thread lives inside tether-plc.  Derive `running`
-                   from the fresh in-process .state heartbeat so GET /bus
-                   agrees with bus_list and the physical wire, instead
-                   of reporting "stopped" while the PLC is exchanging. */
+                thread lives inside tether-plc.  Derive `running`
+                from the fresh in-process .state heartbeat so GET /bus
+                agrees with bus_list and the physical wire, instead
+                of reporting "stopped" while the PLC is exchanging. */
                 m.insert("inprocess".into(), serde_json::json!(true));
                 if !b.enabled {
                     m.insert("running".into(), serde_json::json!(false));
@@ -915,8 +933,8 @@ pub(crate) fn bus_artifact_entries(cfg: &ServeCfg) -> Vec<serde_json::Value> {
             }
             let name = e.file_name().to_string_lossy().into_owned();
             /* "default" is reserved for the root bus — a stray
-               <simdir>/default dir would shadow nothing but confuse
-               the listing, so don't surface it as a bus. */
+            <simdir>/default dir would shadow nothing but confuse
+            the listing, so don't surface it as a bus. */
             if name.starts_with('.') || name == "default" || seen.contains(&name) {
                 continue;
             }
@@ -927,7 +945,9 @@ pub(crate) fn bus_artifact_entries(cfg: &ServeCfg) -> Vec<serde_json::Value> {
                 }
             };
             let (state, health) = pump_live_state(&p);
-            if rd(".topology").is_null() && rd(".fleet").is_null() && rd(".bus").is_null()
+            if rd(".topology").is_null()
+                && rd(".fleet").is_null()
+                && rd(".bus").is_null()
                 && state.is_none()
             {
                 continue;
@@ -996,11 +1016,8 @@ mod tests {
     use super::*;
 
     fn test_cfg() -> (ServeCfg, PathBuf) {
-        let dir = std::env::temp_dir().join(format!(
-            "tplc_bus_test_{}_{}",
-            std::process::id(),
-            unique()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("tplc_bus_test_{}_{}", std::process::id(), unique()));
         std::fs::create_dir_all(&dir).unwrap();
         let cfg = ServeCfg {
             project_root: Arc::new(Mutex::new(None)),
@@ -1088,8 +1105,11 @@ mod tests {
         .unwrap();
         let sub = dir.join("cell1");
         std::fs::create_dir_all(&sub).unwrap();
-        std::fs::write(sub.join(".bus"), "tx el1004.c1 1\n# comment\nrx el3104.c1 8\n")
-            .unwrap();
+        std::fs::write(
+            sub.join(".bus"),
+            "tx el1004.c1 1\n# comment\nrx el3104.c1 8\n",
+        )
+        .unwrap();
         /* hidden dirs are skipped like the bridge's loader */
         let hid = dir.join(".git");
         std::fs::create_dir_all(&hid).unwrap();
@@ -1101,8 +1121,8 @@ mod tests {
         assert!(merged.contains("tx cell1/el1004.c1 1"));
         assert!(merged.contains("rx cell1/el3104.c1 8"));
         /* root .bus passes through verbatim (comments included — the
-           bridge parser tolerates them); named-bus catalogs are
-           re-serialized without comments */
+        bridge parser tolerates them); named-bus catalogs are
+        re-serialized without comments */
         assert!(merged.contains("# root catalog"));
         assert!(!merged.contains("cell1/# comment"));
         assert!(!merged.contains("nope"));
@@ -1120,7 +1140,11 @@ mod tests {
         assert_eq!(r["restarted"], false);
 
         /* invalid names and missing links are rejected */
-        assert!(do_bus_save(&cfg, &serde_json::json!({"name": "bad/name", "kind": "udp", "peer": "x"})).is_err());
+        assert!(do_bus_save(
+            &cfg,
+            &serde_json::json!({"name": "bad/name", "kind": "udp", "peer": "x"})
+        )
+        .is_err());
         assert!(do_bus_save(&cfg, &serde_json::json!({"name": "ok1", "kind": "udp"})).is_err());
 
         let list = do_bus_list(&cfg, &serde_json::json!({}));
@@ -1134,7 +1158,11 @@ mod tests {
         assert_eq!(buses[0]["running"], false);
 
         /* upsert replaces, delete drops */
-        do_bus_save(&cfg, &serde_json::json!({"name": "cell1", "kind": "raw", "iface": "eth0"})).unwrap();
+        do_bus_save(
+            &cfg,
+            &serde_json::json!({"name": "cell1", "kind": "raw", "iface": "eth0"}),
+        )
+        .unwrap();
         let list = do_bus_list(&cfg, &serde_json::json!({}));
         assert_eq!(list["buses"][0]["kind"], "raw");
         assert_eq!(list["buses"][0]["iface"], "eth0");
@@ -1152,7 +1180,14 @@ mod tests {
             &serde_json::json!({"name": "default", "kind": "raw", "iface": "eth0"}),
         )
         .unwrap();
-        for f in [".fleet", ".topology", ".bus", "pump.log", "el1004.c1.tx", "el2004.c1.rx"] {
+        for f in [
+            ".fleet",
+            ".topology",
+            ".bus",
+            "pump.log",
+            "el1004.c1.tx",
+            "el2004.c1.rx",
+        ] {
             std::fs::write(dir.join(f), "artifact").unwrap();
         }
         std::fs::write(dir.join("keep.txt"), "keep").unwrap();
@@ -1163,7 +1198,14 @@ mod tests {
         let r = do_bus_delete(&cfg, &serde_json::json!({"name": "default"})).unwrap();
         assert_eq!(r["deleted"], "default");
         assert_eq!(r["purged"], true);
-        for f in [".fleet", ".topology", ".bus", "pump.log", "el1004.c1.tx", "el2004.c1.rx"] {
+        for f in [
+            ".fleet",
+            ".topology",
+            ".bus",
+            "pump.log",
+            "el1004.c1.tx",
+            "el2004.c1.rx",
+        ] {
             assert!(!dir.join(f).exists(), "{f} should be purged");
         }
         assert!(dir.join("keep.txt").exists());
@@ -1179,7 +1221,11 @@ mod tests {
     #[test]
     fn artifact_entries_cover_configured_and_unmanaged() {
         let (cfg, dir) = test_cfg();
-        do_bus_save(&cfg, &serde_json::json!({"name": "cell1", "kind": "udp", "peer": "p"})).unwrap();
+        do_bus_save(
+            &cfg,
+            &serde_json::json!({"name": "cell1", "kind": "udp", "peer": "p"}),
+        )
+        .unwrap();
         /* unmanaged pump dir with artifacts but no config */
         let ext = dir.join("extbus");
         std::fs::create_dir_all(&ext).unwrap();
@@ -1229,7 +1275,7 @@ mod tests {
         assert_eq!(e["inprocess"], true);
 
         /* disabled is the persistent bus_stop gate — a stale/live
-           artifact must not make a stopped bus look running */
+        artifact must not make a stopped bus look running */
         do_bus_stop(&cfg, &serde_json::json!({"name": "cell1"})).unwrap();
         let entries = bus_artifact_entries(&cfg);
         let e = entries.iter().find(|e| e["name"] == "cell1").unwrap();
@@ -1240,7 +1286,11 @@ mod tests {
     #[test]
     fn exited_bus_surfaces_pump_log_tail() {
         let (cfg, dir) = test_cfg();
-        do_bus_save(&cfg, &serde_json::json!({"name": "cell1", "kind": "raw", "iface": "eth9"})).unwrap();
+        do_bus_save(
+            &cfg,
+            &serde_json::json!({"name": "cell1", "kind": "raw", "iface": "eth9"}),
+        )
+        .unwrap();
         /* simulate a pump that died at startup: exit code + pump.log */
         let bdir = dir.join("cell1");
         std::fs::create_dir_all(&bdir).unwrap();
@@ -1266,7 +1316,11 @@ mod tests {
 
     #[test]
     fn pump_log_tail_handles_missing_and_utf8() {
-        let dir = std::env::temp_dir().join(format!("tplc_tail_test_{}_{}", std::process::id(), unique()));
+        let dir = std::env::temp_dir().join(format!(
+            "tplc_tail_test_{}_{}",
+            std::process::id(),
+            unique()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         /* missing file → empty */
         assert!(pump_log_tail(&dir, 100).is_empty());
@@ -1278,5 +1332,4 @@ mod tests {
         assert!(t.ends_with("ünïcode"));
         assert!(!t.contains('\u{FFFD}'));
     }
-
 }

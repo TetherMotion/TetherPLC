@@ -64,9 +64,9 @@ pub(crate) fn serve_static(fd: &mut TcpStream, webui: &str, path: &str) {
     match body {
         Some(b) => {
             /* Vite emits content-hashed names under assets/ — those are
-               immutable. Everything else (index.html, version.json,
-               favicon, SPA fallback) must revalidate so a rebuilt dist
-               is never masked by a stale browser cache. */
+            immutable. Everything else (index.html, version.json,
+            favicon, SPA fallback) must revalidate so a rebuilt dist
+            is never masked by a stale browser cache. */
             let cache = if rel.starts_with("assets/") {
                 "Cache-Control: public, max-age=31536000, immutable\r\n"
             } else {
@@ -77,4 +77,3 @@ pub(crate) fn serve_static(fd: &mut TcpStream, webui: &str, path: &str) {
         None => reply_str(fd, 404, "Not Found", "not found", "text/plain"),
     }
 }
-

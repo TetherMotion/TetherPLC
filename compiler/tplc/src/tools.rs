@@ -116,9 +116,7 @@ impl Tools {
 
     pub fn require(&self, name: &str) -> Result<PathBuf, String> {
         self.find(name).ok_or_else(|| {
-            format!(
-                "tplc: cannot find `{name}` — build it or pass --bindir / set TPLC_BINDIR"
-            )
+            format!("tplc: cannot find `{name}` — build it or pass --bindir / set TPLC_BINDIR")
         })
     }
 

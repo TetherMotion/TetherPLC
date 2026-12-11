@@ -34,12 +34,7 @@ pub(crate) unsafe fn vd8(d: *const u8, k: usize) -> u8 {
 /// u32 field at byte `k` of a TplcVarDesc buffer
 #[inline]
 pub(crate) unsafe fn vd32(d: *const u8, k: usize) -> u32 {
-    u32::from_le_bytes([
-        *d.add(k),
-        *d.add(k + 1),
-        *d.add(k + 2),
-        *d.add(k + 3),
-    ])
+    u32::from_le_bytes([*d.add(k), *d.add(k + 1), *d.add(k + 2), *d.add(k + 3)])
 }
 
 /// `__tplc_rt_FB_Iof` — I/O device/box enumeration over the
@@ -75,7 +70,16 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iof(this: *mut u8, ctx: *mut u8) -> i32 {
                 }
                 i += 1;
             }
-            wu32(this.add(IO_COUNT), if op == 1 { boxes } else if boxes > 0 { 1 } else { 0 });
+            wu32(
+                this.add(IO_COUNT),
+                if op == 1 {
+                    boxes
+                } else if boxes > 0 {
+                    1
+                } else {
+                    0
+                },
+            );
             0
         }
         2 => {
@@ -92,8 +96,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iof(this: *mut u8, ctx: *mut u8) -> i32 {
                         while n < 63 && vd8(p, n) != 0 {
                             n += 1;
                         }
-                        crate::bytes_to_sunits(this, IO_NAME_LEN, IO_NAME,
-                                               63, p, n);
+                        crate::bytes_to_sunits(this, IO_NAME_LEN, IO_NAME, 63, p, n);
                         wu32(this.add(IO_REGION), vd8(p, 42) as u32);
                         wu32(this.add(IO_UNIT), vd8(p, 43) as u32);
                         wu32(this.add(IO_ADDR), vd32(p, 44));
@@ -123,8 +126,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iof(this: *mut u8, ctx: *mut u8) -> i32 {
         }
         5 => {
             let nm = b"Local";
-            crate::bytes_to_sunits(this, IO_VAL_LEN, IO_VAL,
-                                   255, nm.as_ptr(), nm.len());
+            crate::bytes_to_sunits(this, IO_VAL_LEN, IO_VAL, 255, nm.as_ptr(), nm.len());
             0
         }
         _ => -1,

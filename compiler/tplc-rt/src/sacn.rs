@@ -363,8 +363,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_SacnReceiver(this: *mut u8, ctx: *mut u8) 
                 while nl < 62 && namebuf[nl] != 0 {
                     nl += 1;
                 }
-                crate::bytes_to_sunits(this, RCV_NAME_LEN, RCV_NAME,
-                                       63, namebuf.as_ptr(), nl);
+                crate::bytes_to_sunits(this, RCV_NAME_LEN, RCV_NAME, 63, namebuf.as_ptr(), nl);
             } else {
                 wu32(this.add(RCV_HANDLE), 0);
                 handle = 0;

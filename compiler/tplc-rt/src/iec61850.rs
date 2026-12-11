@@ -113,17 +113,19 @@ pub(crate) unsafe fn iecfn(svc: *const u8, off: usize) -> usize {
 pub(crate) type FIecConnect = unsafe extern "C" fn(*const u8, *const u8, u32, *mut u32) -> i32;
 pub(crate) type FIecClose = unsafe extern "C" fn(*const u8, u32) -> i32;
 pub(crate) type FIecStatus = unsafe extern "C" fn(*const u8, u32, *mut u8) -> i32;
-pub(crate) type FIecRead = unsafe extern "C" fn(*const u8, u32, *const u8, *const u8, *mut u8, u32) -> i32;
-pub(crate) type FIecWrite = unsafe extern "C" fn(*const u8, u32, *const u8, *const u8, *const u8, u32) -> i32;
-pub(crate) type FIecGetNameList = unsafe extern "C" fn(*const u8, u32, *const u8, *mut u8, u32) -> i32;
+pub(crate) type FIecRead =
+    unsafe extern "C" fn(*const u8, u32, *const u8, *const u8, *mut u8, u32) -> i32;
+pub(crate) type FIecWrite =
+    unsafe extern "C" fn(*const u8, u32, *const u8, *const u8, *const u8, u32) -> i32;
+pub(crate) type FIecGetNameList =
+    unsafe extern "C" fn(*const u8, u32, *const u8, *mut u8, u32) -> i32;
 pub(crate) type FIecRcbGet = unsafe extern "C" fn(*const u8, u32, *const u8, *mut u8) -> i32;
 pub(crate) type FIecRcbSet = unsafe extern "C" fn(*const u8, u32, *const u8, u32) -> i32;
 pub(crate) type FIecReportPoll = unsafe extern "C" fn(*const u8, u32, *mut u8, u32) -> i32;
-pub(crate) type FIecControl = unsafe extern "C" fn(*const u8, u32, *const u8, u32,
-                                       *const u8, *mut u8, u32) -> i32;
+pub(crate) type FIecControl =
+    unsafe extern "C" fn(*const u8, u32, *const u8, u32, *const u8, *mut u8, u32) -> i32;
 pub(crate) type FIecControlPoll = unsafe extern "C" fn(*const u8, u32, *mut u8) -> i32;
-pub(crate) type FIecDsRead = unsafe extern "C" fn(*const u8, u32, *const u8,
-                                      *mut u8, u32) -> i32;
+pub(crate) type FIecDsRead = unsafe extern "C" fn(*const u8, u32, *const u8, *mut u8, u32) -> i32;
 pub(crate) type FIecDsDelete = unsafe extern "C" fn(*const u8, u32, *const u8) -> i32;
 
 /// `__tplc_rt_FB_Iec61850` — synchronous op dispatch over the
@@ -191,14 +193,19 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iec61850(this: *mut u8, ctx: *mut u8) -> i
             uacstr(this, IEC_ITEM_LEN, IEC_ITEM, 127, ibuf.as_mut_ptr());
             let mut out = [0u8; 255];
             let f: FIecRead = core::mem::transmute(iecfn(svc, IEC_SVC_READ));
-            let rc = f(svc, ru32(this.add(IEC_HANDLE)),
-                       dbuf.as_ptr(), ibuf.as_ptr(), out.as_mut_ptr(), 255);
+            let rc = f(
+                svc,
+                ru32(this.add(IEC_HANDLE)),
+                dbuf.as_ptr(),
+                ibuf.as_ptr(),
+                out.as_mut_ptr(),
+                255,
+            );
             wi32(this.add(IEC_STATUS), rc);
             wu32(this.add(IEC_ERRID), (-rc).max(0) as u32);
             if rc >= 0 {
                 let n = (rc as usize).min(255);
-                crate::bytes_to_sunits(this, IEC_VAL_LEN, IEC_VAL,
-                                       255, out.as_ptr(), n);
+                crate::bytes_to_sunits(this, IEC_VAL_LEN, IEC_VAL, 255, out.as_ptr(), n);
             }
         }
         5 => {
@@ -210,9 +217,14 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iec61850(this: *mut u8, ctx: *mut u8) -> i
             let mut val = [0u8; 256];
             crate::sunits_to_bytes(this, IEC_VAL, val.as_mut_ptr(), n);
             let f: FIecWrite = core::mem::transmute(iecfn(svc, IEC_SVC_WRITE));
-            let rc = f(svc, ru32(this.add(IEC_HANDLE)),
-                       dbuf.as_ptr(), ibuf.as_ptr(),
-                       val.as_ptr(), n as u32);
+            let rc = f(
+                svc,
+                ru32(this.add(IEC_HANDLE)),
+                dbuf.as_ptr(),
+                ibuf.as_ptr(),
+                val.as_ptr(),
+                n as u32,
+            );
             wi32(this.add(IEC_STATUS), rc);
             wu32(this.add(IEC_ERRID), (-rc).max(0) as u32);
         }
@@ -221,15 +233,21 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iec61850(this: *mut u8, ctx: *mut u8) -> i
             uacstr(this, IEC_DOMAIN_LEN, IEC_DOMAIN, 63, dbuf.as_mut_ptr());
             let mut out = [0u8; 255];
             let f: FIecGetNameList = core::mem::transmute(iecfn(svc, IEC_SVC_GETNAMELIST));
-            let rc = f(svc, ru32(this.add(IEC_HANDLE)),
-                       dbuf.as_ptr(), out.as_mut_ptr(), 255);
+            let rc = f(
+                svc,
+                ru32(this.add(IEC_HANDLE)),
+                dbuf.as_ptr(),
+                out.as_mut_ptr(),
+                255,
+            );
             wi32(this.add(IEC_STATUS), rc);
             wu32(this.add(IEC_ERRID), (-rc).max(0) as u32);
             if rc >= 0 {
                 let mut n = 0usize;
-                while n < 255 && out[n] != 0 { n += 1; }
-                crate::bytes_to_sunits(this, IEC_VAL_LEN, IEC_VAL,
-                                       255, out.as_ptr(), n);
+                while n < 255 && out[n] != 0 {
+                    n += 1;
+                }
+                crate::bytes_to_sunits(this, IEC_VAL_LEN, IEC_VAL, 255, out.as_ptr(), n);
             }
         }
         7 => {
@@ -238,8 +256,12 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iec61850(this: *mut u8, ctx: *mut u8) -> i
             uacstr(this, IEC_RCBREF_LEN, IEC_RCBREF, 127, rbuf.as_mut_ptr());
             let mut rcb = [0u8; 152];
             let f: FIecRcbGet = core::mem::transmute(iecfn(svc, IEC_SVC_RCB_GET));
-            let rc = f(svc, ru32(this.add(IEC_HANDLE)),
-                       rbuf.as_ptr(), rcb.as_mut_ptr());
+            let rc = f(
+                svc,
+                ru32(this.add(IEC_HANDLE)),
+                rbuf.as_ptr(),
+                rcb.as_mut_ptr(),
+            );
             wi32(this.add(IEC_STATUS), rc);
             wu32(this.add(IEC_ERRID), (-rc).max(0) as u32);
             if rc == 0 {
@@ -250,9 +272,10 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iec61850(this: *mut u8, ctx: *mut u8) -> i
                 };
                 let wr_str = |dst_len: usize, dst: usize, src: usize, cap: usize| {
                     let mut n = 0usize;
-                    while n < cap && rcb[src + n] != 0 { n += 1; }
-                    crate::bytes_to_sunits(this, dst_len, dst, cap,
-                                           rcb.as_ptr().add(src), n);
+                    while n < cap && rcb[src + n] != 0 {
+                        n += 1;
+                    }
+                    crate::bytes_to_sunits(this, dst_len, dst, cap, rcb.as_ptr().add(src), n);
                 };
                 wr_str(IEC_RPTID_LEN, IEC_RPTID, 0, 31);
                 wr_str(IEC_DATASET_LEN, IEC_DATASET, 32, 63);
@@ -276,8 +299,12 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iec61850(this: *mut u8, ctx: *mut u8) -> i
             let mut rbuf = [0u8; 128];
             uacstr(this, IEC_RCBREF_LEN, IEC_RCBREF, 127, rbuf.as_mut_ptr());
             let f: FIecRcbSet = core::mem::transmute(iecfn(svc, IEC_SVC_RCB_SET));
-            let rc = f(svc, ru32(this.add(IEC_HANDLE)),
-                       rbuf.as_ptr(), ru32(this.add(IEC_FLAGS)));
+            let rc = f(
+                svc,
+                ru32(this.add(IEC_HANDLE)),
+                rbuf.as_ptr(),
+                ru32(this.add(IEC_FLAGS)),
+            );
             wi32(this.add(IEC_STATUS), rc);
             wu32(this.add(IEC_ERRID), (-rc).max(0) as u32);
         }
@@ -285,15 +312,13 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iec61850(this: *mut u8, ctx: *mut u8) -> i
             // report poll: drain queued reports into VAL, RCNT bytes
             let mut out = [0u8; 255];
             let f: FIecReportPoll = core::mem::transmute(iecfn(svc, IEC_SVC_REPORT_POLL));
-            let rc = f(svc, ru32(this.add(IEC_HANDLE)),
-                       out.as_mut_ptr(), 255);
+            let rc = f(svc, ru32(this.add(IEC_HANDLE)), out.as_mut_ptr(), 255);
             wi32(this.add(IEC_STATUS), rc);
             wu32(this.add(IEC_ERRID), (-rc).max(0) as u32);
             if rc >= 0 {
                 wu32(this.add(IEC_RCNT), rc as u32);
                 let n = (rc as usize).min(255);
-                crate::bytes_to_sunits(this, IEC_VAL_LEN, IEC_VAL,
-                                       255, out.as_ptr(), n);
+                crate::bytes_to_sunits(this, IEC_VAL_LEN, IEC_VAL, 255, out.as_ptr(), n);
             }
         }
         10 => {
@@ -305,32 +330,37 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iec61850(this: *mut u8, ctx: *mut u8) -> i
             uacstr(this, IEC_CTLVAL_LEN, IEC_CTLVAL, 63, vbuf.as_mut_ptr());
             let mut out = [0u8; 64];
             let f: FIecControl = core::mem::transmute(iecfn(svc, IEC_SVC_CONTROL));
-            let rc = f(svc, ru32(this.add(IEC_HANDLE)),
-                       cbuf.as_ptr(), ru32(this.add(IEC_CMODE)),
-                       vbuf.as_ptr(), out.as_mut_ptr(), 64);
+            let rc = f(
+                svc,
+                ru32(this.add(IEC_HANDLE)),
+                cbuf.as_ptr(),
+                ru32(this.add(IEC_CMODE)),
+                vbuf.as_ptr(),
+                out.as_mut_ptr(),
+                64,
+            );
             wi32(this.add(IEC_STATUS), rc);
             wu32(this.add(IEC_ERRID), (-rc).max(0) as u32);
             if rc == 0 {
                 let mut n = 0usize;
-                while n < 64 && out[n] != 0 { n += 1; }
-                crate::bytes_to_sunits(this, IEC_VAL_LEN, IEC_VAL,
-                                       255, out.as_ptr(), n);
+                while n < 64 && out[n] != 0 {
+                    n += 1;
+                }
+                crate::bytes_to_sunits(this, IEC_VAL_LEN, IEC_VAL, 255, out.as_ptr(), n);
             }
         }
         11 => {
             // control poll: drain one CommandTermination event ->
             // CTLINVOKE/CTLSUCCESS/CTLERR/CTLTYPE/CTLNUM/CTLPEND
             let mut ev = [0u8; 32];
-            let f: FIecControlPoll =
-                core::mem::transmute(iecfn(svc, IEC_SVC_CONTROL_POLL));
+            let f: FIecControlPoll = core::mem::transmute(iecfn(svc, IEC_SVC_CONTROL_POLL));
             let rc = f(svc, ru32(this.add(IEC_HANDLE)), ev.as_mut_ptr());
             wi32(this.add(IEC_STATUS), rc);
             wu32(this.add(IEC_ERRID), (-rc).max(0) as u32);
             if rc == 0 {
                 let rd32 = |off: usize| -> u32 {
                     let mut b = [0u8; 4];
-                    core::ptr::copy_nonoverlapping(ev.as_ptr().add(off),
-                                                 b.as_mut_ptr(), 4);
+                    core::ptr::copy_nonoverlapping(ev.as_ptr().add(off), b.as_mut_ptr(), 4);
                     u32::from_le_bytes(b)
                 };
                 wu32(this.add(IEC_CTLINVOKE), rd32(0));
@@ -347,18 +377,28 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iec61850(this: *mut u8, ctx: *mut u8) -> i
             let mut rbuf = [0u8; 128];
             uacstr(this, IEC_DSREF_LEN, IEC_DSREF, 127, rbuf.as_mut_ptr());
             let mut out = [0u8; 255];
-            let off = if op == 12 { IEC_SVC_DS_READ } else { IEC_SVC_DS_DIRECTORY };
+            let off = if op == 12 {
+                IEC_SVC_DS_READ
+            } else {
+                IEC_SVC_DS_DIRECTORY
+            };
             let f: FIecDsRead = core::mem::transmute(iecfn(svc, off));
-            let rc = f(svc, ru32(this.add(IEC_HANDLE)),
-                       rbuf.as_ptr(), out.as_mut_ptr(), 255);
+            let rc = f(
+                svc,
+                ru32(this.add(IEC_HANDLE)),
+                rbuf.as_ptr(),
+                out.as_mut_ptr(),
+                255,
+            );
             wi32(this.add(IEC_STATUS), rc);
             wu32(this.add(IEC_ERRID), (-rc).max(0) as u32);
             if rc >= 0 {
                 wu32(this.add(IEC_DSCOUNT), rc as u32);
                 let mut n = 0usize;
-                while n < 255 && out[n] != 0 { n += 1; }
-                crate::bytes_to_sunits(this, IEC_VAL_LEN, IEC_VAL,
-                                       255, out.as_ptr(), n);
+                while n < 255 && out[n] != 0 {
+                    n += 1;
+                }
+                crate::bytes_to_sunits(this, IEC_VAL_LEN, IEC_VAL, 255, out.as_ptr(), n);
             }
         }
         14 => {
@@ -370,8 +410,13 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iec61850(this: *mut u8, ctx: *mut u8) -> i
             let mut val = [0u8; 256];
             crate::sunits_to_bytes(this, IEC_VAL, val.as_mut_ptr(), n);
             let f: FIecDsRead = core::mem::transmute(iecfn(svc, IEC_SVC_DS_WRITE));
-            let rc = f(svc, ru32(this.add(IEC_HANDLE)),
-                       rbuf.as_ptr(), val.as_mut_ptr(), n as u32);
+            let rc = f(
+                svc,
+                ru32(this.add(IEC_HANDLE)),
+                rbuf.as_ptr(),
+                val.as_mut_ptr(),
+                n as u32,
+            );
             wi32(this.add(IEC_STATUS), rc);
             wu32(this.add(IEC_ERRID), (-rc).max(0) as u32);
         }
@@ -384,8 +429,13 @@ pub unsafe extern "C" fn __tplc_rt_FB_Iec61850(this: *mut u8, ctx: *mut u8) -> i
             let mut val = [0u8; 256];
             crate::sunits_to_bytes(this, IEC_VAL, val.as_mut_ptr(), n);
             let f: FIecDsRead = core::mem::transmute(iecfn(svc, IEC_SVC_DS_CREATE));
-            let rc = f(svc, ru32(this.add(IEC_HANDLE)),
-                       rbuf.as_ptr(), val.as_mut_ptr(), n as u32);
+            let rc = f(
+                svc,
+                ru32(this.add(IEC_HANDLE)),
+                rbuf.as_ptr(),
+                val.as_mut_ptr(),
+                n as u32,
+            );
             wi32(this.add(IEC_STATUS), rc);
             wu32(this.add(IEC_ERRID), (-rc).max(0) as u32);
         }

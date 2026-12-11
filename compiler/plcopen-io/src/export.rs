@@ -359,8 +359,7 @@ fn export_var_block(
     // ladder power elements (contacts/coils) export as IEC LD
     // elements; data taps (flow=data) and all FBD vars keep the
     // in/out/inOutVariable form
-    let power = net.kind == NetworkKind::Ladder
-        && b.flow != Some(VarFlow::Data);
+    let power = net.kind == NetworkKind::Ladder && b.flow != Some(VarFlow::Data);
     let tag = if power {
         match role {
             VarRole::In => "contact",
@@ -407,8 +406,7 @@ fn export_var_block(
         x.open("connectionPointIn", &[]);
         // by_dst indexes variable dsts under both "#0" and "" — emit
         // each wire once or reimport sees duplicate connections
-        let mut emitted: std::collections::HashSet<*const Wire> =
-            std::collections::HashSet::new();
+        let mut emitted: std::collections::HashSet<*const Wire> = std::collections::HashSet::new();
         for key in ["#0".to_string(), String::new()] {
             if let Some(ws) = by_dst.get(&(b.id, key)) {
                 for w in ws {

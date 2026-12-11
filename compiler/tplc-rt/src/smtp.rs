@@ -111,7 +111,9 @@ pub unsafe extern "C" fn __tplc_rt_FB_SmtpSend(this: *mut u8, ctx: *mut u8) -> i
             2,
         );
         core::ptr::copy_nonoverlapping(
-            (ru32(this.add(SMTP_TLS_MODE)) as u16).to_le_bytes().as_ptr(),
+            (ru32(this.add(SMTP_TLS_MODE)) as u16)
+                .to_le_bytes()
+                .as_ptr(),
             req.as_mut_ptr().add(18),
             2,
         );
@@ -209,12 +211,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_SmtpSend(this: *mut u8, ctx: *mut u8) -> i
             let mut body = [0u8; 256];
             crate::sunits_to_bytes(this, SMTP_BODY, body.as_mut_ptr(), blen);
             let ff: FSmtpFeed = core::mem::transmute(smtpfn(svc, SMTP_SVC_FEED));
-            ff(
-                svc,
-                ru32(this.add(SMTP_HANDLE)),
-                body.as_ptr(),
-                blen as u32,
-            );
+            ff(svc, ru32(this.add(SMTP_HANDLE)), body.as_ptr(), blen as u32);
         }
         let ff: FSmtpFeedFinish = core::mem::transmute(smtpfn(svc, SMTP_SVC_FEED_FINISH));
         ff(svc, ru32(this.add(SMTP_HANDLE)));

@@ -47,8 +47,7 @@ pub struct StatusEntry {
 
 /// Porcelain status of the repo containing `dir`.
 pub fn status(dir: &Path) -> Result<Vec<StatusEntry>, String> {
-    let repo = git2::Repository::discover(dir)
-        .map_err(|e| format!("not a git repo: {e}"))?;
+    let repo = git2::Repository::discover(dir).map_err(|e| format!("not a git repo: {e}"))?;
     let mut so = git2::StatusOptions::new();
     so.include_untracked(true)
         .recurse_untracked_dirs(true)
@@ -135,8 +134,7 @@ pub struct CommitInfo {
 
 /// Recent commits, newest first.
 pub fn log(dir: &Path, max: usize) -> Result<Vec<CommitInfo>, String> {
-    let repo = git2::Repository::discover(dir)
-        .map_err(|e| format!("not a git repo: {e}"))?;
+    let repo = git2::Repository::discover(dir).map_err(|e| format!("not a git repo: {e}"))?;
     let head = match repo.head() {
         Ok(h) => h,
         Err(_) => return Ok(vec![]), // unborn branch — no commits yet
@@ -183,8 +181,7 @@ pub fn log(dir: &Path, max: usize) -> Result<Vec<CommitInfo>, String> {
 /// Returns None when the repo has no commits yet (diff vs empty tree
 /// would be huge; callers show status instead).
 pub fn diff(dir: &Path, path: Option<&str>) -> Result<Option<String>, String> {
-    let repo = git2::Repository::discover(dir)
-        .map_err(|e| format!("not a git repo: {e}"))?;
+    let repo = git2::Repository::discover(dir).map_err(|e| format!("not a git repo: {e}"))?;
     let head = match repo.head().and_then(|h| h.peel_to_commit()) {
         Ok(c) => c,
         Err(_) => return Ok(None),
@@ -210,8 +207,7 @@ pub fn diff(dir: &Path, path: Option<&str>) -> Result<Option<String>, String> {
 
 /// Stage everything under `dir` (respecting .gitignore).
 pub fn add_all(dir: &Path) -> Result<(), String> {
-    let repo = git2::Repository::discover(dir)
-        .map_err(|e| format!("not a git repo: {e}"))?;
+    let repo = git2::Repository::discover(dir).map_err(|e| format!("not a git repo: {e}"))?;
     let mut idx = repo.index().map_err(|e| e.to_string())?;
     idx.add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
         .map_err(|e| format!("git add: {e}"))?;
@@ -221,8 +217,7 @@ pub fn add_all(dir: &Path) -> Result<(), String> {
 /// Stage `paths` (relative to repo workdir) then commit with `msg`.
 /// When `paths` is empty, stages everything first.
 pub fn commit(dir: &Path, msg: &str) -> Result<String, String> {
-    let repo = git2::Repository::discover(dir)
-        .map_err(|e| format!("not a git repo: {e}"))?;
+    let repo = git2::Repository::discover(dir).map_err(|e| format!("not a git repo: {e}"))?;
     if msg.trim().is_empty() {
         return Err("empty commit message".into());
     }
@@ -233,12 +228,9 @@ pub fn commit(dir: &Path, msg: &str) -> Result<String, String> {
     let tree_id = idx.write_tree().map_err(|e| e.to_string())?;
     let tree = repo.find_tree(tree_id).map_err(|e| e.to_string())?;
     let sig = git2::Signature::now(
-        &std::env::var("GIT_AUTHOR_NAME").unwrap_or_else(|_| {
-            whoami_fallback()
-        }),
-        &std::env::var("GIT_AUTHOR_EMAIL").unwrap_or_else(|_| {
-            format!("{}@localhost", whoami_fallback())
-        }),
+        &std::env::var("GIT_AUTHOR_NAME").unwrap_or_else(|_| whoami_fallback()),
+        &std::env::var("GIT_AUTHOR_EMAIL")
+            .unwrap_or_else(|_| format!("{}@localhost", whoami_fallback())),
     )
     .map_err(|e| format!("git signature: {e}"))?;
     let parents: Vec<git2::Commit> = match repo.head().and_then(|h| h.peel_to_commit()) {
@@ -260,8 +252,7 @@ fn whoami_fallback() -> String {
 
 /// Current branch name ("HEAD" detached → short oid or "(detached)").
 pub fn branch(dir: &Path) -> Result<String, String> {
-    let repo = git2::Repository::discover(dir)
-        .map_err(|e| format!("not a git repo: {e}"))?;
+    let repo = git2::Repository::discover(dir).map_err(|e| format!("not a git repo: {e}"))?;
     let head = match repo.head() {
         Ok(h) => h,
         Err(_) => return Ok("(unborn)".into()),
@@ -275,10 +266,7 @@ mod tests {
 
     #[test]
     fn init_status_commit_log_roundtrip() {
-        let d = std::env::temp_dir().join(format!(
-            "tplc-git-test-{}",
-            std::process::id()
-        ));
+        let d = std::env::temp_dir().join(format!("tplc-git-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
 
@@ -289,7 +277,9 @@ mod tests {
 
         std::fs::write(d.join("a.st"), "PROGRAM A END_PROGRAM\n").unwrap();
         let st = status(&d).unwrap();
-        assert!(st.iter().any(|e| e.path == "a.st" && e.status.contains('?')));
+        assert!(st
+            .iter()
+            .any(|e| e.path == "a.st" && e.status.contains('?')));
 
         commit(&d, "first").unwrap();
         let commits = log(&d, 10).unwrap();
@@ -300,10 +290,15 @@ mod tests {
         // modify → status shows M; diff non-empty
         std::fs::write(d.join("a.st"), "PROGRAM A VAR x:INT; END_VAR END_PROGRAM\n").unwrap();
         let st = status(&d).unwrap();
-        assert!(st.iter().any(|e| e.path == "a.st" && e.workdir_status == "M"));
+        assert!(st
+            .iter()
+            .any(|e| e.path == "a.st" && e.workdir_status == "M"));
         let diff = diff(&d, Some("a.st")).unwrap();
         let patch = diff.unwrap();
-        assert!(patch.contains("PROGRAM A VAR") && patch.contains("END_VAR"), "diff was: {patch}");
+        assert!(
+            patch.contains("PROGRAM A VAR") && patch.contains("END_VAR"),
+            "diff was: {patch}"
+        );
 
         commit(&d, "second").unwrap();
         assert_eq!(log(&d, 10).unwrap().len(), 2);

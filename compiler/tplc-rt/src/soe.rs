@@ -18,7 +18,7 @@ pub(crate) const SOE_DIAGNUM: usize = 32;
 pub(crate) const SOE_CLASSX: usize = 36;
 pub(crate) const SOE_DIAGCOUNT: usize = 40;
 pub(crate) const SOE_DIAGLIST: usize = 44; // u32[8]
-pub(crate) const SOE_AMPTEMP: usize = 80;  // f64
+pub(crate) const SOE_AMPTEMP: usize = 80; // f64
 pub(crate) const SOE_MTEMPT: usize = 88;
 pub(crate) const SOE_DCVOLT: usize = 96;
 pub(crate) const SOE_DCCURR: usize = 104;
@@ -90,16 +90,12 @@ pub unsafe extern "C" fn __tplc_rt_FB_Soe(this: *mut u8, ctx: *mut u8) -> i32 {
             // TplcSoeState (128 bytes) on stack
             let mut st = [0u8; 128];
             let f: unsafe extern "C" fn(*const u8, u32, *mut u8) -> i32 =
-                core::mem::transmute(
-                    (svc.add(SOE_SVC_READ) as *const usize).read(),
-                );
+                core::mem::transmute((svc.add(SOE_SVC_READ) as *const usize).read());
             let rc = f(svc, slave, st.as_mut_ptr());
             set_rc(rc);
             if rc == 0 {
                 let p = st.as_ptr();
-                let rd16 = |o: usize| -> u32 {
-                    ru16(p.add(o)) as u32
-                };
+                let rd16 = |o: usize| -> u32 { ru16(p.add(o)) as u32 };
                 let rd32 = |o: usize| -> u32 { ru32(p.add(o)) };
                 let rdf32 = |o: usize| -> f64 {
                     let mut b = [0u8; 4];
@@ -117,10 +113,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Soe(this: *mut u8, ctx: *mut u8) -> i32 {
                     wu32(this.add(SOE_DIAGLIST + i * 4), rd16(14 + i * 2));
                 }
                 let wrf = |off: usize, v: f64| {
-                    core::ptr::write_unaligned(
-                        this.add(off) as *mut f64,
-                        v,
-                    );
+                    core::ptr::write_unaligned(this.add(off) as *mut f64, v);
                 };
                 wrf(SOE_AMPTEMP, rdf32(32));
                 wrf(SOE_MTEMPT, rdf32(36));
@@ -137,8 +130,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Soe(this: *mut u8, ctx: *mut u8) -> i32 {
                 while len < 63 && *p.add(62 + len) != 0 {
                     len += 1;
                 }
-                crate::bytes_to_sunits(this, SOE_DIAGMSG, SOE_DIAGMSG + 2,
-                                       63, p.add(62), len);
+                crate::bytes_to_sunits(this, SOE_DIAGMSG, SOE_DIAGMSG + 2, 63, p.add(62), len);
             }
         }
         2..=7 => {
@@ -150,7 +142,11 @@ pub unsafe extern "C" fn __tplc_rt_FB_Soe(this: *mut u8, ctx: *mut u8) -> i32 {
                 6 => SOE_SVC_WR_AXCTRL,
                 _ => SOE_SVC_WR_AXPARK,
             };
-            let v = if op == 5 { 0 } else { ru32(this.add(SOE_VALUE)) };
+            let v = if op == 5 {
+                0
+            } else {
+                ru32(this.add(SOE_VALUE))
+            };
             set_rc(wr_fn(off)(svc, slave, v));
         }
         _ => {

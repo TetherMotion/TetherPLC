@@ -45,7 +45,7 @@ const HA_STARTED: usize = 2141;
 const HA_NEXT: usize = 2144;
 const HA_RESP: usize = 2152; // byte array 2048
 const HA_REQ: usize = 4200; // byte array 1024
-/* websocket/event additions */
+                            /* websocket/event additions */
 const HA_PATH: usize = 5224; // str cap63
 const HA_RXENTITY: usize = 5352; // str cap63
 const HA_RXSTATE: usize = 5480; // str cap127
@@ -462,7 +462,7 @@ unsafe fn ha_rest(this: *mut u8, ctx: *mut u8, now: i64, op: i32, exec: bool, la
         }
 
         /* ---- compose URL: HOST may carry a scheme (https://…)
-           for TLS endpoints; otherwise http://HOST:PORT ---- */
+        for TLS endpoints; otherwise http://HOST:PORT ---- */
         let mut url = [0u8; 256];
         let mut ul = 0usize;
         let hn = slen(this, HA_HOST, 63);
@@ -573,14 +573,24 @@ unsafe fn ha_rest(this: *mut u8, ctx: *mut u8, now: i64, op: i32, exec: bool, la
         core::ptr::copy_nonoverlapping(verb.as_ptr(), req.as_mut_ptr(), verb.len());
         core::ptr::copy_nonoverlapping(url.as_ptr(), req.as_mut_ptr().add(8), ul);
         core::ptr::copy_nonoverlapping(hdrs.as_ptr(), req.as_mut_ptr().add(264), hl);
-        let body_len = if op >= 2 { ha_body(this, op, this.add(HA_REQ), REQ_CAP) } else { 0 };
+        let body_len = if op >= 2 {
+            ha_body(this, op, this.add(HA_REQ), REQ_CAP)
+        } else {
+            0
+        };
         core::ptr::copy_nonoverlapping(
-            if body_len > 0 { 1u32 } else { 0u32 }.to_le_bytes().as_ptr(),
+            if body_len > 0 { 1u32 } else { 0u32 }
+                .to_le_bytes()
+                .as_ptr(),
             req.as_mut_ptr().add(1288),
             4,
         );
         let tns = ri(this.add(HA_TIMEOUT));
-        let tms = if tns > 0 { (tns / 1_000_000) as u32 } else { 5000 };
+        let tms = if tns > 0 {
+            (tns / 1_000_000) as u32
+        } else {
+            5000
+        };
         core::ptr::copy_nonoverlapping(tms.to_le_bytes().as_ptr(), req.as_mut_ptr().add(1292), 4);
 
         let mut h: u32 = 0;
@@ -673,7 +683,7 @@ unsafe fn ha_rest(this: *mut u8, ctx: *mut u8, now: i64, op: i32, exec: bool, la
 /* ------------------------------------------------------------------ */
 
 /* tplc-ws service access — the vtable is the out-of-sandbox
-   transport; layout mirrors include/tplc/tplc_ws.h */
+transport; layout mirrors include/tplc/tplc_ws.h */
 pub(crate) const WS_SVC_CONNECT: usize = 16;
 pub(crate) const WS_SVC_INFO: usize = 24;
 pub(crate) const WS_SVC_SEND: usize = 32;
@@ -699,10 +709,12 @@ pub(crate) unsafe fn wsfn(svc: *const u8, off: usize) -> usize {
     (svc.add(off) as *const usize).read()
 }
 
-pub(crate) type FWsConnect = unsafe extern "C" fn(*const u8, *const u8, *const u8, u32, *mut u32) -> i32;
+pub(crate) type FWsConnect =
+    unsafe extern "C" fn(*const u8, *const u8, *const u8, u32, *mut u32) -> i32;
 pub(crate) type FWsInfo = unsafe extern "C" fn(*const u8, u32, *mut u8) -> i32;
 pub(crate) type FWsSend = unsafe extern "C" fn(*const u8, u32, u32, *const u8, u32) -> i32;
-pub(crate) type FWsRecv = unsafe extern "C" fn(*const u8, u32, *mut u32, *mut u8, u32, *mut u32) -> i32;
+pub(crate) type FWsRecv =
+    unsafe extern "C" fn(*const u8, u32, *mut u32, *mut u8, u32, *mut u32) -> i32;
 pub(crate) type FWsAbort = unsafe extern "C" fn(*const u8, u32) -> i32;
 
 /// ws teardown through the service — mirrors ws_fail but drops the
@@ -808,10 +820,10 @@ unsafe fn ws_event(this: *mut u8, payload: *const u8, plen: usize) {
 /// OP5 driver — level-triggered: EXEC high maintains the subscription.
 unsafe fn ha_ws(this: *mut u8, ctx: *mut u8, now: i64) -> i32 {
     /* out-of-sandbox websocket transport: the whole RFC6455 layer
-       (upgrade, framing, ping/pong, TLS) lives in tplc-netd — this
-       state machine carries only the HA protocol: auth, subscribe,
-       event extraction.  `net` is unused now (kept for the shared
-       signature). */
+    (upgrade, framing, ping/pong, TLS) lives in tplc-netd — this
+    state machine carries only the HA protocol: auth, subscribe,
+    event extraction.  `net` is unused now (kept for the shared
+    signature). */
     wb(this.add(HA_EVENT), false);
     let exec = rb(this.add(HA_EXEC));
     let wsst = ri32(this.add(HA_WSSTATE));
@@ -842,7 +854,7 @@ unsafe fn ha_ws(this: *mut u8, ctx: *mut u8, now: i64) -> i32 {
         }
         wu32(this.add(HA_ERRID), 0);
         /* compose the ws url: PATH overrides the suffix, HOST may
-           carry a scheme for wss endpoints */
+        carry a scheme for wss endpoints */
         let mut url = [0u8; 256];
         let mut ul = 0usize;
         let hn = slen(this, HA_HOST, 63);
@@ -900,7 +912,11 @@ unsafe fn ha_ws(this: *mut u8, ctx: *mut u8, now: i64) -> i32 {
         }
 
         let tns = ri(this.add(HA_TIMEOUT));
-        let tms = if tns > 0 { (tns / 1_000_000) as u32 } else { 5000 };
+        let tms = if tns > 0 {
+            (tns / 1_000_000) as u32
+        } else {
+            5000
+        };
         let mut out: u32 = 0;
         let f: FWsConnect = core::mem::transmute(wsfn(svc, WS_SVC_CONNECT));
         let rc = f(svc, url.as_ptr(), core::ptr::null(), tms, &mut out);
@@ -946,11 +962,18 @@ unsafe fn ha_ws(this: *mut u8, ctx: *mut u8, now: i64) -> i32 {
     }
 
     /* helper: drain one inbound message into scratch; returns the
-       service rc and writes the true message length to lenout */
+    service rc and writes the true message length to lenout */
     let recv_one = |this: *mut u8, buf: *mut u8, cap: usize, lenout: &mut u32| -> i32 {
         let mut op: u32 = 0;
         let fr: FWsRecv = core::mem::transmute(wsfn(svc, WS_SVC_RECV));
-        fr(svc, ru32(this.add(HA_HANDLE)), &mut op, buf, cap as u32, lenout)
+        fr(
+            svc,
+            ru32(this.add(HA_HANDLE)),
+            &mut op,
+            buf,
+            cap as u32,
+            lenout,
+        )
     };
 
     match wsst {
@@ -964,12 +987,7 @@ unsafe fn ha_ws(this: *mut u8, ctx: *mut u8, now: i64) -> i32 {
                 cl += head.len();
                 let tn = slen(this, HA_TOKEN, 255);
                 if tn > 0 {
-                    crate::sunits_to_bytes(
-                        this,
-                        HA_TOKEN + 2,
-                        cmd.as_mut_ptr().add(cl),
-                        tn,
-                    );
+                    crate::sunits_to_bytes(this, HA_TOKEN + 2, cmd.as_mut_ptr().add(cl), tn);
                     cl += tn;
                 }
                 cmd[cl] = b'"';
@@ -996,8 +1014,8 @@ unsafe fn ha_ws(this: *mut u8, ctx: *mut u8, now: i64) -> i32 {
                 let tn = json_field(msg.as_ptr(), scanlen, b"type", tbuf.as_mut_ptr(), 15);
                 if wsst == WS_AUTH_RECV {
                     /* HA pushes {"type":"auth_required"} as a greeting
-                       before the verdict — skip anything that is not
-                       the auth reply itself */
+                    before the verdict — skip anything that is not
+                    the auth reply itself */
                     let okk = tn == 7 && matches_ci(&tbuf[..7], b"auth_ok");
                     let bad = tn == 12 && matches_ci(&tbuf[..12], b"auth_invalid");
                     if bad {
@@ -1022,7 +1040,7 @@ unsafe fn ha_ws(this: *mut u8, ctx: *mut u8, now: i64) -> i32 {
                     wi(this.add(HA_DEADLINE), now);
                 }
                 /* one message per scan-phase is plenty — events are
-                   drained in WS_STREAM */
+                drained in WS_STREAM */
                 break;
             }
         }
@@ -1039,7 +1057,7 @@ unsafe fn ha_ws(this: *mut u8, ctx: *mut u8, now: i64) -> i32 {
                 }
                 got = true;
                 /* lenout truncation is accepted: state_changed events
-                   for PLC entities are small */
+                for PLC entities are small */
                 ws_event(this, msg.as_ptr(), (mlen as usize).min(msg.len()));
                 budget += 1;
             }
@@ -1057,4 +1075,3 @@ unsafe fn ha_ws(this: *mut u8, ctx: *mut u8, now: i64) -> i32 {
     }
     0
 }
-

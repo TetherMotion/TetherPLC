@@ -30,8 +30,10 @@ pub(crate) unsafe fn xmlsrv_service(ctx: *const u8) -> *const u8 {
     gs(host, c"tplc-xmlsrv".as_ptr() as *const u8, 11) as *const u8
 }
 
-pub(crate) type FXsRead = unsafe extern "C" fn(*const u8, *const u8, *const u8, *mut u8, u32, *mut u32) -> i32;
-pub(crate) type FXsWrite = unsafe extern "C" fn(*const u8, *const u8, *const u8, *const u8, u32) -> i32;
+pub(crate) type FXsRead =
+    unsafe extern "C" fn(*const u8, *const u8, *const u8, *mut u8, u32, *mut u32) -> i32;
+pub(crate) type FXsWrite =
+    unsafe extern "C" fn(*const u8, *const u8, *const u8, *const u8, u32) -> i32;
 
 /// `__tplc_rt_FB_XmlSrv` — synchronous op dispatch over the
 /// tplc-xmlsrv file-backed XML store.  OP: 1=read
@@ -59,11 +61,16 @@ pub unsafe extern "C" fn __tplc_rt_FB_XmlSrv(this: *mut u8, ctx: *mut u8) -> i32
             let mut out = [0u8; 256];
             let mut n: u32 = 0;
             let f: FXsRead = core::mem::transmute(mbusfn(svc, XS_SVC_READ));
-            let rc = f(svc, path.as_ptr(), xp.as_ptr(), out.as_mut_ptr(),
-                       255, &mut n);
+            let rc = f(
+                svc,
+                path.as_ptr(),
+                xp.as_ptr(),
+                out.as_mut_ptr(),
+                255,
+                &mut n,
+            );
             if rc == 0 {
-                crate::bytes_to_sunits(this, XS_VAL_LEN, XS_VAL,
-                                       255, out.as_ptr(), n as usize);
+                crate::bytes_to_sunits(this, XS_VAL_LEN, XS_VAL, 255, out.as_ptr(), n as usize);
                 wu32(this.add(XS_VALLEN), n);
             }
             rc

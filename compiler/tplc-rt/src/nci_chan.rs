@@ -145,12 +145,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_NciChan(this: *mut u8, ctx: *mut u8) -> i3
             let mut text = [0u8; 4096];
             crate::sunits_to_bytes(this, NC_PROG, text.as_mut_ptr(), n);
             let f: FNciLoadText = core::mem::transmute(ncifn(svc, NC_SVC_FIFO));
-            let rc = f(
-                svc,
-                ru32(this.add(NC_CHAN)),
-                text.as_ptr(),
-                n as u32,
-            );
+            let rc = f(svc, ru32(this.add(NC_CHAN)), text.as_ptr(), n as u32);
             wi32(this.add(NC_STATUS), rc);
             wu32(this.add(NC_ERRID), (-rc).max(0) as u32);
         }

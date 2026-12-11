@@ -112,22 +112,9 @@ impl<'a> Cx<'a> {
                     self.check_coerce(&e, pty, b.id);
                     args.push((pname.clone(), e));
                 }
-                None => {
-                    if let Some(p) = b.params.get(pname) {
-                        match parse_lit(p) {
-                            Ok(l) => args.push((
-                                pname.clone(),
-                                Expr {
-                                    kind: ExprKind::Lit(l),
-                                    ty: pty.clone(),
-                                    prov: self.prov(b.id, i as u16),
-                                },
-                            )),
-                            Err(e) => self.err(codes::PARSE, format!("param {pname}: {e}"), b.id),
-                        }
-                    }
-                    // unbound fb inputs hold their blob value (default)
-                }
+                // dst_input already applies the param-literal fallback; with
+                // no wire/param the input holds its blob value (default)
+                None => {}
             }
         }
         // EN: named pin or the index just past the last in-pin
@@ -460,7 +447,11 @@ impl<'a> Cx<'a> {
                     prov: self.prov(b.id, want as u16),
                 }),
                 Err(e) => {
-                    self.err(codes::PARSE, format!("param: {e}"), b.id);
+                    self.err(
+                        codes::PARSE,
+                        format!("param {}: {e}", pname.as_deref().unwrap_or("?")),
+                        b.id,
+                    );
                     None
                 }
             };

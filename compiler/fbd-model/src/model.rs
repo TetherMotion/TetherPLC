@@ -248,7 +248,8 @@ pub struct Block {
     pub instance: Option<String>,
     #[serde(default)]
     pub pos: Pos,
-    /// literal/customized parameters keyed by pin name ("PT":"T#200ms").
+    /// literal/customized parameters keyed by pin name ("PT":"T#200ms";
+    /// graphical TIME params also accept shorthand durations like "3s").
     /// For `st` blocks, `params["CODE"]` holds the ST statement body.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, String>,

@@ -29,7 +29,8 @@ pub(crate) fn sha1(data: &[u8]) -> [u8; 20] {
                 40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
                 _ => (b ^ c ^ d, 0xCA62C1D6),
             };
-            let t = a.rotate_left(5)
+            let t = a
+                .rotate_left(5)
                 .wrapping_add(f)
                 .wrapping_add(e)
                 .wrapping_add(k)
@@ -127,7 +128,11 @@ pub(crate) struct SlipDec {
 }
 impl SlipDec {
     fn new() -> Self {
-        SlipDec { msg: vec![], in_esc: false, discard: false }
+        SlipDec {
+            msg: vec![],
+            in_esc: false,
+            discard: false,
+        }
     }
     /// feed bytes; complete messages pushed to `out`
     fn feed(&mut self, p: &[u8], out: &mut Vec<Vec<u8>>) {
@@ -223,12 +228,15 @@ impl std::io::Write for Upstream {
 
 pub(crate) fn tcp_connect(hostport: &str) -> Option<Upstream> {
     if let Some(path) = hostport.strip_prefix("unix:") {
-        return std::os::unix::net::UnixStream::connect(path).ok().map(Upstream::Unix);
+        return std::os::unix::net::UnixStream::connect(path)
+            .ok()
+            .map(Upstream::Unix);
     }
     use std::net::ToSocketAddrs;
-    hostport.to_socket_addrs().ok()?.find_map(|a| {
-        TcpStream::connect(a).ok().map(Upstream::Tcp)
-    })
+    hostport
+        .to_socket_addrs()
+        .ok()?
+        .find_map(|a| TcpStream::connect(a).ok().map(Upstream::Tcp))
 }
 
 pub(crate) fn handle_tetherio(mut cfd: TcpStream, head: String, upstream: String) {
@@ -271,7 +279,9 @@ pub(crate) fn handle_tetherio(mut cfd: TcpStream, head: String, upstream: String
         let reader = std::thread::spawn(move || {
             let mut wsmsg: Vec<u8> = Vec::new();
             loop {
-                let Some((op, payload, fin)) = ws_read_frame(&mut cfd_r) else { break };
+                let Some((op, payload, fin)) = ws_read_frame(&mut cfd_r) else {
+                    break;
+                };
                 match op {
                     0x8 => {
                         let _ = ws_send_frame(&mut cfd_r, 0x8, &payload);
@@ -303,7 +313,9 @@ pub(crate) fn handle_tetherio(mut cfd: TcpStream, head: String, upstream: String
         });
         // main: TCP → SLIP decode → WS binary frames
         let mut tfd_r = tfd;
-        tfd_r.set_read_timeout(Some(std::time::Duration::from_millis(500))).ok();
+        tfd_r
+            .set_read_timeout(Some(std::time::Duration::from_millis(500)))
+            .ok();
         let mut slip = SlipDec::new();
         let mut buf = [0u8; 16384];
         let mut msgs: Vec<Vec<u8>> = Vec::new();
@@ -320,8 +332,9 @@ pub(crate) fn handle_tetherio(mut cfd: TcpStream, head: String, upstream: String
                         }
                     }
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut => {}
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut => {}
                 Err(_) => break,
             }
             if STOP.load(Ordering::Relaxed) {
@@ -332,4 +345,3 @@ pub(crate) fn handle_tetherio(mut cfd: TcpStream, head: String, upstream: String
         let _ = reader.join();
     });
 }
-

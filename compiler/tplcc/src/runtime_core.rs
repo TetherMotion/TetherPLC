@@ -46,7 +46,11 @@ fn repo_build_manifest() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     // <repo>/compiler/target/{debug,release}/tplcc → <repo>
     let repo = exe.parent()?.parent()?.parent()?.parent()?;
-    Some(repo.join("build").join("runtime-core").join("manifest.json"))
+    Some(
+        repo.join("build")
+            .join("runtime-core")
+            .join("manifest.json"),
+    )
 }
 
 pub(crate) fn default_manifest_candidates() -> Vec<PathBuf> {
@@ -76,10 +80,10 @@ pub(crate) fn load(explicit: Option<&str>) -> Result<(RuntimeCore, PathBuf), Str
         if !mp.is_file() {
             continue;
         }
-        let text = std::fs::read_to_string(&mp)
-            .map_err(|e| format!("read {}: {e}", mp.display()))?;
-        let value: serde_json::Value = serde_json::from_str(&text)
-            .map_err(|e| format!("parse {}: {e}", mp.display()))?;
+        let text =
+            std::fs::read_to_string(&mp).map_err(|e| format!("read {}: {e}", mp.display()))?;
+        let value: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", mp.display()))?;
         let linker = value
             .get("linker")
             .and_then(|v| v.as_str())
@@ -111,7 +115,10 @@ pub(crate) fn load(explicit: Option<&str>) -> Result<(RuntimeCore, PathBuf), Str
                 .map(str::to_string),
         };
         if core.linker.is_empty() || core.args.is_empty() {
-            return Err(format!("{}: incomplete runtime-core manifest", mp.display()));
+            return Err(format!(
+                "{}: incomplete runtime-core manifest",
+                mp.display()
+            ));
         }
         return Ok((core, mp));
     }

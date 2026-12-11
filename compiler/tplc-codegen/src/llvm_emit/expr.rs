@@ -132,7 +132,12 @@ impl<'ctx> Gen<'ctx> {
         }
     }
 
-    pub(crate) fn conv(&mut self, v: BasicValueEnum<'ctx>, from: &Type, to: &Type) -> BasicValueEnum<'ctx> {
+    pub(crate) fn conv(
+        &mut self,
+        v: BasicValueEnum<'ctx>,
+        from: &Type,
+        to: &Type,
+    ) -> BasicValueEnum<'ctx> {
         match (from, to) {
             (Type::Bool, Type::Int { .. }) => self
                 .b
@@ -306,7 +311,12 @@ impl<'ctx> Gen<'ctx> {
 
     /// numeric coercion for operand-width plumbing (sema owns semantic
     /// conversions; LLVM just needs equal-width operands)
-    pub(crate) fn coerce(&mut self, v: BasicValueEnum<'ctx>, from: &Type, to: &Type) -> BasicValueEnum<'ctx> {
+    pub(crate) fn coerce(
+        &mut self,
+        v: BasicValueEnum<'ctx>,
+        from: &Type,
+        to: &Type,
+    ) -> BasicValueEnum<'ctx> {
         if v.is_int_value() && matches!(to, Type::Int { .. } | Type::Time | Type::Enum { .. }) {
             let dt = llty(self.ctx, to).into_int_type();
             let iv = v.into_int_value();
@@ -470,8 +480,16 @@ impl<'ctx> Gen<'ctx> {
             let data_idx = self.b.build_int_add(iv, one, "seq.di").unwrap();
             let captr = self.elem_ptr(pa, data_idx, esz);
             let cbptr = self.elem_ptr(pb, data_idx, esz);
-            let ca = self.b.build_load(elem, captr, "seq.ca").unwrap().into_int_value();
-            let cb = self.b.build_load(elem, cbptr, "seq.cb").unwrap().into_int_value();
+            let ca = self
+                .b
+                .build_load(elem, captr, "seq.ca")
+                .unwrap()
+                .into_int_value();
+            let cb = self
+                .b
+                .build_load(elem, cbptr, "seq.cb")
+                .unwrap()
+                .into_int_value();
             let diff = self
                 .b
                 .build_int_compare(IntPredicate::NE, ca, cb, "seq.diff")
@@ -717,5 +735,4 @@ impl<'ctx> Gen<'ctx> {
     ) -> BasicValueEnum<'ctx> {
         self.b.build_float_compare(p, l, r, "c").unwrap().into()
     }
-
 }

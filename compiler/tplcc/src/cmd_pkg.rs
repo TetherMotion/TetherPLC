@@ -97,4 +97,3 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
     println!("add-section type 0x{stype:04x} → {out}");
     ExitCode::SUCCESS
 }
-

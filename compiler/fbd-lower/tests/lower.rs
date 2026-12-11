@@ -951,3 +951,74 @@ fn bool_input_to_arith_errors() {
         out.diags
     );
 }
+
+#[test]
+fn bare_duration_param_accepted_as_time_literal() {
+    // users type `3s` in param fields — the T# prefix is optional
+    // because no int/real literal carries trailing unit letters.
+    let p = positional_ld_project(vec![
+        plain_var(1, VarRole::In, "c1", 0, 4),
+        fb_block(2, "TON", "t1", &[("PT", "3s")], 4, 4),
+        plain_var(3, VarRole::Out, "q1", 8, 4),
+    ]);
+    let out = lower(&p);
+    assert!(errors(&out).is_empty(), "{:?}", out.diags);
+
+    let pou = &out.module.pous[0];
+    let layout = layout_program(&out.module, pou);
+    let mut blob = vec![0u8; layout.total_size as usize + 64];
+    let ctx = program_ctx(&layout);
+    let Body::Stmts(stmts) = &pou.body else { panic!() };
+    let mut rt = Rt::new(&mut blob, &layout, &out.module, 0);
+    let run = |rt: &mut Rt, t: u64| {
+        rt.now_ns = t;
+        rt.exec_all(&ctx, stmts);
+    };
+    rt.write_field("c1", &Value::Bool(true));
+    for t in (0..2_900_000_000u64).step_by(100_000_000) {
+        run(&mut rt, t);
+    }
+    assert_eq!(rt.read_field("q1"), Value::Bool(false), "before 3 s");
+    for t in (3_000_000_000..3_300_000_000u64).step_by(100_000_000) {
+        run(&mut rt, t);
+    }
+    assert_eq!(rt.read_field("q1"), Value::Bool(true), "after 3 s");
+}
+
+#[test]
+fn composite_and_fractional_bare_durations() {
+    use tplc_mir::ir::Lit;
+    for (text, ns) in [
+        ("200ms", 200_000_000i64),
+        ("1.5s", 1_500_000_000),
+        ("1h30m", 5_400_000_000_000),
+        ("T#3s", 3_000_000_000),
+        ("-3s", -3_000_000_000),
+    ] {
+        match fbd_lower::parse_lit(text) {
+            Ok(Lit::TimeNs(v)) => assert_eq!(v, ns, "{text}"),
+            other => panic!("{text} must parse as a time literal, got {other:?}"),
+        }
+    }
+    /* numeric forms unchanged — durations must not swallow them */
+    assert!(matches!(fbd_lower::parse_lit("42"), Ok(Lit::Int(42))));
+    assert!(matches!(fbd_lower::parse_lit("3.14"), Ok(Lit::Real(v)) if v == 3.14));
+    assert!(fbd_lower::parse_lit("3x").is_err(), "unknown unit still errors");
+}
+
+#[test]
+fn malformed_duration_param_reports_once_with_format_hint() {
+    let mut p = debounce_project();
+    p.pous[0].networks[0].blocks[1]
+        .params
+        .insert("PT".into(), "3ss".into());
+    let out = lower(&p);
+    let parse_errors: Vec<_> = errors(&out)
+        .into_iter()
+        .filter(|d| d.code == codes::PARSE)
+        .collect();
+    assert_eq!(parse_errors.len(), 1, "{:?}", out.diags);
+    assert!(parse_errors[0].message.contains("param PT"), "{:?}", parse_errors[0]);
+    assert!(parse_errors[0].message.contains("3s"), "{:?}", parse_errors[0]);
+    assert!(parse_errors[0].message.contains("500ms"), "{:?}", parse_errors[0]);
+}

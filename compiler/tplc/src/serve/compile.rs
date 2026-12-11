@@ -5,7 +5,10 @@ use super::*;
 /// Binary src frame `[u16 count][u16 nameLen,name,u32 len,content]×N`
 /// — the tplccd daemon's wire format.
 pub(crate) fn encode_src_frame(files: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let total = 2 + files.iter().map(|(n, c)| 2 + n.len() + 4 + c.len()).sum::<usize>();
+    let total = 2 + files
+        .iter()
+        .map(|(n, c)| 2 + n.len() + 4 + c.len())
+        .sum::<usize>();
     let mut out = Vec::with_capacity(total);
     out.extend_from_slice(&(files.len() as u16).to_le_bytes());
     for (name, content) in files {
@@ -20,7 +23,12 @@ pub(crate) fn encode_src_frame(files: &[(String, Vec<u8>)]) -> Vec<u8> {
 /// Compile `files` via `tplcc check|build --json`; returns the
 /// `{compile, exit, package?}` envelope as a JSON value. `check`
 /// prefers the tplccd daemon when configured.
-pub(crate) fn do_compile(cfg: &ServeCfg, files: &[(String, Vec<u8>)], build: bool, time: bool) -> serde_json::Value {
+pub(crate) fn do_compile(
+    cfg: &ServeCfg,
+    files: &[(String, Vec<u8>)],
+    build: bool,
+    time: bool,
+) -> serde_json::Value {
     // fast path: tplccd daemon for check — same binary src frame.
     // Timing requests bypass it: the daemon protocol has no timing
     // envelope yet, while the fallback `tplcc check --time` does.
@@ -62,12 +70,18 @@ pub(crate) fn do_compile(cfg: &ServeCfg, files: &[(String, Vec<u8>)], build: boo
     let Some(tplcc) = &cfg.tplcc else {
         return err_env("tplcc not found");
     };
-    let dir = std::env::temp_dir().join(format!("tplc_compile_{}_{}", std::process::id(), unique()));
+    let dir =
+        std::env::temp_dir().join(format!("tplc_compile_{}_{}", std::process::id(), unique()));
     if std::fs::create_dir_all(&dir).is_err() {
         return err_env("mkdtemp failed");
     }
     let mut args: Vec<String> = if build {
-        vec!["build".into(), "--json".into(), "-o".into(), "out.tplc".into()]
+        vec![
+            "build".into(),
+            "--json".into(),
+            "-o".into(),
+            "out.tplc".into(),
+        ]
     } else {
         vec!["check".into(), "--json".into()]
     };
@@ -122,8 +136,8 @@ pub(crate) fn do_compile(cfg: &ServeCfg, files: &[(String, Vec<u8>)], build: boo
         resp.trim_end().to_string()
     } else {
         /* tplcc died without JSON (panic, missing binary, OOM): surface
-           the MEANINGFUL stderr lines — panic message and diagnostics —
-           not the whole backtrace, which is useless in the UI */
+        the MEANINGFUL stderr lines — panic message and diagnostics —
+        not the whole backtrace, which is useless in the UI */
         let msg = summarize_stderr(&errlog, exit_code);
         format!(
             "{{\"ok\":false,\"errors\":1,\"diags\":[{{\"code\":\"TPLC_E_DRIVER\",\"severity\":\"error\",\"message\":\"{}\"}}]}}",
@@ -142,8 +156,8 @@ pub(crate) fn do_compile(cfg: &ServeCfg, files: &[(String, Vec<u8>)], build: boo
         if let Ok(data) = std::fs::read(&pkg) {
             env["package"] = serde_json::json!(b64e(&data));
             /* keep the bytes for the auto-rt supervisor — it boots
-               tether-plc from a file, and this is the only .tplc the
-               serve side ever sees (the UI ships them over ctl). */
+            tether-plc from a file, and this is the only .tplc the
+            serve side ever sees (the UI ships them over ctl). */
             if data.len() <= 64 * 1024 * 1024 {
                 *cfg.last_pkg.lock().unwrap() = Some(data);
             }
@@ -179,8 +193,8 @@ fn compile_cache_dir(cfg: &ServeCfg) -> Option<std::path::PathBuf> {
         );
     }
     /* No shared /tmp fallback: a predictable cross-user cache directory
-       would be poisonable. Without a per-user cache location, browser
-       builds simply fall back to uncached correctness. */
+    would be poisonable. Without a per-user cache location, browser
+    builds simply fall back to uncached correctness. */
     None
 }
 
@@ -193,7 +207,9 @@ fn summarize_stderr(errlog: &str, exit_code: i64) -> String {
     let mut keep: Vec<&str> = Vec::new();
     for line in errlog.lines() {
         let t = line.trim();
-        if t.is_empty() || t.starts_with("note: run with") || t.starts_with("stack backtrace")
+        if t.is_empty()
+            || t.starts_with("note: run with")
+            || t.starts_with("stack backtrace")
             || t.starts_with("   ") && t.ends_with("...")
         {
             continue;
@@ -255,7 +271,17 @@ pub(crate) fn do_pkgmap(cfg: &ServeCfg, pkg_b64: &str, map_text: &str) -> Result
         return Err("pkgmap temp write failed".into());
     }
     let out = Command::new(tplcc)
-        .args(["pkg", "add-section", "in.tplc", "--type", "0x31", "--file", "map.txt", "-o", "out.tplc"])
+        .args([
+            "pkg",
+            "add-section",
+            "in.tplc",
+            "--type",
+            "0x31",
+            "--file",
+            "map.txt",
+            "-o",
+            "out.tplc",
+        ])
         .current_dir(&dir)
         .stderr(Stdio::piped())
         .output();
@@ -265,9 +291,9 @@ pub(crate) fn do_pkgmap(cfg: &ServeCfg, pkg_b64: &str, map_text: &str) -> Result
         if let Ok(res) = std::fs::read(dir.join("out.tplc")) {
             if !res.is_empty() {
                 /* the injected package is what actually gets deployed —
-                   keep it as the auto-rt boot package too, or a crash
-                   restart would silently drop the deploy map (I/O
-                   bindings) until the next manual deploy. */
+                keep it as the auto-rt boot package too, or a crash
+                restart would silently drop the deploy map (I/O
+                bindings) until the next manual deploy. */
                 if res.len() <= 64 * 1024 * 1024 {
                     *cfg.last_pkg.lock().unwrap() = Some(res.clone());
                 }
@@ -283,4 +309,3 @@ pub(crate) fn do_pkgmap(cfg: &ServeCfg, pkg_b64: &str, map_text: &str) -> Result
         errlog
     })
 }
-

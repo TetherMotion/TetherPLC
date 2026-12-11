@@ -165,7 +165,7 @@ pub fn parse_lit(s: &str) -> Result<Lit, String> {
     }
     let (neg, t) = match t.strip_prefix('-') {
         Some(r) => (true, r.trim()),
-        None => (false, t),
+        None => (false, t.strip_prefix('+').unwrap_or(t).trim()),
     };
     if let Some((pre, rest)) = t.split_once('#') {
         let pu = pre.to_ascii_uppercase();
@@ -201,42 +201,207 @@ pub fn parse_lit(s: &str) -> Result<Lit, String> {
         return Ok(Lit::Str(inner.replace("''", "'")));
     }
     let clean: String = t.chars().filter(|c| *c != '_').collect();
+    /* bare durations (`3s`, `200ms`, `1.5s`, `1h30m`) are unambiguous —
+       no integer/real literal carries trailing unit letters — so the
+       `T#` prefix is optional in param fields. Exact numeric forms keep
+       their existing meaning first; digit-led non-numerics parse as a
+       duration and malformed ones error with the accepted forms. */
     if clean.contains('.') || clean.contains('e') || clean.contains('E') {
-        let v: f64 = clean.parse().map_err(|_| format!("bad real literal {t}"))?;
-        return Ok(Lit::Real(if neg { -v } else { v }));
+        if let Ok(v) = clean.parse::<f64>() {
+            return Ok(Lit::Real(if neg { -v } else { v }));
+        }
+    } else if let Ok(v) = clean.parse::<i64>() {
+        return Ok(Lit::Int(if neg { -v } else { v }));
     }
-    let v: i64 = clean.parse().map_err(|_| format!("bad literal {t}"))?;
-    Ok(Lit::Int(if neg { -v } else { v }))
+    if looks_like_duration(&clean) {
+        let ns = parse_duration(&clean)?;
+        return Ok(Lit::TimeNs(if neg { -ns } else { ns }));
+    }
+    if clean.contains('.') || clean.contains('e') || clean.contains('E') {
+        return Err(format!("bad real literal {t}"));
+    }
+    Err(format!("bad literal {t}"))
 }
 
-/// `200ms`, `1s`, `1.5s`, `1h30m`, `2m` → nanoseconds.
+/// `200ms`, `1s`, `1.5s`, `1h30m`, `2m` → nanoseconds. Forgiving by
+/// design: case-insensitive, whitespace/underscores are noise
+/// (`1h 30m`, `1h_30m`), long unit names accepted (`2 minutes`), and
+/// an ISO-ish `PT` prefix is optional.
 fn parse_duration(s: &str) -> Result<i64, String> {
-    const UNITS: &[(&str, i64)] = &[
-        ("ns", 1),
-        ("us", 1_000),
-        ("ms", 1_000_000),
-        ("s", 1_000_000_000),
-        ("m", 60_000_000_000),
-        ("h", 3_600_000_000_000),
-        ("d", 86_400_000_000_000),
-    ];
-    let mut rest = s;
-    let mut total = 0i64;
-    while !rest.is_empty() {
-        let nend = rest
-            .find(|c: char| c.is_ascii_alphabetic())
-            .ok_or_else(|| format!("bad duration {s}"))?;
-        let num: f64 = rest[..nend]
-            .parse()
-            .map_err(|_| format!("bad duration {s}"))?;
-        rest = &rest[nend..];
-        let unit = UNITS
-            .iter()
-            .filter(|(u, _)| rest.starts_with(u))
-            .max_by_key(|(u, _)| u.len())
-            .ok_or_else(|| format!("bad duration unit in {s}"))?;
-        rest = &rest[unit.0.len()..];
-        total += (num * unit.1 as f64) as i64;
+    let hint = |detail: &str| {
+        format!(
+            "bad duration {s}: {detail} — use forms like 3s, 500ms, 1h30m (optionally T#-prefixed)"
+        )
+    };
+    let squashed = s
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '_')
+        .collect::<String>()
+        .to_lowercase();
+    let mut rest = squashed.as_str();
+    if rest.len() > 2 && rest.starts_with("pt") && rest.as_bytes()[2].is_ascii_digit() {
+        rest = &rest[2..];
     }
-    Ok(total)
+    if rest.is_empty() {
+        return Err(hint("missing duration"));
+    }
+    let (negative, mut rest) = match rest.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, rest.strip_prefix('+').unwrap_or(rest)),
+    };
+    let mut total = 0f64;
+    let mut parts = 0u32;
+    while !rest.is_empty() {
+        let Some((num, nlen)) = scan_duration_number(rest) else {
+            return Err(hint("expected a number"));
+        };
+        rest = &rest[nlen..];
+        let Some((unit, ulen)) = scan_duration_unit(rest) else {
+            return Err(hint("expected a unit after the number"));
+        };
+        let Some(factor) = duration_unit_ns(unit) else {
+            return Err(hint(&format!("unknown unit '{unit}'")));
+        };
+        total += num * factor as f64;
+        parts += 1;
+        rest = &rest[ulen..];
+    }
+    if parts == 0 {
+        return Err(hint("missing duration"));
+    }
+    if !total.is_finite() || total > i64::MAX as f64 {
+        return Err(hint("duration out of range"));
+    }
+    Ok(if negative {
+        -(total as i64)
+    } else {
+        total as i64
+    })
+}
+
+fn looks_like_duration(s: &str) -> bool {
+    let t = s.trim_start();
+    let t = if t.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("pt")) {
+        t[2..].trim_start()
+    } else {
+        t
+    };
+    t.chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_digit() || c == '.')
+}
+
+fn scan_duration_number(s: &str) -> Option<(f64, usize)> {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+        i += 1;
+    }
+    let int_digits = i;
+    let mut frac_digits = 0usize;
+    if bytes.get(i) == Some(&b'.') {
+        i += 1;
+        let start = i;
+        while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+        }
+        frac_digits = i - start;
+    }
+    if int_digits + frac_digits == 0 {
+        return None;
+    }
+    if bytes.get(i) == Some(&b'e') {
+        let exp_start = i;
+        i += 1;
+        if matches!(bytes.get(i), Some(b'+' | b'-')) {
+            i += 1;
+        }
+        let digits = i;
+        while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+        }
+        if i == digits {
+            i = exp_start;
+        }
+    }
+    s[..i].parse().ok().map(|v| (v, i))
+}
+
+fn scan_duration_unit(s: &str) -> Option<(&str, usize)> {
+    let mut end = 0usize;
+    for (i, c) in s.char_indices() {
+        if c.is_alphabetic() || c == 'µ' {
+            end = i + c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    (end > 0).then(|| (&s[..end], end))
+}
+
+fn duration_unit_ns(unit: &str) -> Option<i64> {
+    Some(match unit {
+        "ns" | "nsec" | "nanosecond" | "nanoseconds" => 1,
+        "us" | "µs" | "μs" | "usec" | "microsecond" | "microseconds" => 1_000,
+        "ms" | "msec" | "millisecond" | "milliseconds" => 1_000_000,
+        "s" | "sec" | "secs" | "second" | "seconds" => 1_000_000_000,
+        "m" | "min" | "mins" | "minute" | "minutes" => 60_000_000_000,
+        "h" | "hr" | "hrs" | "hour" | "hours" => 3_600_000_000_000,
+        "d" | "day" | "days" => 86_400_000_000_000,
+        "w" | "week" | "weeks" => 604_800_000_000_000,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn time_ns(s: &str) -> i64 {
+        match parse_lit(s) {
+            Ok(Lit::TimeNs(ns)) => ns,
+            other => panic!("{s}: expected TIME literal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn duration_literals_accept_shorthand_and_iec_prefixes() {
+        assert_eq!(time_ns("3s"), 3_000_000_000);
+        assert_eq!(time_ns("+3s"), 3_000_000_000);
+        assert_eq!(time_ns("T#3s"), 3_000_000_000);
+        assert_eq!(time_ns("TIME#3s"), 3_000_000_000);
+        assert_eq!(time_ns("500ms"), 500_000_000);
+        assert_eq!(time_ns("1.5s"), 1_500_000_000);
+        assert_eq!(time_ns("1h30m"), 5_400_000_000_000);
+    }
+
+    #[test]
+    fn duration_literals_are_case_insensitive_and_forgiving() {
+        assert_eq!(time_ns("3S"), 3_000_000_000);
+        assert_eq!(time_ns("500MS"), 500_000_000);
+        assert_eq!(time_ns("1h 30m"), 5_400_000_000_000);
+        assert_eq!(time_ns("1h_30m"), 5_400_000_000_000);
+        assert_eq!(time_ns("2 minutes"), 120_000_000_000);
+        assert_eq!(time_ns("3sec"), 3_000_000_000);
+        assert_eq!(time_ns("250µs"), 250_000);
+        assert_eq!(time_ns("1e2ms"), 100_000_000);
+        assert_eq!(time_ns("1w"), 604_800_000_000_000);
+        assert_eq!(time_ns("PT3S"), 3_000_000_000);
+        assert_eq!(time_ns("PT 3S"), 3_000_000_000);
+        assert_eq!(time_ns("T#-3s"), -3_000_000_000);
+    }
+
+    #[test]
+    fn malformed_duration_errors_name_accepted_formats() {
+        let err = parse_lit("3ss").unwrap_err();
+        assert!(err.contains("3s"), "{err}");
+        assert!(err.contains("500ms"), "{err}");
+        assert!(err.contains("1h30m"), "{err}");
+    }
+
+    #[test]
+    fn oversized_duration_errors_instead_of_overflowing() {
+        let err = parse_lit("1e20d1e20d").unwrap_err();
+        assert!(err.contains("out of range"), "{err}");
+    }
 }

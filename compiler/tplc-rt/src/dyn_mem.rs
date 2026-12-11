@@ -85,8 +85,13 @@ pub unsafe extern "C" fn __tplc_rt_FB_DynMem(this: *mut u8, ctx: *mut u8) -> i32
         }
         3 => {
             let f: FDmResize = core::mem::transmute(mbusfn(svc, DM_SVC_RESIZE));
-            set_rc(f(svc, ru32(this.add(DM_ID)), ru32(this.add(DM_SIZE)),
-                     ru32(this.add(DM_PRESERVE)), ru32(this.add(DM_RESET))));
+            set_rc(f(
+                svc,
+                ru32(this.add(DM_ID)),
+                ru32(this.add(DM_SIZE)),
+                ru32(this.add(DM_PRESERVE)),
+                ru32(this.add(DM_RESET)),
+            ));
         }
         4 => {
             let f: FDmRw = core::mem::transmute(mbusfn(svc, DM_SVC_READ));
@@ -100,8 +105,12 @@ pub unsafe extern "C" fn __tplc_rt_FB_DynMem(this: *mut u8, ctx: *mut u8) -> i32
         }
         5 => {
             let f: FDmRw = core::mem::transmute(mbusfn(svc, DM_SVC_WRITE));
-            set_rc(f(svc, ru32(this.add(DM_ID)), ru32(this.add(DM_OFFSET)),
-                     ru32(this.add(DM_BYTE))));
+            set_rc(f(
+                svc,
+                ru32(this.add(DM_ID)),
+                ru32(this.add(DM_OFFSET)),
+                ru32(this.add(DM_BYTE)),
+            ));
         }
         6 => {
             let mut st = [0u8; 56];

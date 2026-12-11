@@ -56,8 +56,10 @@ pub(crate) type FEipOpen = unsafe extern "C" fn(*const u8, *const u8, u32, *mut 
 pub(crate) type FEipClose = unsafe extern "C" fn(*const u8, u32) -> i32;
 pub(crate) type FEipStatus = unsafe extern "C" fn(*const u8, u32, *mut u8) -> i32;
 pub(crate) type FEipListId = unsafe extern "C" fn(*const u8, *const u8, u32, *mut u8, u32) -> i32;
-pub(crate) type FEipGetAttr = unsafe extern "C" fn(*const u8, u32, u32, u32, u32, *mut u8, u32) -> i32;
-pub(crate) type FEipSetAttr = unsafe extern "C" fn(*const u8, u32, u32, u32, u32, *const u8, u32) -> i32;
+pub(crate) type FEipGetAttr =
+    unsafe extern "C" fn(*const u8, u32, u32, u32, u32, *mut u8, u32) -> i32;
+pub(crate) type FEipSetAttr =
+    unsafe extern "C" fn(*const u8, u32, u32, u32, u32, *const u8, u32) -> i32;
 
 /// `__tplc_rt_FB_Eip` — synchronous op dispatch over the tplc-eip
 /// EtherNet/IP client. OP: 1=open+RegisterSession (HOST/PORT -> HANDLE),
@@ -123,29 +125,40 @@ pub unsafe extern "C" fn __tplc_rt_FB_Eip(this: *mut u8, ctx: *mut u8) -> i32 {
             uacstr(this, EIP_HOST_LEN, EIP_HOST, 63, hbuf.as_mut_ptr());
             let mut out = [0u8; 255];
             let f: FEipListId = core::mem::transmute(eipfn(svc, EIP_SVC_LISTID));
-            let rc = f(svc, hbuf.as_ptr(), ru32(this.add(EIP_PORT)),
-                       out.as_mut_ptr(), 255);
+            let rc = f(
+                svc,
+                hbuf.as_ptr(),
+                ru32(this.add(EIP_PORT)),
+                out.as_mut_ptr(),
+                255,
+            );
             wi32(this.add(EIP_STATUS), rc);
             wu32(this.add(EIP_ERRID), (-rc).max(0) as u32);
             if rc == 0 {
                 let mut n = 0usize;
-                while n < 255 && out[n] != 0 { n += 1; }
-                crate::bytes_to_sunits(this, EIP_DATA_LEN, EIP_DATA,
-                                       255, out.as_ptr(), n);
+                while n < 255 && out[n] != 0 {
+                    n += 1;
+                }
+                crate::bytes_to_sunits(this, EIP_DATA_LEN, EIP_DATA, 255, out.as_ptr(), n);
             }
         }
         5 => {
             let mut buf = [0u8; 255];
             let f: FEipGetAttr = core::mem::transmute(eipfn(svc, EIP_SVC_GET_ATTR));
-            let rc = f(svc, ru32(this.add(EIP_HANDLE)),
-                       ru32(this.add(EIP_CLS)), ru32(this.add(EIP_INST)),
-                       ru32(this.add(EIP_ATTR)), buf.as_mut_ptr(), 255);
+            let rc = f(
+                svc,
+                ru32(this.add(EIP_HANDLE)),
+                ru32(this.add(EIP_CLS)),
+                ru32(this.add(EIP_INST)),
+                ru32(this.add(EIP_ATTR)),
+                buf.as_mut_ptr(),
+                255,
+            );
             wi32(this.add(EIP_STATUS), rc);
             wu32(this.add(EIP_ERRID), (-rc).max(0) as u32);
             if rc >= 0 {
                 let n = (rc as usize).min(255);
-                crate::bytes_to_sunits(this, EIP_DATA_LEN, EIP_DATA,
-                                       255, buf.as_ptr(), n);
+                crate::bytes_to_sunits(this, EIP_DATA_LEN, EIP_DATA, 255, buf.as_ptr(), n);
                 wu32(this.add(EIP_DATALEN), n as u32);
             }
         }
@@ -154,10 +167,15 @@ pub unsafe extern "C" fn __tplc_rt_FB_Eip(this: *mut u8, ctx: *mut u8) -> i32 {
             let mut data = [0u8; 256];
             crate::sunits_to_bytes(this, EIP_DATA, data.as_mut_ptr(), n);
             let f: FEipSetAttr = core::mem::transmute(eipfn(svc, EIP_SVC_SET_ATTR));
-            let rc = f(svc, ru32(this.add(EIP_HANDLE)),
-                       ru32(this.add(EIP_CLS)), ru32(this.add(EIP_INST)),
-                       ru32(this.add(EIP_ATTR)),
-                       data.as_ptr(), n as u32);
+            let rc = f(
+                svc,
+                ru32(this.add(EIP_HANDLE)),
+                ru32(this.add(EIP_CLS)),
+                ru32(this.add(EIP_INST)),
+                ru32(this.add(EIP_ATTR)),
+                data.as_ptr(),
+                n as u32,
+            );
             wi32(this.add(EIP_STATUS), rc);
             wu32(this.add(EIP_ERRID), (-rc).max(0) as u32);
         }

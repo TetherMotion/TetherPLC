@@ -115,7 +115,10 @@ multi-select + optional `selWire`, `pending` (wire being dragged),
   input pin (wired pins show `wired`): BOOL → checkbox, everything else
   → a literal input pre-filled from `params`; edits write
   `params[<pin>]` (the lowerer's literal fallback), so unconnected FB/
-  device/ST inputs are configurable without leaving the canvas.
+  device/ST inputs are configurable without leaving the canvas. TIME
+  inputs accept forgiving duration spellings (`3s`, `500ms`, `1h30m`,
+  `PT3S`, or canonical `T#3s`/`TIME#200ms`); the field shows that syntax
+  in its placeholder/tooltip and malformed durations are marked inline.
 - **Typechecking (client-side, live)** — `types.ts` mirrors
   `tplc-mir::ty`: `parseTy` (scalars, `ARRAY[lo..hi] OF T`, `STRING(n)`,
   user POUs), `compatible`/`convertible`/`narrows`/`unifyNum`, operator
@@ -124,9 +127,12 @@ multi-select + optional `selWire`, `pending` (wire being dragged),
   fixpoint, and reports: type mismatch = **error** (same matrix the
   compiler uses — e.g. `BOOL → REAL` is rejected, `LREAL → REAL` is a
   narrowing **warning**), operator class violations (BOOL-only,
-  numeric-only, int-only operands). Offending wires render red/amber,
-  pins get a coloured ring, the status strip counts errors vs warnings,
-  and every pin exposes `<title>name : TYPE</title>`.
+  numeric-only, int-only operands). Unwired TIME inputs additionally
+  validate their literal params against the same duration parser the
+  compiler uses, so `3ss` is an immediate pinpointed error while `3s`
+  and `1h 30m` are valid. Offending wires render red/amber, pins get a
+  coloured ring, the status strip counts errors vs warnings, and every
+  pin exposes `<title>name : TYPE</title>`.
 - **Live sync** — when the ctl connection is bound, every block pin
   shows its polled value. Variable blocks read `plc.<pou>.<var>`;
   FB/function pins read `plc.<pou>.<instance>.<member>`. `DBG_FIELDS`

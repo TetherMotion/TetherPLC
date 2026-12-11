@@ -183,7 +183,7 @@ fn reap_child(st: &mut RtSup, now: Instant) {
     st.spawned_at = None;
     if st.restart_pending {
         /* intentional restart (map change or graceful hung-stop) —
-           respawn immediately without crash accounting */
+        respawn immediately without crash accounting */
         st.restart_pending = false;
         st.next_spawn = now;
         return;
@@ -222,8 +222,8 @@ fn escalate_term(st: &mut RtSup, now: Instant) {
     }
     if let Some(mut c) = st.child.take() {
         /* bridge children lead their own process group (spawn_bridge)
-           — signal the group so the plc grandchild dies too; a plain
-           plc child shares OUR group and only gets the direct kill */
+        — signal the group so the plc grandchild dies too; a plain
+        plc child shares OUR group and only gets the direct kill */
         if st.child_is_bridge {
             unsafe {
                 libc::kill(-(c.id() as i32), libc::SIGKILL);
@@ -234,7 +234,7 @@ fn escalate_term(st: &mut RtSup, now: Instant) {
         st.child_is_bridge = false;
         st.term_at = None;
         /* restart_pending stays set — the spawn gate below picks the
-           freshest package+map on the next tick */
+        freshest package+map on the next tick */
         st.next_spawn = now;
     } else {
         st.term_at = None;
@@ -283,24 +283,21 @@ pub(crate) fn stop_runtime(cfg: &ServeCfg) {
                 }
             }
             let _ = child.kill();
-            eprintln!(
-                "tplc serve: auto runtime did not stop within {TERM_GRACE:?} — killed it"
-            );
+            eprintln!("tplc serve: auto runtime did not stop within {TERM_GRACE:?} — killed it");
             let _ = child.wait();
         }
         /* A killed runtime cannot run CtlServer::close — don't leave a
-           stale socket path for the next serve/dev to trip over. */
+        stale socket path for the next serve/dev to trip over. */
         let _ = std::fs::remove_file(&cfg.ctl_sock);
     }
     /* The supervisor stages the boot package at a serve-pid-scoped temp
-       path; once shutdown begins nothing may still be reading it. */
-    let pkg_file = std::env::temp_dir()
-        .join(format!("tplc-serve-{}.tplc", std::process::id()));
+    path; once shutdown begins nothing may still be reading it. */
+    let pkg_file = std::env::temp_dir().join(format!("tplc-serve-{}.tplc", std::process::id()));
     let _ = std::fs::remove_file(pkg_file);
     /* Image lifecycle is serve-owned in the bridgeless topology: the
-       runtime only ever attaches, so nothing else releases the shm.
-       Best-effort — a missing tplc-image or an already-unlinked image
-       are both fine at shutdown. */
+    runtime only ever attaches, so nothing else releases the shm.
+    Best-effort — a missing tplc-image or an already-unlinked image
+    are both fine at shutdown. */
     let image = cfg.rt.lock().unwrap().image.clone();
     if !image.is_empty() {
         if let Some(cli) = cfg.tools.find("tplc-image") {
@@ -329,15 +326,15 @@ fn spawn_bridge(
 ) -> Result<Child, String> {
     let plc = tools.require("tether-plc")?;
     /* In-process EtherCAT: ALL cyclic bus pumping lives inside the
-       PLC itself (--ec-buses) — raw NICs and udp slave-chain links
-       alike.  The bridge must never copy pdo channels through files:
-       no external pump writes them, and copying would fight the
-       in-process pump thread for the %I/%Q regions.  `--skip-pdo all`
-       is unconditional so buses added AFTER this spawn are covered
-       too; the PLC re-reads buses.json every ~2 s on its own.
-       Discovery (scans) still runs direct/external — only the cyclic
-       data path is in-process.  has_raw_nic below only decides the
-       runec capability wrapper. */
+    PLC itself (--ec-buses) — raw NICs and udp slave-chain links
+    alike.  The bridge must never copy pdo channels through files:
+    no external pump writes them, and copying would fight the
+    in-process pump thread for the %I/%Q regions.  `--skip-pdo all`
+    is unconditional so buses added AFTER this spawn are covered
+    too; the PLC re-reads buses.json every ~2 s on its own.
+    Discovery (scans) still runs direct/external — only the cyclic
+    data path is in-process.  has_raw_nic below only decides the
+    runec capability wrapper. */
     let mut has_raw_nic = false;
     if let Ok(text) = std::fs::read_to_string(simdir.join("buses.json")) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
@@ -353,12 +350,10 @@ fn spawn_bridge(
         }
     }
     /* Raw in-process buses need CAP_NET_RAW inside tether-plc.  Wrap
-       the bridge in runec when available so its plc child inherits the
-       ambient capabilities; without runec the child reports the same
-       permission error as before.  udp links need no capabilities. */
-    let via_runec = has_raw_nic
-        .then(crate::run::ec_privilege_runec)
-        .flatten();
+    the bridge in runec when available so its plc child inherits the
+    ambient capabilities; without runec the child reports the same
+    permission error as before.  udp links need no capabilities. */
+    let via_runec = has_raw_nic.then(crate::run::ec_privilege_runec).flatten();
     let mut cmd = match via_runec {
         Some(runec) => {
             let mut c = Command::new(runec);
@@ -385,10 +380,10 @@ fn spawn_bridge(
         .arg("--ctl")
         .arg(ctl);
     /* --plc consumes every remaining arg as the plc argv — the ec
-       args ride along here, --stopped extra stays last.  Passed
-       unconditionally: buses.json may not exist yet, but the PLC
-       re-reads it every ~2 s, so buses configured after this spawn
-       still come up without a runtime restart. */
+    args ride along here, --stopped extra stays last.  Passed
+    unconditionally: buses.json may not exist yet, but the PLC
+    re-reads it every ~2 s, so buses configured after this spawn
+    still come up without a runtime restart. */
     cmd.arg("--ec-buses")
         .arg(simdir.join("buses.json"))
         .arg("--ec-map")
@@ -398,9 +393,10 @@ fn spawn_bridge(
         cmd.current_dir(d);
     }
     /* own process group: the SIGKILL escalation path signals -pid so
-       the plc grandchild can't be orphaned mid-image */
+    the plc grandchild can't be orphaned mid-image */
     cmd.process_group(0);
-    cmd.spawn().map_err(|e| format!("tether-plc-bridge spawn: {e}"))
+    cmd.spawn()
+        .map_err(|e| format!("tether-plc-bridge spawn: {e}"))
 }
 
 /// Spawn the supervisor thread.  Called once from `serve()` when
@@ -409,7 +405,7 @@ pub(crate) fn spawn_supervisor(cfg: &ServeCfg) {
     let cfg = cfg.clone();
     std::thread::spawn(move || {
         /* image name/sizes mirror `tplc dev`: project manifest when a
-           project is open, else the "main" defaults (64-byte areas). */
+        project is open, else the "main" defaults (64-byte areas). */
         let proj = cfg.project_root.lock().unwrap().clone();
         let (name, in_sz, out_sz) = proj
             .as_ref()
@@ -426,8 +422,7 @@ pub(crate) fn spawn_supervisor(cfg: &ServeCfg) {
         let image = crate::run::default_image(&name);
         cfg.rt.lock().unwrap().image = image.clone();
         let cwd = proj.clone();
-        let pkg_file =
-            std::env::temp_dir().join(format!("tplc-serve-{}.tplc", std::process::id()));
+        let pkg_file = std::env::temp_dir().join(format!("tplc-serve-{}.tplc", std::process::id()));
         let tools = cfg.tools.clone();
         eprintln!(
             "tplc serve: auto runtime on {} (image {image})",
@@ -461,24 +456,24 @@ fn tick(
         }
         if up {
             /* healthy runtime — reset crash bookkeeping.  The child
-               handle stays: try_wait on a live child is cheap and
-               reaping here keeps zombie bookkeeping in one place. */
+            handle stays: try_wait on a live child is cheap and
+            reaping here keeps zombie bookkeeping in one place. */
             st.crashes = 0;
             st.down_since = None;
             /* a program start just committed a (possibly new) deploy
-               map — restart the runtime child when the map it should
-               run differs from what it was spawned with:
-               - bridge child + map hash moved → restart bridge
-               - plain plc child + deploy now carries a map → upgrade
-                 to bridge mode (covers the compile→pkgmap race where
-                 the supervisor booted the pre-injection package)
-               Logic-only redeploys keep the same map and don't bounce
-               the program a second time. */
+            map — restart the runtime child when the map it should
+            run differs from what it was spawned with:
+            - bridge child + map hash moved → restart bridge
+            - plain plc child + deploy now carries a map → upgrade
+              to bridge mode (covers the compile→pkgmap race where
+              the supervisor booted the pre-injection package)
+            Logic-only redeploys keep the same map and don't bounce
+            the program a second time. */
             if st.map_dirty {
                 st.map_dirty = false;
                 let want = deployed_map_hash(cfg);
                 /* uniform hash comparison: covers map-arrives (0→X),
-                   map-changes (X→Y), and map-removed (X→0) alike */
+                map-changes (X→Y), and map-removed (X→0) alike */
                 let drift = st.child.is_some() && want != st.spawned_map_hash;
                 if drift {
                     eprintln!(
@@ -486,8 +481,8 @@ fn tick(
                          runtime to apply the new I/O bindings"
                     );
                     /* map_dirty is set by a successful PROG_START — the
-                       user just asked the program to run, and every
-                       spawn boots running anyway. */
+                    user just asked the program to run, and every
+                    spawn boots running anyway. */
                     begin_graceful_stop(&mut st);
                 }
             }
@@ -497,11 +492,14 @@ fn tick(
         reap_child(&mut st, now);
         escalate_term(&mut st, now);
         /* live child but ctl silent past HUNG_AFTER → stop it.  A
-           bridge child gets the graceful path (SIGTERM → its own plc
-           shutdown → shm release); SIGKILL only via escalate_term. */
+        bridge child gets the graceful path (SIGTERM → its own plc
+        shutdown → shm release); SIGKILL only via escalate_term. */
         if st.child.is_some()
             && st.term_at.is_none()
-            && st.down_since.map(|d| d.elapsed() > HUNG_AFTER).unwrap_or(false)
+            && st
+                .down_since
+                .map(|d| d.elapsed() > HUNG_AFTER)
+                .unwrap_or(false)
         {
             if st.child_is_bridge {
                 begin_graceful_stop(&mut st);
@@ -517,7 +515,7 @@ fn tick(
         }
 
         /* need a package to boot — the last successful `compile build`
-           supplies it (stored by the compile meta-op). */
+        supplies it (stored by the compile meta-op). */
         let pkg = match boot_pkg(cfg) {
             Some(p) if !p.is_empty() => p,
             _ => return,
@@ -527,11 +525,11 @@ fn tick(
         }
 
         /* Monolithic architecture, universal: the runtime pumps the
-           deploy map IN-PROCESS (key= file transports and pdo channels
-           alike — cyclic EtherCAT is scan-aligned pump threads owned
-           by the PLC) and serve supervises the child directly.  No
-           bridge process anywhere in the topology; the bridge binary
-           remains only for manual/legacy use. */
+        deploy map IN-PROCESS (key= file transports and pdo channels
+        alike — cyclic EtherCAT is scan-aligned pump threads owned
+        by the PLC) and serve supervises the child directly.  No
+        bridge process anywhere in the topology; the bridge binary
+        remains only for manual/legacy use. */
         let map_text = deploy_map_text(&pkg);
         let mut extra: Vec<String> = Vec::new();
         let mut map_h = 0u64;
@@ -539,9 +537,9 @@ fn tick(
             extra.push("--simdir".into());
             extra.push(cfg.simdir.to_string_lossy().into_owned());
             /* passed unconditionally once a map exists: buses.json may
-               not exist yet, but the PLC re-reads it every ~2 s, so
-               buses configured after this spawn still come up without
-               a runtime restart */
+            not exist yet, but the PLC re-reads it every ~2 s, so
+            buses configured after this spawn still come up without
+            a runtime restart */
             extra.push("--ec-buses".into());
             extra.push(cfg.simdir.join("buses.json").to_string_lossy().into_owned());
             extra.push("--ec-map".into());
@@ -555,14 +553,21 @@ fn tick(
             }
             return;
         }
-        match crate::run::spawn_rt(tools, image, pkg_file, &cfg.ctl_sock, &extra, cwd.as_deref()) {
+        match crate::run::spawn_rt(
+            tools,
+            image,
+            pkg_file,
+            &cfg.ctl_sock,
+            &extra,
+            cwd.as_deref(),
+        ) {
             Ok(c) => {
                 st.child = Some(c);
                 st.child_is_bridge = false;
                 st.spawned_map_hash = map_h;
                 st.spawned_at = Some(now);
                 /* fresh hung-window: the child gets HUNG_AFTER from NOW to
-                   bind its ctl socket, not from whenever the outage began */
+                bind its ctl socket, not from whenever the outage began */
                 st.down_since = Some(now);
                 st.next_spawn = now + backoff(0);
                 st.warned_missing = false;
@@ -577,4 +582,3 @@ fn tick(
         }
     }
 }
-

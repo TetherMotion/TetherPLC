@@ -118,7 +118,8 @@ pub(crate) use ws_upgrade::*;
 /* ---------------- connection handling ---------------- */
 
 fn handle_conn(mut cfd: TcpStream, cfg: &ServeCfg, cache: &Arc<Mutex<(String, bool)>>) {
-    cfd.set_read_timeout(Some(std::time::Duration::from_secs(10))).ok();
+    cfd.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .ok();
     let mut buf = Vec::with_capacity(8192);
     let mut tmp = [0u8; 8192];
     let hdr_end;
@@ -150,21 +151,43 @@ fn handle_conn(mut cfd: TcpStream, cfg: &ServeCfg, cache: &Arc<Mutex<(String, bo
         ("OPTIONS", _) => reply_str(&mut cfd, 204, "No Content", "", "text/plain"),
         ("GET", "/health") => {
             // liveness probe — always 200; body reports ctl reachability
-            let body = if Ctl::probe(&cfg.ctl_sock) { "ok" } else { "down" };
+            let body = if Ctl::probe(&cfg.ctl_sock) {
+                "ok"
+            } else {
+                "down"
+            };
             reply_str(&mut cfd, 200, "OK", body, "text/plain");
         }
         ("GET", "/ws") => {
             if !wants_ws_upgrade(&head) {
-                reply_str(&mut cfd, 400, "Bad Request", "websocket upgrade required", "text/plain");
+                reply_str(
+                    &mut cfd,
+                    400,
+                    "Bad Request",
+                    "websocket upgrade required",
+                    "text/plain",
+                );
             } else {
                 handle_ws(cfd, head, cfg, cache);
             }
         }
         ("GET", "/tether-io") => {
             if cfg.tplc_io.is_none() {
-                reply_str(&mut cfd, 404, "Not Found", "tether-io bridge not configured", "text/plain");
+                reply_str(
+                    &mut cfd,
+                    404,
+                    "Not Found",
+                    "tether-io bridge not configured",
+                    "text/plain",
+                );
             } else if !wants_ws_upgrade(&head) {
-                reply_str(&mut cfd, 400, "Bad Request", "websocket upgrade required", "text/plain");
+                reply_str(
+                    &mut cfd,
+                    400,
+                    "Bad Request",
+                    "websocket upgrade required",
+                    "text/plain",
+                );
             } else {
                 handle_tetherio(cfd, head, cfg.tplc_io.clone().unwrap_or_default());
                 return;
@@ -172,10 +195,10 @@ fn handle_conn(mut cfd: TcpStream, cfg: &ServeCfg, cache: &Arc<Mutex<(String, bo
         }
         ("GET", "/bus") => {
             /* ecpump artifact dump for the Discovery section:
-               .topology (JSON per-slave), .fleet (canonical text —
-               reusable as --fleet FILE), .bus (tx/rx pdo catalog).
-               Missing files come back null — the section renders
-               whatever the pump last published. */
+            .topology (JSON per-slave), .fleet (canonical text —
+            reusable as --fleet FILE), .bus (tx/rx pdo catalog).
+            Missing files come back null — the section renders
+            whatever the pump last published. */
             let rd = |name: &str| -> serde_json::Value {
                 match std::fs::read_to_string(cfg.simdir.join(name)) {
                     Ok(s) if !s.is_empty() => serde_json::Value::String(s),
@@ -204,13 +227,17 @@ fn handle_conn(mut cfd: TcpStream, cfg: &ServeCfg, cache: &Arc<Mutex<(String, bo
             } else if path == "/" || path.is_empty() {
                 // API-only mode (no webui bundle): give browsers a
                 // hint instead of a bare "not found".
-                reply_str(&mut cfd, 200, "OK",
-                          "tplc serve — api only (no WebUI bundle found).\n\
+                reply_str(
+                    &mut cfd,
+                    200,
+                    "OK",
+                    "tplc serve — api only (no WebUI bundle found).\n\
                            Clone https://github.com/TetherMotion/TetherWebUI\n\
                            next to tplc (it auto-builds), or set --webui\n\
                            <dir> / TPLC_WEBUI to a built dist/.\n\
                            Ops run over ws://<host>:<port>/ws\n",
-                          "text/plain");
+                    "text/plain",
+                );
             } else {
                 reply_str(&mut cfd, 404, "Not Found", "not found", "text/plain");
             }
@@ -257,11 +284,9 @@ pub fn serve(tools: &Tools, cfg: &ServeCfg) -> i32 {
     let mut upstream = cfg.tplc_io.clone();
     if cfg.spawn_io && upstream.is_none() {
         if let Some(io_bin) = tools.find("tplc-io") {
-            let sock = std::env::temp_dir()
-                .join(format!("tplc-io-{}.sock", std::process::id()));
+            let sock = std::env::temp_dir().join(format!("tplc-io-{}.sock", std::process::id()));
             let mut cmd = Command::new(&io_bin);
-            cmd.arg("--ctl").arg(&cfg.ctl_sock)
-                .arg("--uds").arg(&sock);
+            cmd.arg("--ctl").arg(&cfg.ctl_sock).arg("--uds").arg(&sock);
             if let Some(p) = &cfg.packages {
                 cmd.arg("--packages").arg(p);
             }
@@ -297,12 +322,18 @@ pub fn serve(tools: &Tools, cfg: &ServeCfg) -> i32 {
         cfg.bind,
         cfg.port,
         cfg.ctl_sock,
-        cfg.webui.as_ref().map(|w| format!(" webui {w}")).unwrap_or_default(),
-        cfg.tplc_io.as_ref().map(|u| format!(" io {u}")).unwrap_or_default(),
+        cfg.webui
+            .as_ref()
+            .map(|w| format!(" webui {w}"))
+            .unwrap_or_default(),
+        cfg.tplc_io
+            .as_ref()
+            .map(|u| format!(" io {u}"))
+            .unwrap_or_default(),
     );
     install_stop_handler();
     /* buses.json configs carry explicit user intent — their pumps
-       belong to the running PLC, so bring them up with serve */
+    belong to the running PLC, so bring them up with serve */
     autostart_buses(cfg);
     spawn_bus_supervisor(cfg);
     if cfg.auto_rt {
@@ -353,8 +384,8 @@ pub fn serve(tools: &Tools, cfg: &ServeCfg) -> i32 {
                 ) =>
             {
                 /* transient accept failures (peer went away before we
-                   accepted, signal interruption) must not kill the
-                   server — only WouldBlock gets the sleep below */
+                accepted, signal interruption) must not kill the
+                server — only WouldBlock gets the sleep below */
                 if e.kind() == std::io::ErrorKind::WouldBlock {
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }

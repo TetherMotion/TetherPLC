@@ -25,13 +25,13 @@ pub(crate) const FK_KTYPE: usize = 60;
 pub(crate) const FK_DOF: usize = 64;
 pub(crate) const FK_ERR: usize = 68;
 pub(crate) const FK_CHNST: usize = 72;
-pub(crate) const FK_CFG: usize = 80;   // f64[32]
-pub(crate) const FK_IN: usize = 336;   // f64[8]
-pub(crate) const FK_OUT: usize = 400;  // f64[8]
-pub(crate) const FK_Q: usize = 464;    // f64[8]
-pub(crate) const FK_ACS: usize = 528;  // u32[8]
-pub(crate) const FK_MCS: usize = 560;  // u32[8]
-pub(crate) const FK_ROT: usize = 592;  // f64[3]
+pub(crate) const FK_CFG: usize = 80; // f64[32]
+pub(crate) const FK_IN: usize = 336; // f64[8]
+pub(crate) const FK_OUT: usize = 400; // f64[8]
+pub(crate) const FK_Q: usize = 464; // f64[8]
+pub(crate) const FK_ACS: usize = 528; // u32[8]
+pub(crate) const FK_MCS: usize = 560; // u32[8]
+pub(crate) const FK_ROT: usize = 592; // f64[3]
 
 // tplc-kin service vtable offsets (TplcKinService):
 // struct_size@0 u32, abi@4 u32, host@8 ptr(8B), then fn ptrs.
@@ -64,26 +64,20 @@ pub(crate) unsafe fn kinfn(svc: *const u8, off: usize) -> usize {
     (svc.add(off) as *const usize).read()
 }
 
-pub(crate) type FNkinConfigure = unsafe extern "C" fn(
-    *const u8, u32, i32, u32, *const f64, u32,
-) -> i32;
-pub(crate) type FNkinSetAxes = unsafe extern "C" fn(
-    *const u8, u32, *const u32, u32, *const u32, u32,
-) -> i32;
+pub(crate) type FNkinConfigure =
+    unsafe extern "C" fn(*const u8, u32, i32, u32, *const f64, u32) -> i32;
+pub(crate) type FNkinSetAxes =
+    unsafe extern "C" fn(*const u8, u32, *const u32, u32, *const u32, u32) -> i32;
 pub(crate) type FNkinCommand = unsafe extern "C" fn(*const u8, u32, u32) -> i32;
-pub(crate) type FNkinCalcInput =
-    unsafe extern "C" fn(*const u8, u32, *const f64, u32) -> i32;
-pub(crate) type FNkinResult =
-    unsafe extern "C" fn(*const u8, u32, *mut f64, *mut f64) -> i32;
+pub(crate) type FNkinCalcInput = unsafe extern "C" fn(*const u8, u32, *const f64, u32) -> i32;
+pub(crate) type FNkinResult = unsafe extern "C" fn(*const u8, u32, *mut f64, *mut f64) -> i32;
 pub(crate) type FNkinSetLocked = unsafe extern "C" fn(*const u8, u32, u32) -> i32;
-pub(crate) type FNkinRotation = unsafe extern "C" fn(
-    *const u8, u32, u32, *const f64, *mut f64,
-) -> i32;
+pub(crate) type FNkinRotation =
+    unsafe extern "C" fn(*const u8, u32, u32, *const f64, *mut f64) -> i32;
 pub(crate) type FNkinStatus = unsafe extern "C" fn(*const u8, u32, *mut u8) -> i32;
 pub(crate) type FNkinSetChannel = unsafe extern "C" fn(*const u8, u32, u32) -> i32;
-pub(crate) type FNkinGetAxes = unsafe extern "C" fn(
-    *const u8, u32, *mut u32, *mut u32, *mut u32, *mut u32,
-) -> i32;
+pub(crate) type FNkinGetAxes =
+    unsafe extern "C" fn(*const u8, u32, *mut u32, *mut u32, *mut u32, *mut u32) -> i32;
 
 /// `__tplc_rt_FB_Kin` — synchronous op dispatch over the tplc-kin
 /// kinematic transformation object. OP: 1=configure, 2=set axes,
@@ -112,8 +106,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Kin(this: *mut u8, ctx: *mut u8) -> i32 {
     };
     match op {
         1 => {
-            let f: FNkinConfigure =
-                core::mem::transmute(kinfn(svc, FK_SVC_CONFIGURE));
+            let f: FNkinConfigure = core::mem::transmute(kinfn(svc, FK_SVC_CONFIGURE));
             let rc = f(
                 svc,
                 obj,
@@ -125,8 +118,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Kin(this: *mut u8, ctx: *mut u8) -> i32 {
             fail(this, rc);
         }
         2 => {
-            let f: FNkinSetAxes =
-                core::mem::transmute(kinfn(svc, FK_SVC_SET_AXES));
+            let f: FNkinSetAxes = core::mem::transmute(kinfn(svc, FK_SVC_SET_AXES));
             let rc = f(
                 svc,
                 obj,
@@ -138,14 +130,12 @@ pub unsafe extern "C" fn __tplc_rt_FB_Kin(this: *mut u8, ctx: *mut u8) -> i32 {
             fail(this, rc);
         }
         3 => {
-            let f: FNkinCommand =
-                core::mem::transmute(kinfn(svc, FK_SVC_COMMAND));
+            let f: FNkinCommand = core::mem::transmute(kinfn(svc, FK_SVC_COMMAND));
             let rc = f(svc, obj, ru32(this.add(FK_CMD)));
             fail(this, rc);
         }
         4 => {
-            let f: FNkinCalcInput =
-                core::mem::transmute(kinfn(svc, FK_SVC_CALC_INPUT));
+            let f: FNkinCalcInput = core::mem::transmute(kinfn(svc, FK_SVC_CALC_INPUT));
             let rc = f(
                 svc,
                 obj,
@@ -155,8 +145,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Kin(this: *mut u8, ctx: *mut u8) -> i32 {
             fail(this, rc);
         }
         5 => {
-            let f: FNkinResult =
-                core::mem::transmute(kinfn(svc, FK_SVC_RESULT));
+            let f: FNkinResult = core::mem::transmute(kinfn(svc, FK_SVC_RESULT));
             let rc = f(
                 svc,
                 obj,
@@ -166,40 +155,27 @@ pub unsafe extern "C" fn __tplc_rt_FB_Kin(this: *mut u8, ctx: *mut u8) -> i32 {
             fail(this, rc);
         }
         6 => {
-            let f: FNkinSetLocked =
-                core::mem::transmute(kinfn(svc, FK_SVC_SET_LOCKED));
+            let f: FNkinSetLocked = core::mem::transmute(kinfn(svc, FK_SVC_SET_LOCKED));
             let rc = f(svc, obj, ru32(this.add(FK_LOCKED)));
             fail(this, rc);
         }
         7 => {
-            let f: FNkinRotation =
-                core::mem::transmute(kinfn(svc, FK_SVC_ROTATION));
+            let f: FNkinRotation = core::mem::transmute(kinfn(svc, FK_SVC_ROTATION));
             let rot = this.add(FK_ROT) as *mut f64;
-            let rc = f(
-                svc,
-                obj,
-                ru32(this.add(FK_ROP)),
-                rot as *const f64,
-                rot,
-            );
+            let rc = f(svc, obj, ru32(this.add(FK_ROP)), rot as *const f64, rot);
             fail(this, rc);
         }
         8 => {
             // TplcKinStatus: state@0 type@4 dof@8 nacs@12 nmcs@16
             // locked@20 err@24 chnstate@28 chn@32.
             let mut st = [0u8; 64];
-            let f: FNkinStatus =
-                core::mem::transmute(kinfn(svc, FK_SVC_STATUS));
+            let f: FNkinStatus = core::mem::transmute(kinfn(svc, FK_SVC_STATUS));
             let rc = f(svc, obj, st.as_mut_ptr());
             wi32(this.add(FK_STATUS), rc);
             if rc == 0 {
                 let rd = |off: usize| -> i32 {
                     let mut b = [0u8; 4];
-                    core::ptr::copy_nonoverlapping(
-                        st.as_ptr().add(off),
-                        b.as_mut_ptr(),
-                        4,
-                    );
+                    core::ptr::copy_nonoverlapping(st.as_ptr().add(off), b.as_mut_ptr(), 4);
                     i32::from_le_bytes(b)
                 };
                 let rdu = |off: usize| -> u32 { rd(off) as u32 };
@@ -217,16 +193,14 @@ pub unsafe extern "C" fn __tplc_rt_FB_Kin(this: *mut u8, ctx: *mut u8) -> i32 {
             }
         }
         9 => {
-            let f: FNkinSetChannel =
-                core::mem::transmute(kinfn(svc, FK_SVC_SET_CHANNEL));
+            let f: FNkinSetChannel = core::mem::transmute(kinfn(svc, FK_SVC_SET_CHANNEL));
             let rc = f(svc, obj, ru32(this.add(FK_CHN)));
             fail(this, rc);
         }
         10 => {
             let mut na = 0u32;
             let mut nm = 0u32;
-            let f: FNkinGetAxes =
-                core::mem::transmute(kinfn(svc, FK_SVC_GET_AXES));
+            let f: FNkinGetAxes = core::mem::transmute(kinfn(svc, FK_SVC_GET_AXES));
             let rc = f(
                 svc,
                 obj,

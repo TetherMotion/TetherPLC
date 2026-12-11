@@ -83,32 +83,23 @@ pub unsafe extern "C" fn __tplc_rt_FB_IoLink(this: *mut u8, ctx: *mut u8) -> i32
     match op {
         1 => {
             let f: unsafe extern "C" fn(*const u8, u32) -> i32 =
-                core::mem::transmute(
-                    (svc.add(IL_SVC_OPEN) as *const usize).read(),
-                );
+                core::mem::transmute((svc.add(IL_SVC_OPEN) as *const usize).read());
             set_rc(f(svc, port));
         }
         2 => {
             let f: unsafe extern "C" fn(*const u8, u32) -> i32 =
-                core::mem::transmute(
-                    (svc.add(IL_SVC_CLOSE) as *const usize).read(),
-                );
+                core::mem::transmute((svc.add(IL_SVC_CLOSE) as *const usize).read());
             set_rc(f(svc, port));
         }
         3 => {
             let f: unsafe extern "C" fn(*const u8) -> i32 =
-                core::mem::transmute(
-                    (svc.add(IL_SVC_STATE) as *const usize).read(),
-                );
+                core::mem::transmute((svc.add(IL_SVC_STATE) as *const usize).read());
             set_rc(f(svc));
         }
         4 => {
             /* il_ident(svc, port, out, cap, out_len*) -> i32 */
-            let f: unsafe extern "C" fn(
-                *const u8, u32, *mut u8, u32, *mut u32,
-            ) -> i32 = core::mem::transmute(
-                (svc.add(IL_SVC_IDENT) as *const usize).read(),
-            );
+            let f: unsafe extern "C" fn(*const u8, u32, *mut u8, u32, *mut u32) -> i32 =
+                core::mem::transmute((svc.add(IL_SVC_IDENT) as *const usize).read());
             let mut len: u32 = 0;
             let rc = f(svc, port, this.add(IL_IDENT), 16, &mut len);
             wu32(this.add(IL_DLEN), len);
@@ -116,13 +107,18 @@ pub unsafe extern "C" fn __tplc_rt_FB_IoLink(this: *mut u8, ctx: *mut u8) -> i32
         }
         5 => {
             /* il_pd_exchange(svc, port, mseq, pdo, pdo_len, pdi, cap,
-               pdi_len*, cks_flags*) -> i32 */
+            pdi_len*, cks_flags*) -> i32 */
             let f: unsafe extern "C" fn(
-                *const u8, u32, u32, *const u8, u32, *mut u8, u32,
-                *mut u32, *mut u32,
-            ) -> i32 = core::mem::transmute(
-                (svc.add(IL_SVC_PDEX) as *const usize).read(),
-            );
+                *const u8,
+                u32,
+                u32,
+                *const u8,
+                u32,
+                *mut u8,
+                u32,
+                *mut u32,
+                *mut u32,
+            ) -> i32 = core::mem::transmute((svc.add(IL_SVC_PDEX) as *const usize).read());
             let pdo_len = ru32(this.add(IL_DLEN)).min(32);
             let mut pdi_len: u32 = 0;
             let mut cks: u32 = 0;
@@ -143,13 +139,17 @@ pub unsafe extern "C" fn __tplc_rt_FB_IoLink(this: *mut u8, ctx: *mut u8) -> i32
         }
         6 => {
             /* il_isdu_read(svc, port, addr u8, od, od_len, resp,
-               cap, resp_len*) -> i32 */
+            cap, resp_len*) -> i32 */
             let f: unsafe extern "C" fn(
-                *const u8, u32, u8, *const u8, u32, *mut u8, u32,
+                *const u8,
+                u32,
+                u8,
+                *const u8,
+                u32,
+                *mut u8,
+                u32,
                 *mut u32,
-            ) -> i32 = core::mem::transmute(
-                (svc.add(IL_SVC_ISDU_R) as *const usize).read(),
-            );
+            ) -> i32 = core::mem::transmute((svc.add(IL_SVC_ISDU_R) as *const usize).read());
             let od_len = ru32(this.add(IL_DLEN)).min(8);
             let mut resp_len: u32 = 0;
             let rc = f(
@@ -167,11 +167,8 @@ pub unsafe extern "C" fn __tplc_rt_FB_IoLink(this: *mut u8, ctx: *mut u8) -> i32
         }
         7 => {
             /* il_isdu_write(svc, port, addr u8, od, od_len) -> i32 */
-            let f: unsafe extern "C" fn(
-                *const u8, u32, u8, *const u8, u32,
-            ) -> i32 = core::mem::transmute(
-                (svc.add(IL_SVC_ISDU_W) as *const usize).read(),
-            );
+            let f: unsafe extern "C" fn(*const u8, u32, u8, *const u8, u32) -> i32 =
+                core::mem::transmute((svc.add(IL_SVC_ISDU_W) as *const usize).read());
             let od_len = ru32(this.add(IL_DLEN)).min(8);
             set_rc(f(
                 svc,
@@ -184,49 +181,59 @@ pub unsafe extern "C" fn __tplc_rt_FB_IoLink(this: *mut u8, ctx: *mut u8) -> i32
         8 => {
             /* il_master_cmd(svc, port, cmd u8) -> i32 */
             let f: unsafe extern "C" fn(*const u8, u32, u8) -> i32 =
-                core::mem::transmute(
-                    (svc.add(IL_SVC_MCMD) as *const usize).read(),
-                );
-            set_rc(f(
-                svc,
-                port,
-                ru32(this.add(IL_ADDR)) as u8,
-            ));
+                core::mem::transmute((svc.add(IL_SVC_MCMD) as *const usize).read());
+            set_rc(f(svc, port, ru32(this.add(IL_ADDR)) as u8));
         }
         9 | 10 => {
             /* segmented ISDU (A.5):
-               il_isdu_read_ex(svc, port, index u16, sub u8, data,
-                 cap, len*, err*) / il_isdu_write_ex(svc, port,
-                 index, sub, data, len, err*) -> i32.
-               MSEQ carries the 16-bit index, ADDR the subindex,
-               ISDU the payload (write) / response (read), DLEN the
-               payload length, ISDUERR the device ErrorType. */
+            il_isdu_read_ex(svc, port, index u16, sub u8, data,
+              cap, len*, err*) / il_isdu_write_ex(svc, port,
+              index, sub, data, len, err*) -> i32.
+            MSEQ carries the 16-bit index, ADDR the subindex,
+            ISDU the payload (write) / response (read), DLEN the
+            payload length, ISDUERR the device ErrorType. */
             let index = (ru32(this.add(IL_MSEQ)) & 0xFFFF) as u16;
             let sub = (ru32(this.add(IL_ADDR)) & 0xFF) as u8;
             let mut err: u32 = 0;
             let rc = if op == 9 {
                 let f: unsafe extern "C" fn(
-                    *const u8, u32, u16, u8, *mut u8, u32,
-                    *mut u32, *mut u32,
-                ) -> i32 = core::mem::transmute(
-                    (svc.add(IL_SVC_ISDU_RX) as *const usize).read(),
-                );
+                    *const u8,
+                    u32,
+                    u16,
+                    u8,
+                    *mut u8,
+                    u32,
+                    *mut u32,
+                    *mut u32,
+                ) -> i32 = core::mem::transmute((svc.add(IL_SVC_ISDU_RX) as *const usize).read());
                 let mut len: u32 = 0;
                 let rc = f(
-                    svc, port, index, sub,
-                    this.add(IL_ISDU), 240, &mut len, &mut err,
+                    svc,
+                    port,
+                    index,
+                    sub,
+                    this.add(IL_ISDU),
+                    240,
+                    &mut len,
+                    &mut err,
                 );
                 wu32(this.add(IL_DLEN), len);
                 rc
             } else {
                 let f: unsafe extern "C" fn(
-                    *const u8, u32, u16, u8, *const u8, u32,
+                    *const u8,
+                    u32,
+                    u16,
+                    u8,
+                    *const u8,
+                    u32,
                     *mut u32,
-                ) -> i32 = core::mem::transmute(
-                    (svc.add(IL_SVC_ISDU_WX) as *const usize).read(),
-                );
+                ) -> i32 = core::mem::transmute((svc.add(IL_SVC_ISDU_WX) as *const usize).read());
                 f(
-                    svc, port, index, sub,
+                    svc,
+                    port,
+                    index,
+                    sub,
                     this.add(IL_ISDU),
                     ru32(this.add(IL_DLEN)).min(232),
                     &mut err,
@@ -237,31 +244,24 @@ pub unsafe extern "C" fn __tplc_rt_FB_IoLink(this: *mut u8, ctx: *mut u8) -> i32
         }
         11 => {
             /* il_diag_read(svc, port, mem, cap, len*) -> i32:
-               diagnosis-channel event memory (Table 58) + ack.
-               DIAG receives up to 19 octets, DLEN the count. */
-            let f: unsafe extern "C" fn(
-                *const u8, u32, *mut u8, u32, *mut u32,
-            ) -> i32 = core::mem::transmute(
-                (svc.add(IL_SVC_DIAG) as *const usize).read(),
-            );
+            diagnosis-channel event memory (Table 58) + ack.
+            DIAG receives up to 19 octets, DLEN the count. */
+            let f: unsafe extern "C" fn(*const u8, u32, *mut u8, u32, *mut u32) -> i32 =
+                core::mem::transmute((svc.add(IL_SVC_DIAG) as *const usize).read());
             let mut len: u32 = 0;
-            let rc = f(
-                svc, port, this.add(IL_DIAG), 19, &mut len,
-            );
+            let rc = f(svc, port, this.add(IL_DIAG), 19, &mut len);
             wu32(this.add(IL_DLEN), len);
             set_rc(rc);
         }
         12 => {
             /* il_al_neg(svc, port, pdo_req, pdi_req, pdo*, pdi*)
-               -> i32: AL negotiation — MSEQ=pdo request, ADDR=pdi
-               request (0 = device max), results in ALPDO/ALPDI. */
-            let f: unsafe extern "C" fn(
-                *const u8, u32, u32, u32, *mut u32, *mut u32,
-            ) -> i32 = core::mem::transmute(
-                (svc.add(IL_SVC_ALNEG) as *const usize).read(),
-            );
+            -> i32: AL negotiation — MSEQ=pdo request, ADDR=pdi
+            request (0 = device max), results in ALPDO/ALPDI. */
+            let f: unsafe extern "C" fn(*const u8, u32, u32, u32, *mut u32, *mut u32) -> i32 =
+                core::mem::transmute((svc.add(IL_SVC_ALNEG) as *const usize).read());
             set_rc(f(
-                svc, port,
+                svc,
+                port,
                 ru32(this.add(IL_MSEQ)),
                 ru32(this.add(IL_ADDR)),
                 this.add(IL_ALPDO) as *mut u32,

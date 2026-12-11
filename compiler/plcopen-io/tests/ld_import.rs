@@ -9,8 +9,7 @@ use plcopen_io::import;
 /// tests/ld/03_parallel so the wire graph must match it.
 fn ld_xml() -> String {
     std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/ld_basic.xml"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ld_basic.xml"),
     )
     .expect("ld_basic.xml fixture missing")
 }
@@ -89,8 +88,7 @@ fn ld_wires_merge_branches_and_drop_rail_sources() {
 #[test]
 fn ld_roundtrips_through_export() {
     let rep = import(&ld_xml()).expect("import failed");
-    let (xml, losses) =
-        plcopen_io::export(&rep.project, plcopen_io::ExportMode::Roundtrip);
+    let (xml, losses) = plcopen_io::export(&rep.project, plcopen_io::ExportMode::Roundtrip);
     assert!(
         losses.is_empty(),
         "export losses: {:?}",

@@ -8,7 +8,6 @@ impl<'a> Cx<'a> {
         }
     }
 
-
     /// Map a dst `PortSel` on `b` to an input index.
     pub(super) fn in_index(&self, b: &Block, sel: &PortSel) -> u32 {
         match sel {
@@ -456,8 +455,7 @@ impl<'a> Cx<'a> {
                     if g.eq_ignore_ascii_case("gvl") {
                         for gv in &self.project.global_vars {
                             if gv.name.eq_ignore_ascii_case(m) {
-                                return parse_type(&gv.ty, self.fb_names)
-                                    .unwrap_or(Type::Bool);
+                                return parse_type(&gv.ty, self.fb_names).unwrap_or(Type::Bool);
                             }
                         }
                     }

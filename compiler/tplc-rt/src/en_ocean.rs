@@ -48,8 +48,10 @@ pub(crate) unsafe fn enocean_service(ctx: *const u8) -> *const u8 {
 pub(crate) type FEnoOpen = unsafe extern "C" fn(*const u8, *const u8, *mut u32) -> i32;
 pub(crate) type FEnoClose = unsafe extern "C" fn(*const u8, u32) -> i32;
 pub(crate) type FEnoStatus = unsafe extern "C" fn(*const u8, u32, *mut u8) -> i32;
-pub(crate) type FEnoSend = unsafe extern "C" fn(*const u8, u32, u32, u32, u32, *const u8, u32) -> i32;
-pub(crate) type FEnoReceive = unsafe extern "C" fn(*const u8, u32, *mut u32, *mut u32, *mut u32, *mut u8, u32) -> i32;
+pub(crate) type FEnoSend =
+    unsafe extern "C" fn(*const u8, u32, u32, u32, u32, *const u8, u32) -> i32;
+pub(crate) type FEnoReceive =
+    unsafe extern "C" fn(*const u8, u32, *mut u32, *mut u32, *mut u32, *mut u8, u32) -> i32;
 
 /// `__tplc_rt_FB_EnOcean` — synchronous op dispatch over the
 /// tplc-enocean ESP3 transceiver. OP: 1=open (PATH -> HANDLE),
@@ -116,10 +118,15 @@ pub unsafe extern "C" fn __tplc_rt_FB_EnOcean(this: *mut u8, ctx: *mut u8) -> i3
             let mut data = [0u8; 256];
             crate::sunits_to_bytes(this, ENO_DATA, data.as_mut_ptr(), n);
             let f: FEnoSend = core::mem::transmute(mbusfn(svc, ENO_SVC_SEND));
-            set_rc(f(svc, ru32(this.add(ENO_HANDLE)),
-                     ru32(this.add(ENO_ORG)), ru32(this.add(ENO_SENDER)),
-                     ru32(this.add(ENO_DEST)),
-                     data.as_ptr(), n as u32));
+            set_rc(f(
+                svc,
+                ru32(this.add(ENO_HANDLE)),
+                ru32(this.add(ENO_ORG)),
+                ru32(this.add(ENO_SENDER)),
+                ru32(this.add(ENO_DEST)),
+                data.as_ptr(),
+                n as u32,
+            ));
         }
         5 => {
             let mut out = [0u8; 255];
@@ -127,9 +134,15 @@ pub unsafe extern "C" fn __tplc_rt_FB_EnOcean(this: *mut u8, ctx: *mut u8) -> i3
             let mut org: u32 = 0;
             let mut sender: u32 = 0;
             let f: FEnoReceive = core::mem::transmute(mbusfn(svc, ENO_SVC_RECEIVE));
-            let rc = f(svc, ru32(this.add(ENO_HANDLE)),
-                       &mut ptype, &mut org, &mut sender,
-                       out.as_mut_ptr(), 255);
+            let rc = f(
+                svc,
+                ru32(this.add(ENO_HANDLE)),
+                &mut ptype,
+                &mut org,
+                &mut sender,
+                out.as_mut_ptr(),
+                255,
+            );
             wi32(this.add(ENO_STATUS), rc);
             wu32(this.add(ENO_ERRID), (-rc).max(0) as u32);
             if rc >= 0 {
@@ -137,8 +150,14 @@ pub unsafe extern "C" fn __tplc_rt_FB_EnOcean(this: *mut u8, ctx: *mut u8) -> i3
                 wu32(this.add(ENO_RORG), org);
                 wu32(this.add(ENO_RSENDER), sender);
                 let n = (rc as usize).min(255);
-                crate::bytes_to_sunits(this, ENO_RXPAYLOAD_LEN, ENO_RXPAYLOAD,
-                                       255, out.as_ptr(), n);
+                crate::bytes_to_sunits(
+                    this,
+                    ENO_RXPAYLOAD_LEN,
+                    ENO_RXPAYLOAD,
+                    255,
+                    out.as_ptr(),
+                    n,
+                );
                 wu32(this.add(ENO_RXB0), if n > 0 { out[0] as u32 } else { 0 });
             }
         }

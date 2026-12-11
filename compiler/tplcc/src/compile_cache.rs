@@ -47,8 +47,8 @@ fn part_bool(h: &mut Sha256, v: bool) {
 }
 
 fn part_file(h: &mut Sha256, path: &Path) -> Result<(), String> {
-    let bytes = std::fs::read(path)
-        .map_err(|e| format!("cache key read {}: {e}", path.display()))?;
+    let bytes =
+        std::fs::read(path).map_err(|e| format!("cache key read {}: {e}", path.display()))?;
     part_str(h, &path.display().to_string());
     part(h, &bytes);
     Ok(())
@@ -80,9 +80,9 @@ pub(crate) fn fingerprint(inputs: &KeyInputs<'_>) -> Result<String, String> {
     h.update(b"tplc-compile-cache-v1\0");
     compiler_identity(&mut h);
     /* TPLC_RT_LIB substitutes arbitrary object code for the embedded
-       runtime archive. Hash the archive bytes rather than trusting a
-       path; without this the package cache would route around the
-       override entirely. */
+    runtime archive. Hash the archive bytes rather than trusting a
+    path; without this the package cache would route around the
+    override entirely. */
     if let Some(rt) = std::env::var_os("TPLC_RT_LIB") {
         let rt = PathBuf::from(rt);
         part_str(&mut h, &rt.display().to_string());
@@ -201,8 +201,8 @@ fn prune(cache_dir: &Path) {
         return;
     }
     /* Oldest-write-first. Hits do not refresh mtimes without another
-       dependency/syscall, so a hot entry can occasionally be evicted and
-       regenerated; correctness is unaffected and the cache stays bounded. */
+    dependency/syscall, so a hot entry can occasionally be evicted and
+    regenerated; correctness is unaffected and the cache stays bounded. */
     files.sort_by_key(|(stamp, _, _)| *stamp);
     for (_, len, path) in files {
         if total <= max_bytes {

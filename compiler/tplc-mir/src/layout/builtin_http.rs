@@ -10,12 +10,12 @@ pub(super) fn arm_fb_http_request(off: u64, m: &mut Members) -> u64 {
     };
     let mut off = off;
     /* FB_HttpRequest — tplc-http service bridge (generic HTTP(S)
-       client executed by the out-of-sandbox tplc-netd helper over
-       libcurl). EXEC rising edge starts one request; the rt feeds
-       BODY once and accumulates the streamed response into
-       RESP_HDRS/RESP_BODY (TRUNCATED when the body exceeds
-       the string cap — ST strings cap at 255). STATUS mirrors the service: 0 pending,
-       1 ok, 2 fail (http 4xx/5xx), 3 timeout, 4 error, 5 more. */
+    client executed by the out-of-sandbox tplc-netd helper over
+    libcurl). EXEC rising edge starts one request; the rt feeds
+    BODY once and accumulates the streamed response into
+    RESP_HDRS/RESP_BODY (TRUNCATED when the body exceeds
+    the string cap — ST strings cap at 255). STATUS mirrors the service: 0 pending,
+    1 ok, 2 fail (http 4xx/5xx), 3 timeout, 4 error, 5 more. */
     let udint = || Type::Int {
         signed: false,
         bits: 32,

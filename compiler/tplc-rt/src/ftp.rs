@@ -365,8 +365,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_FtpCmd(this: *mut u8, ctx: *mut u8) -> i32
     while tl < 127 && tbuf[tl] != 0 {
         tl += 1;
     }
-    crate::bytes_to_sunits(this, FTC_TEXT_LEN, FTC_TEXT,
-                           127, tbuf.as_ptr(), tl);
+    crate::bytes_to_sunits(this, FTC_TEXT_LEN, FTC_TEXT, 127, tbuf.as_ptr(), tl);
     if st != 0 {
         wb(this.add(FTC_BUSY), false);
         wb(this.add(FTC_DONE), true);

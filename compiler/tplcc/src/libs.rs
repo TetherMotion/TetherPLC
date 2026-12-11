@@ -92,9 +92,7 @@ pub fn fbd_decl_names(text: &str) -> HashSet<String> {
         };
         let name = &inner[..end];
         if !name.is_empty()
-            && name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
             && name.as_bytes()[0].is_ascii_alphabetic()
         {
             out.insert(name.to_uppercase());
@@ -147,8 +145,7 @@ pub fn pkg_meta(path: &Path) -> Option<PkgMeta> {
     let bytes = std::fs::read(path).ok()?;
     let pkg = Package::parse(&bytes).ok()?;
     let manifest = pkg.section(SectionType::Manifest)?;
-    let mj: serde_json::Value =
-        serde_json::from_slice(manifest.data).ok()?;
+    let mj: serde_json::Value = serde_json::from_slice(manifest.data).ok()?;
     let kind = mj["kind"].as_str().unwrap_or("program").to_string();
     let triple = mj["target_triple"].as_str().unwrap_or("").to_string();
     let mut pous: HashSet<String> = mj["pous"]
@@ -175,16 +172,14 @@ pub fn pkg_meta(path: &Path) -> Option<PkgMeta> {
 pub fn pkg_bitcode(path: &Path) -> Option<Vec<u8>> {
     let bytes = std::fs::read(path).ok()?;
     let pkg = Package::parse(&bytes).ok()?;
-    pkg.section(SectionType::IrBitcode)
-        .map(|s| s.data.to_vec())
+    pkg.section(SectionType::IrBitcode).map(|s| s.data.to_vec())
 }
 
 /// TargetObj bytes of a `.tplc`, if present.
 pub fn pkg_target_obj(path: &Path) -> Option<Vec<u8>> {
     let bytes = std::fs::read(path).ok()?;
     let pkg = Package::parse(&bytes).ok()?;
-    pkg.section(SectionType::TargetObj)
-        .map(|s| s.data.to_vec())
+    pkg.section(SectionType::TargetObj).map(|s| s.data.to_vec())
 }
 
 /* ---------------- libdir indexing + resolution --------------------- */
@@ -258,7 +253,10 @@ pub fn resolve(
     lib_pkgs: &mut Vec<String>,
 ) -> ResolveReport {
     let index = index_libdirs(libdirs);
-    let mut report = ResolveReport { pulled: Vec::new(), misses: Vec::new() };
+    let mut report = ResolveReport {
+        pulled: Vec::new(),
+        misses: Vec::new(),
+    };
     if index.is_empty() {
         return report;
     }
@@ -272,9 +270,9 @@ pub fn resolve(
     }
     let mut reported_misses = HashSet::new();
     /* Several missing POUs often live in one library file. Resolution
-       recomputes declarations only between fixpoint rounds, so without
-       this set a single round would append the same source once per
-       missing POU. */
+    recomputes declarations only between fixpoint rounds, so without
+    this set a single round would append the same source once per
+    missing POU. */
     let mut attempted_sources = HashSet::new();
     for _round in 0..32 {
         let mut declared = HashSet::new();
@@ -327,8 +325,7 @@ pub fn resolve(
                 Some(LibHit::Pkg(p)) => {
                     let disp = p.display().to_string();
                     if !lib_pkgs.iter().any(|x| x == &disp) {
-                        let names =
-                            pkg_meta(p).map(|m| m.pous).unwrap_or_default();
+                        let names = pkg_meta(p).map(|m| m.pous).unwrap_or_default();
                         pkg_names.insert(p.clone(), names);
                         lib_pkgs.push(disp.clone());
                         report.pulled.push(disp);

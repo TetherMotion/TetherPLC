@@ -49,8 +49,10 @@ pub(crate) const ADSERR_TIMEOUT: u32 = 5;
 pub(crate) type FAdsOpen = unsafe extern "C" fn(*const u8, *const u8, u16, *mut u32) -> i32;
 pub(crate) type FAdsRead =
     unsafe extern "C" fn(*const u8, u32, u32, u32, u32, *mut u8, u32, *mut u32, *mut u32) -> i32;
-pub(crate) type FAdsWrite = unsafe extern "C" fn(*const u8, u32, u32, u32, *const u8, u32, *mut u32) -> i32;
-pub(crate) type FAdsReadState = unsafe extern "C" fn(*const u8, u32, *mut u32, *mut u32, *mut u32) -> i32;
+pub(crate) type FAdsWrite =
+    unsafe extern "C" fn(*const u8, u32, u32, u32, *const u8, u32, *mut u32) -> i32;
+pub(crate) type FAdsReadState =
+    unsafe extern "C" fn(*const u8, u32, *mut u32, *mut u32, *mut u32) -> i32;
 pub(crate) type FAdsWriteCtrl = unsafe extern "C" fn(*const u8, u32, u32, u32, *mut u32) -> i32;
 pub(crate) type FAdsClose = unsafe extern "C" fn(*const u8, u32) -> i32;
 
@@ -171,8 +173,14 @@ pub unsafe extern "C" fn __tplc_rt_FB_Ads(this: *mut u8, ctx: *mut u8) -> i32 {
             );
             match rc {
                 0 => {
-                    crate::bytes_to_sunits(this, AD_DATA_LEN, AD_DATA,
-                                           256, data.as_ptr(), rlen as usize);
+                    crate::bytes_to_sunits(
+                        this,
+                        AD_DATA_LEN,
+                        AD_DATA,
+                        256,
+                        data.as_ptr(),
+                        rlen as usize,
+                    );
                     wu32(this.add(AD_DLEN), rlen);
                     ads_done(this, adserr as i32);
                 }

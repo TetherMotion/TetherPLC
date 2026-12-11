@@ -51,8 +51,7 @@ pub(crate) unsafe fn fifofn(svc: *const u8, off: usize) -> usize {
 
 pub(crate) type FNfifoIntegrate = unsafe extern "C" fn(*const u8, u32, u32, u32) -> i32;
 pub(crate) type FNfifoDisintegrate = unsafe extern "C" fn(*const u8, u32) -> i32;
-pub(crate) type FNfifoWrite =
-    unsafe extern "C" fn(*const u8, u32, *const u8, u32, i32) -> i32;
+pub(crate) type FNfifoWrite = unsafe extern "C" fn(*const u8, u32, *const u8, u32, i32) -> i32;
 pub(crate) type FNfifoCommand = unsafe extern "C" fn(*const u8, u32, u32) -> i32;
 pub(crate) type FNfifoStatus = unsafe extern "C" fn(*const u8, u32, *mut u8) -> i32;
 pub(crate) type FNfifoSetOverride = unsafe extern "C" fn(*const u8, u32, f64) -> i32;
@@ -81,8 +80,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Fifo(this: *mut u8, ctx: *mut u8) -> i32 {
     }
     match op {
         1 => {
-            let f: FNfifoIntegrate =
-                core::mem::transmute(fifofn(svc, FF_SVC_INTEGRATE));
+            let f: FNfifoIntegrate = core::mem::transmute(fifofn(svc, FF_SVC_INTEGRATE));
             let rc = f(
                 svc,
                 ru32(this.add(FF_CHAN)),
@@ -93,8 +91,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Fifo(this: *mut u8, ctx: *mut u8) -> i32 {
             wu32(this.add(FF_ERRID), (-rc).max(0) as u32);
         }
         2 => {
-            let f: FNfifoDisintegrate =
-                core::mem::transmute(fifofn(svc, FF_SVC_DISINTEGRATE));
+            let f: FNfifoDisintegrate = core::mem::transmute(fifofn(svc, FF_SVC_DISINTEGRATE));
             let rc = f(svc, ru32(this.add(FF_CHAN)));
             wi32(this.add(FF_STATUS), rc);
             wu32(this.add(FF_ERRID), (-rc).max(0) as u32);
@@ -111,8 +108,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Fifo(this: *mut u8, ctx: *mut u8) -> i32 {
                 blob.as_mut_ptr().add(4),
                 nrows * 8 * 8,
             );
-            let f: FNfifoWrite =
-                core::mem::transmute(fifofn(svc, FF_SVC_WRITE));
+            let f: FNfifoWrite = core::mem::transmute(fifofn(svc, FF_SVC_WRITE));
             let rc = f(
                 svc,
                 ru32(this.add(FF_CHAN)),
@@ -124,33 +120,26 @@ pub unsafe extern "C" fn __tplc_rt_FB_Fifo(this: *mut u8, ctx: *mut u8) -> i32 {
             wu32(this.add(FF_ERRID), (-rc).max(0) as u32);
         }
         5 => {
-            let f: FNfifoCommand =
-                core::mem::transmute(fifofn(svc, FF_SVC_COMMAND));
+            let f: FNfifoCommand = core::mem::transmute(fifofn(svc, FF_SVC_COMMAND));
             let rc = f(svc, ru32(this.add(FF_CHAN)), ru32(this.add(FF_AUX)));
             wi32(this.add(FF_STATUS), rc);
             wu32(this.add(FF_ERRID), (-rc).max(0) as u32);
         }
         6 | 8 => {
             if op == 6 {
-                let f: FNfifoPoll =
-                    core::mem::transmute(fifofn(svc, FF_SVC_POLL));
+                let f: FNfifoPoll = core::mem::transmute(fifofn(svc, FF_SVC_POLL));
                 f(svc, ru32(this.add(FF_CHAN)));
             }
             // TplcFifoStatus (56 bytes): state@0 naxes@4 maxrows@8
             // queued@12 seq@16 override@24
             let mut st = [0u8; 56];
-            let f: FNfifoStatus =
-                core::mem::transmute(fifofn(svc, FF_SVC_STATUS));
+            let f: FNfifoStatus = core::mem::transmute(fifofn(svc, FF_SVC_STATUS));
             let rc = f(svc, ru32(this.add(FF_CHAN)), st.as_mut_ptr());
             wi32(this.add(FF_STATUS), rc);
             if rc == 0 {
                 let rd = |off: usize| -> i32 {
                     let mut b = [0u8; 4];
-                    core::ptr::copy_nonoverlapping(
-                        st.as_ptr().add(off),
-                        b.as_mut_ptr(),
-                        4,
-                    );
+                    core::ptr::copy_nonoverlapping(st.as_ptr().add(off), b.as_mut_ptr(), 4);
                     i32::from_le_bytes(b)
                 };
                 wi32(this.add(FF_STATE), rd(0));
@@ -164,8 +153,7 @@ pub unsafe extern "C" fn __tplc_rt_FB_Fifo(this: *mut u8, ctx: *mut u8) -> i32 {
         }
         7 => {
             let v = core::ptr::read_unaligned(this.add(FF_VAL) as *const f64);
-            let f: FNfifoSetOverride =
-                core::mem::transmute(fifofn(svc, FF_SVC_SET_OVERRIDE));
+            let f: FNfifoSetOverride = core::mem::transmute(fifofn(svc, FF_SVC_SET_OVERRIDE));
             let rc = f(svc, ru32(this.add(FF_CHAN)), v);
             wi32(this.add(FF_STATUS), rc);
             wu32(this.add(FF_ERRID), (-rc).max(0) as u32);

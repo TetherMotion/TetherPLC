@@ -14,7 +14,6 @@ const TASK_STAT_SIZE: usize = 136; /* TplcCtlTaskStat: name[64]+…  */
 const RT_STATUS_SIZE: usize = 136;
 const EC_BUS_STATUS_SIZE: usize = 104;
 
-
 mod ops;
 mod parse;
 mod print;
@@ -108,7 +107,11 @@ pub fn run(sock: &str, args: &[String]) -> i32 {
         }
         "swap" | "shadow-load" => {
             need!(arg.is_some(), "{} <path|uuid>", cmd);
-            op_code = if cmd == "swap" { op::PROG_SWAP } else { op::SHADOW_LOAD };
+            op_code = if cmd == "swap" {
+                op::PROG_SWAP
+            } else {
+                op::SHADOW_LOAD
+            };
             match uuid_or_name(arg.unwrap()) {
                 Ok(v) => pre = v,
                 Err(e) => {
@@ -129,7 +132,10 @@ pub fn run(sock: &str, args: &[String]) -> i32 {
             append_sel(&mut pre, arg2);
         }
         "shadow-image" => {
-            need!(arg.is_some() && arg2.is_some(), "shadow-image <off> <len> [sel]");
+            need!(
+                arg.is_some() && arg2.is_some(),
+                "shadow-image <off> <len> [sel]"
+            );
             op_code = op::SHADOW_IMAGE;
             let off = parse_u64(arg.unwrap());
             let rl = parse_u32(arg2.unwrap());
@@ -151,7 +157,11 @@ pub fn run(sock: &str, args: &[String]) -> i32 {
         }
         "suspend" | "resume" => {
             need!(arg.is_some(), "{} <task_idx>", cmd);
-            op_code = if cmd == "suspend" { op::TASK_SUSPEND } else { op::TASK_RESUME };
+            op_code = if cmd == "suspend" {
+                op::TASK_SUSPEND
+            } else {
+                op::TASK_RESUME
+            };
             pre.extend_from_slice(&parse_u32(arg.unwrap()).to_le_bytes());
         }
         "step" => {
@@ -202,7 +212,10 @@ pub fn run(sock: &str, args: &[String]) -> i32 {
             pre.extend_from_slice(&bytes);
         }
         "force" => {
-            need!(arg.is_some() && arg2.is_some(), "force <off> <hex> [maskhex]");
+            need!(
+                arg.is_some() && arg2.is_some(),
+                "force <off> <hex> [maskhex]"
+            );
             op_code = op::DBG_FORCE;
             let off = parse_u64(arg.unwrap());
             let bytes = match parse_hex(arg2.unwrap()) {
@@ -239,14 +252,21 @@ pub fn run(sock: &str, args: &[String]) -> i32 {
             pre.extend_from_slice(&h.to_le_bytes());
         }
         "break" | "capture" => {
-            need!(a.len() >= 5, "break <task> <off> <len> <eq|ne|lt|le|gt|ge> <val>");
+            need!(
+                a.len() >= 5,
+                "break <task> <off> <len> <eq|ne|lt|le|gt|ge> <val>"
+            );
             let cmps = ["eq", "ne", "lt", "le", "gt", "ge"];
             let cmp = cmps.iter().position(|c| Some(*c) == arg4).map(|i| i as u8);
             let Some(cmp) = cmp else {
                 eprintln!("bad cmp");
                 return 2;
             };
-            op_code = if cmd == "capture" { op::DBG_CAPTURE } else { op::DBG_BREAK };
+            op_code = if cmd == "capture" {
+                op::DBG_CAPTURE
+            } else {
+                op::DBG_BREAK
+            };
             let ti = parse_u32(arg.unwrap());
             let off = parse_u64(arg2.unwrap());
             let bl = parse_u32(arg3.unwrap());
@@ -319,7 +339,11 @@ pub fn run(sock: &str, args: &[String]) -> i32 {
         }
         "breakx" | "capturex" => {
             need!(arg.is_some() && arg2.is_some(), "{} <task> <expr>", cmd);
-            op_code = if cmd == "capturex" { op::DBG_CAPTURE_EXPR } else { op::DBG_BREAK_EXPR };
+            op_code = if cmd == "capturex" {
+                op::DBG_CAPTURE_EXPR
+            } else {
+                op::DBG_BREAK_EXPR
+            };
             let ti = parse_u32(arg.unwrap());
             let ex = arg2.unwrap();
             if ex.len() > 256 {
@@ -451,7 +475,10 @@ pub fn run(sock: &str, args: &[String]) -> i32 {
             pre.extend_from_slice(&parse_u32(arg.unwrap()).to_le_bytes());
         }
         "hist" => {
-            need!(!a.is_empty() && a.len() <= 8, "hist needs 1..8 symbol names");
+            need!(
+                !a.is_empty() && a.len() <= 8,
+                "hist needs 1..8 symbol names"
+            );
             op_code = op::HIST_CONF;
             pre.extend_from_slice(&(a.len() as u32).to_le_bytes());
             for nm in a {

@@ -148,11 +148,11 @@ fn apply_project(o: &mut RunOpts, pos: &mut Vec<String>) -> Option<crate::projec
 
     if pos.is_empty() {
         /* manifest.ui — the WebUI document — is the program truth once
-           the project was opened in the IDE: materialize it
-           (project.fbd.json + stSources .st files) and compile it
-           together with manifest.sources entries not mirrored into
-           stSources via ui.fileMap. A blank ui doc (no pous, no
-           sources) must not shadow the scaffold sources. */
+        the project was opened in the IDE: materialize it
+        (project.fbd.json + stSources .st files) and compile it
+        together with manifest.sources entries not mirrored into
+        stSources via ui.fileMap. A blank ui doc (no pous, no
+        sources) must not shadow the scaffold sources. */
         let (ui_files, covered) = materialize_ui(&proj);
         let mut found = false;
         for f in ui_files {
@@ -188,12 +188,7 @@ fn apply_project(o: &mut RunOpts, pos: &mut Vec<String>) -> Option<crate::projec
     if o.workdir.is_none() {
         o.workdir = Some(proj.build_dir().display().to_string());
     }
-    o.compile_cache_dir = Some(
-        proj.root
-            .join(".tplc")
-            .join("cache")
-            .join("compile"),
-    );
+    o.compile_cache_dir = Some(proj.root.join(".tplc").join("cache").join("compile"));
     if !o.in_explicit && m.image_in != 0 {
         o.in_size = m.image_in;
     }
@@ -355,7 +350,7 @@ fn ensure_package(tools: &Tools, o: &RunOpts, pos: &[String]) -> Result<PathBuf,
     };
     std::fs::create_dir_all(&workdir).map_err(|e| format!("workdir: {e}"))?;
     /* project artifacts carry the project/session name — `app.tplc`
-       made every project's build output indistinguishable. */
+    made every project's build output indistinguishable. */
     let pkg = workdir.join(format!("{}.tplc", o.name));
     let mut cmd = Command::new(&tplcc);
     cmd.arg("build").args(pos).arg("-o").arg(&pkg);
@@ -389,7 +384,12 @@ pub(crate) fn default_image(name: &str) -> String {
 }
 
 /// `tplc-image create` tolerating "already exists": probe with dump.
-pub(crate) fn ensure_image(tools: &Tools, image: &str, in_sz: u32, out_sz: u32) -> Result<bool, String> {
+pub(crate) fn ensure_image(
+    tools: &Tools,
+    image: &str,
+    in_sz: u32,
+    out_sz: u32,
+) -> Result<bool, String> {
     let cli = tools.require("tplc-image")?;
     let st = Command::new(&cli)
         .args(["create", image, &in_sz.to_string(), &out_sz.to_string()])
@@ -445,9 +445,7 @@ pub(crate) fn spawn_rt(
     cwd: Option<&Path>,
 ) -> Result<Child, String> {
     let plc = tools.require("tether-plc")?;
-    let via_runec = wants_ec_privilege(extra)
-        .then(ec_privilege_runec)
-        .flatten();
+    let via_runec = wants_ec_privilege(extra).then(ec_privilege_runec).flatten();
     let mut cmd = match via_runec {
         Some(runec) => {
             let mut c = Command::new(runec);
@@ -456,9 +454,12 @@ pub(crate) fn spawn_rt(
         }
         None => Command::new(&plc),
     };
-    cmd.arg("--image").arg(image)
-        .arg("--package").arg(pkg)
-        .arg("--ctl").arg(ctl);
+    cmd.arg("--image")
+        .arg(image)
+        .arg("--package")
+        .arg(pkg)
+        .arg("--ctl")
+        .arg(ctl);
     cmd.args(extra);
     if let Some(d) = cwd {
         cmd.current_dir(d);
@@ -524,7 +525,10 @@ pub fn cmd_run(tools: &Tools, args: &[String]) -> i32 {
     });
     println!("tplc: running {}", pkg.display());
     println!("  image  {image}");
-    println!("  ctl    {ctl}   (tplc ctl --session {} status · tplc down)", o.name);
+    println!(
+        "  ctl    {ctl}   (tplc ctl --session {} status · tplc down)",
+        o.name
+    );
     println!("  ctrl-c to stop");
     install_run_stop();
     let rc = loop {
@@ -579,8 +583,14 @@ pub fn cmd_sim(tools: &Tools, args: &[String]) -> i32 {
             return 2;
         }
     };
-    let image = o.image.clone().unwrap_or_else(|| default_image(&format!("{}-sim", o.name)));
-    let ctl = o.ctl.clone().unwrap_or_else(|| default_ctl(&format!("{}-sim", o.name)));
+    let image = o
+        .image
+        .clone()
+        .unwrap_or_else(|| default_image(&format!("{}-sim", o.name)));
+    let ctl = o
+        .ctl
+        .clone()
+        .unwrap_or_else(|| default_ctl(&format!("{}-sim", o.name)));
     let _ = std::fs::remove_file(&ctl);
     // sim creates the shm image itself — clear any stale one first
     if let Some(cli) = tools.find("tplc-image") {
@@ -605,13 +615,20 @@ pub fn cmd_sim(tools: &Tools, args: &[String]) -> i32 {
         }
     };
     let mut cmd = Command::new(&sim);
-    cmd.arg("--image").arg(&image)
-        .arg("--package").arg(&pkg)
-        .arg("--steps").arg(steps)
-        .arg("--plc").arg(&plc)
-        .arg("--ctl").arg(&ctl)
-        .arg("--in").arg(o.in_size.to_string())
-        .arg("--out").arg(o.out_size.to_string());
+    cmd.arg("--image")
+        .arg(&image)
+        .arg("--package")
+        .arg(&pkg)
+        .arg("--steps")
+        .arg(steps)
+        .arg("--plc")
+        .arg(&plc)
+        .arg("--ctl")
+        .arg(&ctl)
+        .arg("--in")
+        .arg(o.in_size.to_string())
+        .arg("--out")
+        .arg(o.out_size.to_string());
     for s in &o.shadow {
         cmd.arg("--shadow").arg(s);
     }
@@ -750,8 +767,7 @@ pub fn cmd_dev(tools: &Tools, args: &[String]) -> i32 {
         (Some(p), _) => Some(p),
         (None, false) => None,
         (None, true) => {
-            let cwd =
-                std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             match crate::project::adopt(&cwd) {
                 Ok(p) => {
                     eprintln!(
@@ -807,9 +823,9 @@ pub fn cmd_dev(tools: &Tools, args: &[String]) -> i32 {
                 }
             }
             /* the unified runtime pumps deploy maps in-process — it
-               needs the same simdir/ec wiring serve passes, or key=
-               file transports and post-hoc bus configuration go
-               nowhere in the dev flow */
+            needs the same simdir/ec wiring serve passes, or key=
+            file transports and post-hoc bus configuration go
+            nowhere in the dev flow */
             let rt_simdir = proj
                 .as_ref()
                 .map(|p| p.root.join(".tplc").join("sim"))
@@ -853,11 +869,10 @@ pub fn cmd_dev(tools: &Tools, args: &[String]) -> i32 {
     let mut io_child: Option<Child> = None;
     if d.io && io_upstream.is_none() && runtime_up {
         if let Some(io_bin) = tools.find("tplc-io") {
-            let sock = std::env::temp_dir()
-                .join(format!("tplc-io-dev-{}.sock", std::process::id()));
+            let sock =
+                std::env::temp_dir().join(format!("tplc-io-dev-{}.sock", std::process::id()));
             let mut cmd = Command::new(&io_bin);
-            cmd.arg("--ctl").arg(&ctl)
-                .arg("--uds").arg(&sock);
+            cmd.arg("--ctl").arg(&ctl).arg("--uds").arg(&sock);
             if let Some(pkgs) = &d.packages {
                 cmd.arg("--packages").arg(pkgs);
             }
@@ -883,7 +898,10 @@ pub fn cmd_dev(tools: &Tools, args: &[String]) -> i32 {
         runtime_pid: rt_pid,
         ctl: ctl.clone(),
         image: image.clone(),
-        pkg: pkg.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+        pkg: pkg
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
         io_port: io_upstream
             .as_deref()
             .and_then(|s| s.rsplit(':').next()?.parse().ok())
@@ -910,43 +928,49 @@ pub fn cmd_dev(tools: &Tools, args: &[String]) -> i32 {
     if let Some(io) = &io_upstream {
         println!("  io      {io}");
     }
-    println!("  tplc ctl --session {} status · tplc down --session {}", o.name, o.name);
+    println!(
+        "  tplc ctl --session {} status · tplc down --session {}",
+        o.name, o.name
+    );
 
     let simdir = proj
         .as_ref()
         .map(|p| p.root.join(".tplc").join("sim"))
         .unwrap_or_else(|| std::env::temp_dir().join("tplc-sim"));
-    let rc = crate::serve::serve(tools, &crate::serve::ServeCfg {
-        project_root: std::sync::Arc::new(std::sync::Mutex::new(
-            proj.map(|p| p.root),
-        )),
-        ctl_sock: ctl.clone(),
-        bind: d.bind.clone(),
-        port: d.port,
-        tplcc: tools.find("tplcc"),
-        tplccd: d.tplccd.clone(),
-        tplc_io: io_upstream.clone(),
-        libdirs: if d.libdirs.is_empty() { crate::default_libdirs() } else { d.libdirs.clone() },
-        webui,
-        packages: d.packages.clone(),
-        pkgs_for_io: pkg.iter().map(|p| p.display().to_string()).collect(),
-        spawn_io: d.io && io_upstream.is_none() && runtime_up,
-        io_port_hint: d.io_port,
-        sim: tools.find("tether-plc-sim"),
-        plc: tools.find("tether-plc"),
-        ecpump: tools.find("tplc-ec-pump"),
-        tools: tools.clone(),
-        simdir,
-        buses: std::sync::Arc::new(std::sync::Mutex::new(
-            crate::serve::BusManager::default(),
-        )),
-        /* dev owns the runtime lifecycle itself (spawn/reuse/teardown
-           above) — serve-side auto-rt stays off to avoid two managers. */
-        auto_rt: false,
-        last_pkg: std::sync::Arc::new(std::sync::Mutex::new(None)),
-        deployed_pkg: std::sync::Arc::new(std::sync::Mutex::new(None)),
-        rt: std::sync::Arc::new(std::sync::Mutex::new(crate::serve::RtSup::default())),
-    });
+    let rc = crate::serve::serve(
+        tools,
+        &crate::serve::ServeCfg {
+            project_root: std::sync::Arc::new(std::sync::Mutex::new(proj.map(|p| p.root))),
+            ctl_sock: ctl.clone(),
+            bind: d.bind.clone(),
+            port: d.port,
+            tplcc: tools.find("tplcc"),
+            tplccd: d.tplccd.clone(),
+            tplc_io: io_upstream.clone(),
+            libdirs: if d.libdirs.is_empty() {
+                crate::default_libdirs()
+            } else {
+                d.libdirs.clone()
+            },
+            webui,
+            packages: d.packages.clone(),
+            pkgs_for_io: pkg.iter().map(|p| p.display().to_string()).collect(),
+            spawn_io: d.io && io_upstream.is_none() && runtime_up,
+            io_port_hint: d.io_port,
+            sim: tools.find("tether-plc-sim"),
+            plc: tools.find("tether-plc"),
+            ecpump: tools.find("tplc-ec-pump"),
+            tools: tools.clone(),
+            simdir,
+            buses: std::sync::Arc::new(std::sync::Mutex::new(crate::serve::BusManager::default())),
+            /* dev owns the runtime lifecycle itself (spawn/reuse/teardown
+            above) — serve-side auto-rt stays off to avoid two managers. */
+            auto_rt: false,
+            last_pkg: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            deployed_pkg: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            rt: std::sync::Arc::new(std::sync::Mutex::new(crate::serve::RtSup::default())),
+        },
+    );
 
     // teardown children we spawned
     for pid in spawned_pids {
@@ -972,7 +996,10 @@ pub fn cmd_sessions(_tools: &Tools, _args: &[String]) -> i32 {
         println!("no sessions");
         return 0;
     }
-    println!("{:<12} {:<7} {:<7} {:<22} {}", "name", "pid", "rtpid", "ctl", "http");
+    println!(
+        "{:<12} {:<7} {:<7} {:<22} {}",
+        "name", "pid", "rtpid", "ctl", "http"
+    );
     for s in &all {
         println!(
             "{:<12} {:<7} {:<7} {:<22} {}",
@@ -980,7 +1007,11 @@ pub fn cmd_sessions(_tools: &Tools, _args: &[String]) -> i32 {
             s.pid,
             s.runtime_pid,
             s.ctl,
-            if s.http_port != 0 { s.http_port.to_string() } else { "-".into() }
+            if s.http_port != 0 {
+                s.http_port.to_string()
+            } else {
+                "-".into()
+            }
         );
     }
     0
@@ -988,7 +1019,11 @@ pub fn cmd_sessions(_tools: &Tools, _args: &[String]) -> i32 {
 
 pub fn cmd_down(_tools: &Tools, args: &[String]) -> i32 {
     // tplc down [name]
-    let name = args.iter().find(|a| !a.starts_with('-')).cloned().unwrap_or_default();
+    let name = args
+        .iter()
+        .find(|a| !a.starts_with('-'))
+        .cloned()
+        .unwrap_or_default();
     let s = match session::resolve(&name) {
         Ok(s) => s,
         Err(e) => {

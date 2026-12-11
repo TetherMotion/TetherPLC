@@ -120,11 +120,11 @@ pub(crate) fn print_reply(op_code: u16, pl: &[u8], csv_mode: bool) {
                 let plc_st = r.u32();
                 let master_hb = r.u64();
                 let plc_hb = r.u64();
-                let version = cstr_name(
-                    &pl[40..(40 + PROG_NAME_MAX).min(pl.len())],
-                    PROG_NAME_MAX,
+                let version = cstr_name(&pl[40..(40 + PROG_NAME_MAX).min(pl.len())], PROG_NAME_MAX);
+                println!(
+                    "runtime    {}  proto {}  uptime {} s",
+                    version, proto, uptime
                 );
-                println!("runtime    {}  proto {}  uptime {} s", version, proto, uptime);
                 println!("programs   {} ({} running)", prog_count, running);
                 println!("master_st  {}  hb {}", master_st, master_hb);
                 println!("plc_st     {}  hb {}", plc_st, plc_hb);
@@ -146,7 +146,7 @@ pub(crate) fn print_reply(op_code: u16, pl: &[u8], csv_mode: bool) {
                         );
                     }
                     /* proto v5 rows are 152B; older runtimes send 104B.
-                       Derive the stride from the payload so both parse. */
+                    Derive the stride from the payload so both parse. */
                     let rowbytes = pl.len() - RT_STATUS_SIZE;
                     let stride = if ec_count > 0 && rowbytes % ec_count == 0 {
                         rowbytes / ec_count
@@ -226,14 +226,22 @@ pub(crate) fn print_reply(op_code: u16, pl: &[u8], csv_mode: bool) {
             println!("uuid  {}", hex(&pl[..16.min(pl.len())]));
             if pl.len() >= 48 {
                 println!("layout_hash  {}", hex(&pl[16..48]));
-                println!("layd  {} B{}", pl.len() - 48, if pl.len() > 48 { "" } else { " (none stored)" });
+                println!(
+                    "layd  {} B{}",
+                    pl.len() - 48,
+                    if pl.len() > 48 { "" } else { " (none stored)" }
+                );
             } else {
                 println!("(short payload)");
             }
         }
         o if o == op::PROG_SWAP => {
             if pl.len() == 64 {
-                println!("swap refused: SWAP_RACE\n  live    {}\n  pkg-pre {}", hex(&pl[..32]), hex(&pl[32..]));
+                println!(
+                    "swap refused: SWAP_RACE\n  live    {}\n  pkg-pre {}",
+                    hex(&pl[..32]),
+                    hex(&pl[32..])
+                );
             } else if pl.len() >= 8 {
                 let st = u32::from_le_bytes(pl[0..4].try_into().unwrap());
                 let fe = u32::from_le_bytes(pl[4..8].try_into().unwrap());
@@ -242,13 +250,26 @@ pub(crate) fn print_reply(op_code: u16, pl: &[u8], csv_mode: bool) {
         }
         o if o == op::SHADOW_LOAD || o == op::SHADOW_RESET => {
             if pl.len() == 64 {
-                println!("shadow load refused: SWAP_RACE\n  live    {}\n  pkg-pre {}", hex(&pl[..32]), hex(&pl[32..]));
+                println!(
+                    "shadow load refused: SWAP_RACE\n  live    {}\n  pkg-pre {}",
+                    hex(&pl[..32]),
+                    hex(&pl[32..])
+                );
             } else if o == op::SHADOW_LOAD && pl.len() >= 17 && pl[0] != 0 {
                 println!("shadow loaded  uuid {}", hex(&pl[1..17]));
             } else if pl.len() >= 8 {
                 let st = u32::from_le_bytes(pl[0..4].try_into().unwrap());
                 let fe = u32::from_le_bytes(pl[4..8].try_into().unwrap());
-                println!("{}: out_status={} out_first_error={}", if o == op::SHADOW_LOAD { "shadow load" } else { "shadow reset" }, st, fe);
+                println!(
+                    "{}: out_status={} out_first_error={}",
+                    if o == op::SHADOW_LOAD {
+                        "shadow load"
+                    } else {
+                        "shadow reset"
+                    },
+                    st,
+                    fe
+                );
             }
         }
         o if o == op::SHADOW_LIST => {
@@ -258,13 +279,23 @@ pub(crate) fn print_reply(op_code: u16, pl: &[u8], csv_mode: bool) {
             let ns = if pl.len() >= 4 { r.u32() } else { 0 };
             println!("shadows {}", ns);
             for i in 0..ns as usize {
-                if r.left() < SHADOW_STATUS_SIZE { break; }
+                if r.left() < SHADOW_STATUS_SIZE {
+                    break;
+                }
                 let uuid = &pl[r.o..r.o + 16];
                 let name = cstr_name(&pl[r.o + 16..r.o + 16 + PROG_NAME_MAX], PROG_NAME_MAX);
                 let cycles = u64::from_le_bytes(pl[r.o + 88..r.o + 96].try_into().unwrap());
                 let missed = u64::from_le_bytes(pl[r.o + 96..r.o + 104].try_into().unwrap());
                 let diffs = u64::from_le_bytes(pl[r.o + 104..r.o + 112].try_into().unwrap());
-                println!("  [{}] {:<20}  uuid {}…  cycles {}  missed {}  diffs {}", i, name, hex(&uuid[..4]), cycles, missed, diffs);
+                println!(
+                    "  [{}] {:<20}  uuid {}…  cycles {}  missed {}  diffs {}",
+                    i,
+                    name,
+                    hex(&uuid[..4]),
+                    cycles,
+                    missed,
+                    diffs
+                );
                 r.o += SHADOW_STATUS_SIZE;
             }
         }
@@ -287,8 +318,16 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                 let diffs = u64::from_le_bytes(pl[104..112].try_into().unwrap());
                 let last_diff = u64::from_le_bytes(pl[112..120].try_into().unwrap());
                 let runs = u64::from_le_bytes(pl[120..128].try_into().unwrap());
-                println!("shadow     {}  state {}  uuid {}…", name, state, hex(&pl[0..4]));
-                println!("cycles     {}  missed {}  diffs {}  last_diff c{}  task_runs {}", cycles, missed, diffs, last_diff, runs);
+                println!(
+                    "shadow     {}  state {}  uuid {}…",
+                    name,
+                    state,
+                    hex(&pl[0..4])
+                );
+                println!(
+                    "cycles     {}  missed {}  diffs {}  last_diff c{}  task_runs {}",
+                    cycles, missed, diffs, last_diff, runs
+                );
             } else {
                 println!("(short payload)");
             }
@@ -299,13 +338,22 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
             println!("diffs {}", nd);
             // TplcCtlShadowDiff: cycle u64, img_off u64, len u32, active[32], shadow[32] = 88
             for _ in 0..nd {
-                if r.left() < 88 { break; }
+                if r.left() < 88 {
+                    break;
+                }
                 let cycle = r.u64();
                 let off = r.u64();
                 let len = r.u32() as usize;
                 let act = r.bytes(32);
                 let shd = r.bytes(32);
-                println!("  c{:<6} img+0x{:02x} len {}  act {}  shd {}", cycle, off, len, hex(&act[..len.min(32)]), hex(&shd[..len.min(32)]));
+                println!(
+                    "  c{:<6} img+0x{:02x} len {}  act {}  shd {}",
+                    cycle,
+                    off,
+                    len,
+                    hex(&act[..len.min(32)]),
+                    hex(&shd[..len.min(32)])
+                );
             }
         }
         o if o == op::SHADOW_PROMOTE => {
@@ -316,8 +364,18 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
         }
         o if o == op::SHADOW_IMAGE || o == op::DBG_READ => {
             for (i, b) in pl.iter().enumerate() {
-                if i % 16 == 0 { print!("{:08x}  ", i); }
-                print!("{}{}", format!("{b:02x}"), if i % 16 == 15 || i == pl.len() - 1 { "\n" } else { " " });
+                if i % 16 == 0 {
+                    print!("{:08x}  ", i);
+                }
+                print!(
+                    "{}{}",
+                    format!("{b:02x}"),
+                    if i % 16 == 15 || i == pl.len() - 1 {
+                        "\n"
+                    } else {
+                        " "
+                    }
+                );
             }
         }
         o if o == op::IMAGE_STATS => {
@@ -336,8 +394,12 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                 println!("out size {} writes {} retries {}", out_sz, out_w, out_r);
             }
         }
-        o if o == op::PROG_START || o == op::PROG_STOP || o == op::PROG_KILL
-            || o == op::PROG_RESET || o == op::PROG_UNLOAD || o == op::PROG_PREPARE =>
+        o if o == op::PROG_START
+            || o == op::PROG_STOP
+            || o == op::PROG_KILL
+            || o == op::PROG_RESET
+            || o == op::PROG_UNLOAD
+            || o == op::PROG_PREPARE =>
         {
             if pl.len() >= 2 {
                 println!("state {} -> {}", pl[0], pl[1]);
@@ -348,7 +410,9 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
             let n = if pl.len() >= 4 { r.u32() } else { 0 };
             println!("packages {}", n);
             for _ in 0..n {
-                if r.left() < 24 { break; }
+                if r.left() < 24 {
+                    break;
+                }
                 let u = r.bytes(16);
                 let sz = r.u64();
                 println!("  uuid {}  {} B", hex(u), sz);
@@ -358,12 +422,16 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
             let mut r = Rd::new(pl);
             let n = if pl.len() >= 4 { r.u32() } else { 0 };
             for _ in 0..n {
-                if r.left() < 16 { break; }
+                if r.left() < 16 {
+                    break;
+                }
                 let u0 = r.u8();
                 r.skip(15);
                 let nl = r.u16() as usize;
                 let name = String::from_utf8_lossy(r.bytes(nl)).into_owned();
-                if r.left() < 4 { break; }
+                if r.left() < 4 {
+                    break;
+                }
                 let state = r.bytes(4)[3];
                 println!("uuid {:02x}… {} state {}", u0, name, state);
             }
@@ -381,7 +449,10 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                 let off = u64::from_le_bytes(pl[28..36].try_into().unwrap());
                 let sz = u32::from_le_bytes(pl[36..40].try_into().unwrap());
                 println!("uuid  {}", hex(&pl[..16]));
-                println!("sym {}  kind {} flags {:02x} region {} access {:02x}", sym, kind, flags, region, access);
+                println!(
+                    "sym {}  kind {} flags {:02x} region {} access {:02x}",
+                    sym, kind, flags, region, access
+                );
                 println!("type {}  off {}  size {}", tr, off, sz);
             }
         }
@@ -394,7 +465,10 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                 let rl = u64::from_le_bytes(pl[32..40].try_into().unwrap());
                 let sc = u32::from_le_bytes(pl[40..44].try_into().unwrap());
                 println!("uuid  {}", hex(&pl[..16]));
-                println!("blob {} B  retain off {} len {}  symbols {}", bs, ro, rl, sc);
+                println!(
+                    "blob {} B  retain off {} len {}  symbols {}",
+                    bs, ro, rl, sc
+                );
             }
         }
         o if o == op::DBG_FORCE => {
@@ -403,7 +477,10 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                 println!("forced handle {}", h);
             }
         }
-        o if o == op::DBG_BREAK || o == op::DBG_CAPTURE || o == op::DBG_BREAK_EXPR || o == op::DBG_CAPTURE_EXPR
+        o if o == op::DBG_BREAK
+            || o == op::DBG_CAPTURE
+            || o == op::DBG_BREAK_EXPR
+            || o == op::DBG_CAPTURE_EXPR
             || o == op::DBG_WATCH_ADD =>
         {
             if pl.len() >= 4 {
@@ -417,7 +494,9 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
             let n = if pl.len() >= 4 { r.u32() } else { 0 };
             println!("breaks {}", n);
             for _ in 0..n {
-                if r.left() < 40 { break; }
+                if r.left() < 40 {
+                    break;
+                }
                 let h = r.u32();
                 let tix = r.u32();
                 let off = r.u64();
@@ -442,19 +521,43 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                 let stale_s = if stale != 0 { " stale" } else { "" };
                 if c == 0xFF {
                     if etext.is_empty() {
-                        println!("  h{}{}{} task {}  expr  hits {}", h, cap_s, stale_s, tix, hits);
+                        println!(
+                            "  h{}{}{} task {}  expr  hits {}",
+                            h, cap_s, stale_s, tix, hits
+                        );
                     } else {
-                        println!("  h{}{}{} task {}  expr `{}`  hits {}", h, cap_s, stale_s, tix, etext, hits);
+                        println!(
+                            "  h{}{}{} task {}  expr `{}`  hits {}",
+                            h, cap_s, stale_s, tix, etext, hits
+                        );
                     }
                 } else {
-                    println!("  h{}{}{} task {}  blob[{}..{}] {} {}  hits {}", h, cap_s, stale_s, tix, off, off + l as u64, cmps[(c.min(5)) as usize], val, hits);
+                    println!(
+                        "  h{}{}{} task {}  blob[{}..{}] {} {}  hits {}",
+                        h,
+                        cap_s,
+                        stale_s,
+                        tix,
+                        off,
+                        off + l as u64,
+                        cmps[(c.min(5)) as usize],
+                        val,
+                        hits
+                    );
                 }
             }
         }
         o if o == op::DBG_STATE_DIFF => {
             let kinds = ["copy", "xform", "init", "drop", "deny", "alias"];
             let sevs = ["info", "degraded", "deny"];
-            let tids = ["", "intwiden", "uintwiden", "realwiden", "strtrunc", "arraygrow"];
+            let tids = [
+                "",
+                "intwiden",
+                "uintwiden",
+                "realwiden",
+                "strtrunc",
+                "arraygrow",
+            ];
             if pl.len() < 8 {
                 println!("malformed");
             } else {
@@ -462,9 +565,16 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                 let mst = pl[1];
                 let n = u32::from_le_bytes(pl[4..8].try_into().unwrap());
                 let mut q = Rd::new(&pl[8..]);
-                println!("state-diff  {}  mig_status {}  rules {}", if same != 0 { "same-layout" } else { "migrated" }, mst, n);
+                println!(
+                    "state-diff  {}  mig_status {}  rules {}",
+                    if same != 0 { "same-layout" } else { "migrated" },
+                    mst,
+                    n
+                );
                 for _ in 0..n {
-                    if q.left() < 60 { break; }
+                    if q.left() < 60 {
+                        break;
+                    }
                     // wire: kind u8 sev u8 tid u16 aux u32 old_off u64
                     //       old_len u32 pad u32 new_off u64 new_len u32
                     //       pad u32 old_vl u8 new_vl u8 pad u16
@@ -485,16 +595,24 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                     let ov = q.bytes(8);
                     let nv = q.bytes(8);
                     let ol2 = q.u16() as usize;
-                    if ol2 > 127 || q.left() < ol2 { break; }
+                    if ol2 > 127 || q.left() < ol2 {
+                        break;
+                    }
                     let on = String::from_utf8_lossy(q.bytes(ol2)).into_owned();
                     let nl2 = q.u16() as usize;
-                    if nl2 > 127 || q.left() < nl2 { break; }
+                    if nl2 > 127 || q.left() < nl2 {
+                        break;
+                    }
                     let nn = String::from_utf8_lossy(q.bytes(nl2)).into_owned();
                     println!(
                         "  {:<6} sev={:<8} {:<9} {}[{}:{}] -> {}[{}:{}]",
                         kinds[(kind.min(5)) as usize],
                         sevs[(sev.min(2)) as usize],
-                        if (tid as usize) <= 5 { tids[tid as usize] } else { "tid?" },
+                        if (tid as usize) <= 5 {
+                            tids[tid as usize]
+                        } else {
+                            "tid?"
+                        },
                         if ol2 > 0 { on.as_str() } else { "-" },
                         ooff,
                         olen,
@@ -550,7 +668,20 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                 let ty = pl[0];
                 let acc = pl[1];
                 let l = u16::from_le_bytes([pl[2], pl[3]]) as usize;
-                println!("type {}  access {}  len {}", if (ty as usize) < 7 { tn[ty as usize] } else { "?" }, if (acc as usize) < 3 { an[acc as usize] } else { "?" }, l);
+                println!(
+                    "type {}  access {}  len {}",
+                    if (ty as usize) < 7 {
+                        tn[ty as usize]
+                    } else {
+                        "?"
+                    },
+                    if (acc as usize) < 3 {
+                        an[acc as usize]
+                    } else {
+                        "?"
+                    },
+                    l
+                );
                 let l = l.min(pl.len() - 4);
                 if ty == 5 {
                     println!("{}", String::from_utf8_lossy(&pl[4..4 + l]));
@@ -574,20 +705,42 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                 let n = r.u32();
                 println!("od {} entries", n);
                 for _ in 0..n {
-                    if r.left() < 8 { break; }
+                    if r.left() < 8 {
+                        break;
+                    }
                     let idx = r.u16();
                     let sub = r.u8();
                     let acc = r.u8();
                     let ol = r.u16() as usize;
                     let nl = r.u16() as usize;
-                    if r.left() < nl { break; }
+                    if r.left() < nl {
+                        break;
+                    }
                     let name = String::from_utf8_lossy(r.bytes(nl)).into_owned();
-                    println!("  0x{:04x}/{}  {:<2}  {:>5} B  {}", idx, sub, if (acc as usize) < 3 { an[acc as usize] } else { "?" }, ol, name);
+                    println!(
+                        "  0x{:04x}/{}  {:<2}  {:>5} B  {}",
+                        idx,
+                        sub,
+                        if (acc as usize) < 3 {
+                            an[acc as usize]
+                        } else {
+                            "?"
+                        },
+                        ol,
+                        name
+                    );
                 }
             }
         }
         o if o == op::OD_WRITE => {
-            println!("{}", if pl.first().copied().unwrap_or(0) != 0 { "ok" } else { "rejected" });
+            println!(
+                "{}",
+                if pl.first().copied().unwrap_or(0) != 0 {
+                    "ok"
+                } else {
+                    "rejected"
+                }
+            );
         }
         o if o == op::DBG_FIELDS => {
             if pl.len() < 4 {
@@ -597,7 +750,9 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                 let n = r.u32();
                 println!("fields {}", n);
                 for _ in 0..n {
-                    if r.left() < 25 { break; }
+                    if r.left() < 25 {
+                        break;
+                    }
                     let fo = r.u64();
                     let fs = r.u64();
                     let tr = r.u32();
@@ -606,9 +761,14 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                     let reg = r.u8();
                     let acc = r.u8();
                     let nl = r.u8() as usize;
-                    if r.left() < nl { break; }
+                    if r.left() < nl {
+                        break;
+                    }
                     let name = String::from_utf8_lossy(r.bytes(nl)).into_owned();
-                    println!("  [{:>4}] {:>4} B  t{:<4} k{} f{:02x} r{} a{:02x}  {}", fo, fs, tr, kind, fl, reg, acc, name);
+                    println!(
+                        "  [{:>4}] {:>4} B  t{:<4} k{} f{:02x} r{} a{:02x}  {}",
+                        fo, fs, tr, kind, fl, reg, acc, name
+                    );
                 }
             }
         }
@@ -617,12 +777,20 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
             let n = if pl.len() >= 4 { r.u32() } else { 0 };
             println!("forces {}", n);
             for _ in 0..n {
-                if r.left() < 16 { break; }
+                if r.left() < 16 {
+                    break;
+                }
                 let h = r.u32();
                 let off = r.u64();
                 let l = r.u32() as usize;
                 let data = r.bytes(l.min(r.left()));
-                print!("  handle {}  off {}  {} B  {}", h, off, l, hex(&data[..data.len().min(16)]));
+                print!(
+                    "  handle {}  off {}  {} B  {}",
+                    h,
+                    off,
+                    l,
+                    hex(&data[..data.len().min(16)])
+                );
                 // mask bytes follow when present
                 if r.left() >= l {
                     let mask = r.bytes(l);
@@ -645,8 +813,19 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                 let fl = u32::from_le_bytes(pl[4..8].try_into().unwrap());
                 let wr = u64::from_le_bytes(pl[8..16].try_into().unwrap());
                 let av = u64::from_le_bytes(pl[16..24].try_into().unwrap());
-                let fl2 = if pl.len() >= 28 { u32::from_le_bytes(pl[24..28].try_into().unwrap()) } else { 0 };
-                println!("trace  ch {}  frame {} B  written {}  avail {}{}", nch, fl, wr, av, if fl2 & 1 != 0 { "  FROZEN" } else { "" });
+                let fl2 = if pl.len() >= 28 {
+                    u32::from_le_bytes(pl[24..28].try_into().unwrap())
+                } else {
+                    0
+                };
+                println!(
+                    "trace  ch {}  frame {} B  written {}  avail {}{}",
+                    nch,
+                    fl,
+                    wr,
+                    av,
+                    if fl2 & 1 != 0 { "  FROZEN" } else { "" }
+                );
             }
         }
         o if o == op::TRACE_READ => {
@@ -667,7 +846,9 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                     println!("first seq {}  frames {}  frame {} B", first, n, fl);
                 }
                 for _ in 0..n {
-                    if q.len() < 16 + fl { break; }
+                    if q.len() < 16 + fl {
+                        break;
+                    }
                     let s = u64::from_le_bytes(q[0..8].try_into().unwrap());
                     let ts = u64::from_le_bytes(q[8..16].try_into().unwrap());
                     q = &q[16..];
@@ -702,9 +883,13 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                 let n = r.u32();
                 println!("channels {}", n);
                 for _ in 0..n {
-                    if r.left() < 2 { break; }
+                    if r.left() < 2 {
+                        break;
+                    }
                     let nl = r.u16() as usize;
-                    if r.left() < nl + 12 { break; }
+                    if r.left() < nl + 12 {
+                        break;
+                    }
                     let name = String::from_utf8_lossy(r.bytes(nl)).into_owned();
                     let off = r.u64();
                     let len = r.u32();
@@ -718,10 +903,21 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                 let n = r.u32();
                 println!("watch items {}", n);
                 for i in 0..n {
-                    if r.left() < 4 { break; }
+                    if r.left() < 4 {
+                        break;
+                    }
                     let l = r.u32() as usize;
                     let data = r.bytes(l.min(r.left()));
-                    print!("  [{}] {} B  {}", i, l, if l == 0 { "(stale)".to_string() } else { String::new() });
+                    print!(
+                        "  [{}] {} B  {}",
+                        i,
+                        l,
+                        if l == 0 {
+                            "(stale)".to_string()
+                        } else {
+                            String::new()
+                        }
+                    );
                     for b in data {
                         print!("{:02x}", b);
                     }
@@ -735,13 +931,22 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                 let n = r.u32();
                 println!("watches {}", n);
                 for _ in 0..n {
-                    if r.left() < 16 { break; }
+                    if r.left() < 16 {
+                        break;
+                    }
                     let h = r.u32();
                     let ni = r.u32();
                     let hz = r.u32();
                     let tl = r.u32();
                     let nst = if r.left() >= 4 { r.u32() } else { 0 };
-                    println!("  h{}  items {}  {} B  stream {} Hz{}", h, ni, tl, hz, if nst != 0 { "  STALE" } else { "" });
+                    println!(
+                        "  h{}  items {}  {} B  stream {} Hz{}",
+                        h,
+                        ni,
+                        tl,
+                        hz,
+                        if nst != 0 { "  STALE" } else { "" }
+                    );
                 }
             }
         }
@@ -759,47 +964,69 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                 let mut r = Rd::new(pl);
                 let n = r.u32();
                 for _ in 0..n {
-                    if r.left() < 2 { break; }
+                    if r.left() < 2 {
+                        break;
+                    }
                     let sl = r.u16() as usize;
-                    if r.left() < sl { break; }
+                    if r.left() < sl {
+                        break;
+                    }
                     println!("{}", String::from_utf8_lossy(r.bytes(sl)));
                 }
             }
         }
-        o if o == op::EVTLOG_LIST || o == op::EVTLOG_QUERY || o == op::EVTLOG_HISTORY || o == op::EVTLOG_STATS => {
+        o if o == op::EVTLOG_LIST
+            || o == op::EVTLOG_QUERY
+            || o == op::EVTLOG_HISTORY
+            || o == op::EVTLOG_STATS =>
+        {
             let sevnames = ["verbose", "info", "warning", "error", "critical"];
             let stnames = ["?", "raised", "cleared", "confirmed"];
             let mut r = Rd::new(pl);
             let mut base = 0u32;
             match o {
                 x if x == op::EVTLOG_LIST => {
-                    if pl.len() < 8 { println!("(short payload)"); return; }
+                    if pl.len() < 8 {
+                        println!("(short payload)");
+                        return;
+                    }
                     let live = r.u32();
                     base = r.u32();
                     println!("live {}  shown {}", live, base);
                 }
                 x if x == op::EVTLOG_HISTORY => {
-                    if pl.len() < 4 { println!("(short payload)"); return; }
+                    if pl.len() < 4 {
+                        println!("(short payload)");
+                        return;
+                    }
                     base = r.u32();
                 }
                 x if x == op::EVTLOG_QUERY => {
                     base = 1;
                 }
                 x if x == op::EVTLOG_STATS => {
-                    if pl.len() < 24 { println!("(short payload)"); return; }
+                    if pl.len() < 24 {
+                        println!("(short payload)");
+                        return;
+                    }
                     let lv = r.u32();
                     let ra = r.u32();
                     let cl = r.u32();
                     let cf = r.u32();
                     let dr = r.u32();
-                    println!("live {}  raised {}  cleared {}  confirmed {}  dropped {}", lv, ra, cl, cf, dr);
+                    println!(
+                        "live {}  raised {}  cleared {}  confirmed {}  dropped {}",
+                        lv, ra, cl, cf, dr
+                    );
                     return;
                 }
                 _ => {}
             }
             for _ in 0..base {
                 if o == op::EVTLOG_HISTORY {
-                    if r.left() < 33 { break; }
+                    if r.left() < 33 {
+                        break;
+                    }
                     let ts = r.u64();
                     let jid = r.u32();
                     let ec = r.u32();
@@ -807,13 +1034,26 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                     let sv = r.u32();
                     let st = r.u32();
                     let tl = r.u8() as usize;
-                    if r.left() < tl { break; }
+                    if r.left() < tl {
+                        break;
+                    }
                     let tb = String::from_utf8_lossy(r.bytes(tl)).into_owned();
-                    println!("  #{}  {:<9} sev={:<8} id={} cls={} evt={}  {}", ts / 1_000_000_000, stnames.get(st as usize).copied().unwrap_or("?"), sevnames.get(sv as usize).copied().unwrap_or("?"), jid, ec, ei, tb);
+                    println!(
+                        "  #{}  {:<9} sev={:<8} id={} cls={} evt={}  {}",
+                        ts / 1_000_000_000,
+                        stnames.get(st as usize).copied().unwrap_or("?"),
+                        sevnames.get(sv as usize).copied().unwrap_or("?"),
+                        jid,
+                        ec,
+                        ei,
+                        tb
+                    );
                 } else {
                     // wire (ev_write_info): u32 id + 5xu32 + 3xu64 +
                     // u8 len + text = 49+len
-                    if r.left() < 49 { break; }
+                    if r.left() < 49 {
+                        break;
+                    }
                     let jid = r.u32();
                     let ec = r.u32();
                     let ei = r.u32();
@@ -824,7 +1064,9 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                     let cn = r.u64();
                     let fn_ = r.u64();
                     let tl = r.u8() as usize;
-                    if r.left() < tl { break; }
+                    if r.left() < tl {
+                        break;
+                    }
                     let tb = String::from_utf8_lossy(r.bytes(tl)).into_owned();
                     println!("  #{:<3} {:<9} sev={:<8} cls={} evt={} args={}  raised={} cleared={} confirmed={}  {}", jid, stnames.get(st as usize).copied().unwrap_or("?"), sevnames.get(sv as usize).copied().unwrap_or("?"), ec, ei, ar, rn / 1_000_000_000, cn / 1_000_000_000, fn_ / 1_000_000_000, tb);
                 }
@@ -837,7 +1079,9 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                 let n = r.u32();
                 println!("mqtt {} connections", n);
                 for _ in 0..n {
-                    if r.left() < 28 { break; }
+                    if r.left() < 28 {
+                        break;
+                    }
                     let handle = r.u32();
                     let state = r.u32();
                     let jcount = r.u32();
@@ -847,7 +1091,10 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                     let mv = r.u32();
                     let host = r.str();
                     let cid = r.str();
-                    println!("  h{} state={} journal={} port={} transport={} tls={} mqttv{}  {} ({})", handle, state, jcount, port, transport, tls, mv, host, cid);
+                    println!(
+                        "  h{} state={} journal={} port={} transport={} tls={} mqttv{}  {} ({})",
+                        handle, state, jcount, port, transport, tls, mv, host, cid
+                    );
                 }
             }
         }
@@ -859,7 +1106,9 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                 let mut r = Rd::new(&pl[8..]);
                 println!("journal total={} shown={}", total, n);
                 for _ in 0..n {
-                    if r.left() < 24 { break; }
+                    if r.left() < 24 {
+                        break;
+                    }
                     let ts = r.u64();
                     let qos = r.u32();
                     let retain = r.u32();
@@ -867,7 +1116,16 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
                     let topic = r.str();
                     let plen = r.u32() as usize;
                     let payload = r.bytes(plen.min(r.left()));
-                    println!("  t{} qos={} retain={} id={} {}  {}B {}", ts, qos, retain, msgid, topic, plen, String::from_utf8_lossy(payload));
+                    println!(
+                        "  t{} qos={} retain={} id={} {}  {}B {}",
+                        ts,
+                        qos,
+                        retain,
+                        msgid,
+                        topic,
+                        plen,
+                        String::from_utf8_lossy(payload)
+                    );
                 }
             }
         }
@@ -879,10 +1137,18 @@ pub(crate) fn print_reply_fallback(op_code: u16, pl: &[u8], csv_mode: bool) {
             // unknown/ack-only replies: hexdump small payloads
             if !pl.is_empty() {
                 for (i, b) in pl.iter().enumerate().take(256) {
-                    if i % 16 == 0 { print!("{:08x}  ", i); }
-                    print!("{}{}", format!("{b:02x}"), if i % 16 == 15 { "\n" } else { " " });
+                    if i % 16 == 0 {
+                        print!("{:08x}  ", i);
+                    }
+                    print!(
+                        "{}{}",
+                        format!("{b:02x}"),
+                        if i % 16 == 15 { "\n" } else { " " }
+                    );
                 }
-                if pl.len() > 16 { println!(); }
+                if pl.len() > 16 {
+                    println!();
+                }
             }
         }
     }
