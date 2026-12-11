@@ -93,13 +93,18 @@ swap injects no measurable pause, watchdog trip+escalation verified.
 | in-process scan-aligned EtherCAT master: `LogicalBusMaster` in Tether (whole-bus logical addressing, one single-LRW-frame exchange per cycle, externally paced), pump thread inside `tether-plc` (one whole-block seqlock `%Q`/`%I` copy per PLC iteration, no files in the data path, no orphan pumps), `.state` v1 wire-health artifact | hardware-verified on EK1100 + 2×EL2004: SII deep scan, logical map, FMMU programming, OP transition, program output `0x05` → EL2004 channel LEDs 1+3 end-to-end, errors 0 | **green on real hardware**; serve/bridge deploy-flow integration green over UDP emulation (`ec_inprocess_udp_e2e`, `ec_serve_inprocess_e2e`) — raw-NIC deploy-flow verification environment-gated (spec: `docs/plc/ec-inprocess-master.md`) |
 | multiple EtherCAT buses: per-bus simdir + `pdo=<bus>/<endpoint>` qualification, bridge catalog aggregation, `tplc serve` bus management (`bus_*` meta-ops, `buses.json` — cyclic pumping is PLC-owned in-process for raw+udp, serve persists the `enabled` lifecycle bit), WebUI bus cards | `ec_multi_bus_e2e` (two slave chains + two pumps, cross-bus DI→DO both directions through the PLC); `ec_serve_multi_bus_e2e` (save/start/list/scan/stop/delete lifecycle, in-process ownership reporting, scan-dir namespacing, buses.json autostart, `--bus` CLI seeding); `ec_serve_inprocess_e2e` (full IDE deploy path through ws meta-ops, data cycle, stop-freezes-pumping lifecycle); `serve::buses` cargo unit tests; `plc-ide.test.ts` multi-bus cases | green over UDP slave-chain emulation — raw multi-NIC is the same simdir layout on `--iface`, environment-gated like single-bus scans |
 
-## Monolithic runtime (static executable, in-process everything)
+## Monolithic runtime (in-process everything, hot-swap capable)
 
-Architecture migration in progress: the production target is a single
-statically linked executable per program — no program `.so`, no
-`dlopen`, no helper processes, no `libtether_*` runtime dependencies.
-Legacy dynamic mode (package + helper daemons) remains the serve/run
-default until the monolith reaches parity.
+The monolithic architecture is the universal runtime shape: protocol
+engines, EtherCAT pumps, and deploy-map file transports are threads
+inside `tether-plc` in every mode — no per-protocol helper processes
+anywhere. Program logic hot-swaps in-process with zero scan
+interruption (swap generations are ordinary dlopened modules even in
+statically self-contained `.tplx` monoliths; process replacement with
+freeze/resume + rollback is reserved for runtime/engine upgrades).
+`.tplx` monoliths — one executable per program, embedded boot project,
+bootgen lineage recovery — are the production single-artifact form;
+serve/run/dev boot packages into the same universal runtime.
 
 | criterion | covering test | status |
 |---|---|---|

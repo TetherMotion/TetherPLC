@@ -806,7 +806,24 @@ pub fn cmd_dev(tools: &Tools, args: &[String]) -> i32 {
                     return 1;
                 }
             }
-            match spawn_rt(tools, &image, pkg, &ctl, &o.plc_args, None) {
+            /* the unified runtime pumps deploy maps in-process — it
+               needs the same simdir/ec wiring serve passes, or key=
+               file transports and post-hoc bus configuration go
+               nowhere in the dev flow */
+            let rt_simdir = proj
+                .as_ref()
+                .map(|p| p.root.join(".tplc").join("sim"))
+                .unwrap_or_else(|| std::env::temp_dir().join("tplc-sim"));
+            let mut rt_args: Vec<String> = vec![
+                "--simdir".into(),
+                rt_simdir.to_string_lossy().into_owned(),
+                "--ec-buses".into(),
+                rt_simdir.join("buses.json").to_string_lossy().into_owned(),
+                "--ec-map".into(),
+                rt_simdir.join("deploy.map").to_string_lossy().into_owned(),
+            ];
+            rt_args.extend(o.plc_args.iter().cloned());
+            match spawn_rt(tools, &image, pkg, &ctl, &rt_args, None) {
                 Ok(mut c) => {
                     rt_pid = c.id();
                     spawned_pids.push(c.id());

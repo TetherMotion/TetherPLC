@@ -41,15 +41,12 @@ Two halves:
   DEPLOY_MAP/I/O bindings), not a newer undeployed automatic build.
   Exponential backoff, 30 s hung-kill. `--auto-rt`/`--no-auto-rt` and
   `TPLC_NO_AUTO_RT=1` override; `tplc dev` keeps its own lifecycle.
-  When the boot package carries a DEPLOY_MAP section (0x31), the
-  supervisor spawns **`tether-plc-bridge --plc tether-plc`** instead:
-  the bridge owns the image (created at the map's declared sizes,
-  clamped ≥1 B), pumps image↔`<simdir>` transports, and supervises
-  the plc child — without it `pdo=`/`key=` bindings go nowhere.
-  Deploy-map drift after a successful `PROG_START` restarts the
-  child (hash-compared, so logic-only redeploys don't bounce);
-  bridge children that die <10 s after spawn ×3 fall back to plain
-  `tether-plc`.
+  The supervisor spawns the runtime **directly** (no bridge): when
+  the boot package carries a DEPLOY_MAP section (0x31), the runtime
+  pumps image↔`<simdir>` transports with in-process threads, and
+  serve owns the image lifecycle. Deploy-map drift after a
+  successful `PROG_START` restarts the child (hash-compared, so
+  logic-only redeploys don't bounce).
 - **`runtime/` + `include/tplc/` + `tests/`** — C/C++20. `tether-plc`
   is the realtime runtime executable; `tether-plc-sim` is the
   deterministic step replay used by tests; `tether-plc-bridge` joins

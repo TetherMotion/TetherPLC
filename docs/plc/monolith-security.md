@@ -21,10 +21,12 @@ The scan process was **network-incapable by construction**: even
 attacker-controlled generated code could not open a network socket,
 because seccomp killed the process on any non-UDS `socket()`.
 
-Monolithic mode:
+Monolithic mode — which is now the universal runtime shape, not a
+`.tplx`-only special case; `tether-plc` runs engines in-process in
+every mode:
 
 ```
-machine.tplx (one process, engines are threads inside it)
+tether-plc / machine.tplx (one process, engines are threads inside it)
   ├─ generated program code + service shims
   ├─ netd/mqttd/modbusd/sockd/uaad engine threads
   └─ cyclic EtherCAT pumps
