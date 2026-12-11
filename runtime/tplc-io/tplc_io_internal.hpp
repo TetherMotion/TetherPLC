@@ -164,7 +164,7 @@ extern uint64_t g_fnId;
 extern uint64_t g_sigId;
 
 SignalEntry sig(const char* name, const char* desc, ValueType t,
-                ReadFn rd);
+                ReadFn rd, const char* group = "plc");
 
 /* ---- program status + PLC field extraction ----------------------- */
 struct PlcField {
@@ -177,6 +177,50 @@ struct PlcField {
 bool progStatus(TplcCtlProgStatus& ps,
                 std::vector<uint8_t>& raw);
 std::vector<PlcField> fetchPlcFields();
+
+/* ---- runtime status + in-process EtherCAT pump health -------------
+ * RT_STATUS (proto v3+) aggregates per-bus TplcCtlEcBusStatus rows —
+ * the only master-health surface a PLC backend has (there is no
+ * machine.cia402 snapshot here). Cached like progStatus. */
+struct EcBusRow {
+    std::string name;
+    bool     running = false;
+    bool     link = false;
+    bool     inprocess = false;
+    uint32_t endpoints = 0;
+    uint32_t slaves = 0;
+    uint64_t cycles = 0;
+    uint64_t errors = 0;
+    uint64_t lastCycleUnixMs = 0;
+    uint64_t stallEvents = 0;
+    uint64_t stallGapLastNs = 0;
+    uint64_t stallGapMaxNs = 0;
+    uint64_t drainedFrames = 0;
+    uint32_t consecutiveTimeouts = 0;
+    uint32_t timeoutErrors = 0;
+    uint32_t wkcErrors = 0;
+    uint32_t rttNsMax = 0;
+};
+
+struct EcAggregate {
+    uint32_t buses = 0;
+    uint32_t running = 0;
+    uint32_t linked = 0;
+    uint32_t slaves = 0;
+    uint32_t endpoints = 0;
+    uint32_t wkcErrors = 0;
+    uint64_t cycles = 0;
+    uint64_t errors = 0;
+    uint64_t stalls = 0;
+    /* age of the freshest bus exchange; UINT64_MAX when no bus has
+       ever completed a cycle                                        */
+    uint64_t lastCycleAgeMs = UINT64_MAX;
+};
+
+bool rtStatus(TplcCtlRtStatus& rs);
+/* snapshot copy — safe to call from signal readFns on any thread */
+std::vector<EcBusRow> ecBusRows();
+EcAggregate ecAggregate();
 
 template <typename T, typename F>
 ReadFn scalarRd(F proj) {

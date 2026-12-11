@@ -37,16 +37,131 @@ bool progStatus(TplcCtlProgStatus& ps,
 uint64_t g_sigId = 200;
 
 SignalEntry sig(const char* name, const char* desc, ValueType t,
-                ReadFn rd) {
+                ReadFn rd, const char* group) {
     SignalEntry e;
     e.id = g_sigId++;
     e.name = name;
     e.description = desc;
-    e.group = "plc";
+    e.group = group;
     e.valueType = t;
     e.readFn = std::move(rd);
     assignSchema(e);
     return e;
+}
+
+/* ---- RT_STATUS + EC bus rows ---------------------------------------
+ * Same 20 ms cache discipline as progStatus; the parsed bus rows are
+ * rebuilt on each refresh so readers always see one consistent set. */
+
+static std::mutex g_rtMu;
+static uint64_t g_rtTs = 0;
+static TplcCtlRtStatus g_rt{};
+static bool g_rtOk = false;
+static std::vector<EcBusRow> g_ecRows;
+
+static uint64_t unixMs() {
+    return nowUs() / 1000;
+}
+
+static void parseEcRows(const std::vector<uint8_t>& raw) {
+    g_ecRows.clear();
+    if (raw.size() < sizeof(TplcCtlRtStatus)) return;
+    const uint32_t n = g_rt.ec_bus_count;
+    if (!n) return;
+    const size_t rowbytes = raw.size() - sizeof(TplcCtlRtStatus);
+    /* proto v5 rows are 152 B; older runtimes send 104 B — derive the
+       stride so both parse (mirrors ctl print.rs) */
+    const size_t stride = rowbytes % n == 0 ? rowbytes / n : 0;
+    if (stride < 104) return;
+    const uint8_t* rows = raw.data() + sizeof(TplcCtlRtStatus);
+    for (uint32_t i = 0; i < n; i++) {
+        TplcCtlEcBusStatus es{};
+        memcpy(&es, rows + (size_t)i * stride,
+               std::min(stride, sizeof es));
+        EcBusRow r;
+        r.name.assign((const char*)es.name,
+                      strnlen((const char*)es.name, sizeof es.name));
+        r.running = es.running != 0;
+        r.link = es.link != 0;
+        r.inprocess = es.inprocess != 0;
+        r.endpoints = es.endpoint_count;
+        r.slaves = es.slave_count;
+        r.cycles = es.cycles;
+        r.errors = es.errors;
+        r.lastCycleUnixMs = es.last_cycle_unix_ms;
+        if (stride >= sizeof es) {
+            r.stallEvents = es.stall_events;
+            r.stallGapLastNs = es.stall_gap_ns_last;
+            r.stallGapMaxNs = es.stall_gap_ns_max;
+            r.drainedFrames = es.drained_frames;
+            r.consecutiveTimeouts = es.consecutive_timeouts;
+            r.timeoutErrors = es.timeout_errors;
+            r.wkcErrors = es.wkc_errors;
+            r.rttNsMax = es.rtt_ns_max;
+        }
+        g_ecRows.push_back(std::move(r));
+    }
+}
+
+/* caller holds g_rtMu */
+static bool rtStatusLocked(TplcCtlRtStatus& rs) {
+    uint64_t now = nowUs();
+    if (now - g_rtTs < 20000 && g_rtTs) {
+        if (g_rtOk) rs = g_rt;
+        return g_rtOk;
+    }
+    std::vector<uint8_t> out;
+    tplcio::CtlClient::Error e;
+    g_rtOk = g_ctl.call(TPLC_OP_RT_STATUS, out, &e) &&
+             out.size() >= sizeof(TplcCtlRtStatus);
+    g_rtTs = now;
+    g_ecRows.clear();
+    if (!g_rtOk) return false;
+    memcpy(&g_rt, out.data(), sizeof g_rt);
+    rs = g_rt;
+    parseEcRows(out);
+    return true;
+}
+
+bool rtStatus(TplcCtlRtStatus& rs) {
+    std::lock_guard<std::mutex> lk(g_rtMu);
+    return rtStatusLocked(rs);
+}
+
+std::vector<EcBusRow> ecBusRows() {
+    std::lock_guard<std::mutex> lk(g_rtMu);
+    /* ensure the cache is warm even if no rtStatus() caller ran yet */
+    if (!g_rtTs) {
+        TplcCtlRtStatus rs{};
+        (void)rtStatusLocked(rs);
+    }
+    return g_ecRows;
+}
+
+EcAggregate ecAggregate() {
+    std::lock_guard<std::mutex> lk(g_rtMu);
+    if (!g_rtTs) {
+        TplcCtlRtStatus rs{};
+        (void)rtStatusLocked(rs);
+    }
+    EcAggregate a;
+    const uint64_t now = unixMs();
+    uint64_t freshest = 0;
+    for (const auto& r : g_ecRows) {
+        a.buses++;
+        a.running += r.running ? 1 : 0;
+        a.linked += r.link ? 1 : 0;
+        a.slaves += r.slaves;
+        a.endpoints += r.endpoints;
+        a.cycles += r.cycles;
+        a.errors += r.errors;
+        a.stalls += r.stallEvents;
+        a.wkcErrors += r.wkcErrors;
+        if (r.lastCycleUnixMs > freshest) freshest = r.lastCycleUnixMs;
+    }
+    if (freshest)
+        a.lastCycleAgeMs = now > freshest ? now - freshest : 0;
+    return a;
 }
 
 /* ---- dynamic plc.* field catalog ----------------------------------

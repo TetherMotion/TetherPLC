@@ -102,6 +102,86 @@ static bool populateRegistry(Registry& registry, uint64_t epoch,
         scalarRd<uint64_t>([](TplcCtlProgStatus& ps, bool ok) {
             return ok ? ps.shadow_diff_count : 0; })));
 
+    /* EtherCAT pump health — aggregated from ctl RT_STATUS per-bus
+       rows. This is the only master-health surface a PLC backend has
+       (no machine.cia402 snapshot); the WebUI Fieldbus overview falls
+       back to these ec.* signals when the typed profile is absent. */
+    auto ecAggSig = [&](const char* name, const char* desc, ValueType t,
+                        auto proj) {
+        registry.addSignal(sig(name, desc, t,
+            [proj](void* dst) {
+                auto v = proj();
+                memcpy(dst, &v, sizeof v);
+            },
+            "ec"));
+    };
+    registry.addSignal(sig("ec.present",
+        "1 when the runtime answered RT_STATUS (proto v3+ EC health)",
+        ValueType::U8,
+        [](void* dst) {
+            TplcCtlRtStatus rs{};
+            const uint8_t v = rtStatus(rs) ? 1 : 0;
+            memcpy(dst, &v, 1);
+        },
+        "ec"));
+    ecAggSig("ec.buses", "EtherCAT bus rows reported by the runtime",
+             ValueType::U32, [](void) { return ecAggregate().buses; });
+    ecAggSig("ec.running", "EC pump threads running",
+             ValueType::U32, [](void) { return ecAggregate().running; });
+    ecAggSig("ec.linked", "EC buses whose last exchange succeeded",
+             ValueType::U32, [](void) { return ecAggregate().linked; });
+    ecAggSig("ec.slaves", "scanned EtherCAT slaves across all buses",
+             ValueType::U32, [](void) { return ecAggregate().slaves; });
+    ecAggSig("ec.endpoints", "resolved PDO endpoints across all buses",
+             ValueType::U32, [](void) { return ecAggregate().endpoints; });
+    ecAggSig("ec.cycles", "total EC exchange cycles",
+             ValueType::U64, [](void) { return ecAggregate().cycles; });
+    ecAggSig("ec.errors", "total EC exchange errors",
+             ValueType::U64, [](void) { return ecAggregate().errors; });
+    ecAggSig("ec.wkc_errors", "working-counter mismatches across buses",
+             ValueType::U32, [](void) { return ecAggregate().wkcErrors; });
+    ecAggSig("ec.stalls", "host-stall detections across buses",
+             ValueType::U64, [](void) { return ecAggregate().stalls; });
+    ecAggSig("ec.last_cycle_age_ms",
+             "age of the freshest bus exchange (UINT64_MAX = never)",
+             ValueType::U64, [](void) { return ecAggregate().lastCycleAgeMs; });
+    /* per-bus rows, capped — bus order matches the runtime's pump list */
+    for (uint32_t i = 0; i < 8; i++) {
+        const std::string p = "ec.bus." + std::to_string(i) + ".";
+        ecAggSig((p + "running").c_str(), "bus pump running",
+                 ValueType::U8, [i](void) {
+                     auto rows = ecBusRows();
+                     return i < rows.size() && rows[i].running
+                                ? (uint8_t)1 : (uint8_t)0;
+                 });
+        ecAggSig((p + "link").c_str(), "bus last exchange verdict",
+                 ValueType::U8, [i](void) {
+                     auto rows = ecBusRows();
+                     return i < rows.size() && rows[i].link
+                                ? (uint8_t)1 : (uint8_t)0;
+                 });
+        ecAggSig((p + "slaves").c_str(), "scanned slaves on this bus",
+                 ValueType::U32, [i](void) {
+                     auto rows = ecBusRows();
+                     return i < rows.size() ? rows[i].slaves : 0u;
+                 });
+        ecAggSig((p + "errors").c_str(), "exchange errors on this bus",
+                 ValueType::U64, [i](void) {
+                     auto rows = ecBusRows();
+                     return i < rows.size() ? rows[i].errors : uint64_t{0};
+                 });
+        ecAggSig((p + "age_ms").c_str(),
+                 "ms since this bus's last exchange (UINT64_MAX = never)",
+                 ValueType::U64, [i](void) -> uint64_t {
+                     auto rows = ecBusRows();
+                     if (i >= rows.size() || !rows[i].lastCycleUnixMs)
+                         return UINT64_MAX;
+                     const uint64_t now = nowUs() / 1000;
+                     const uint64_t last = rows[i].lastCycleUnixMs;
+                     return now > last ? now - last : uint64_t{0};
+                 });
+    }
+
     if (epoch) {
         SignalEntry m;
         m.id = g_sigId++;
