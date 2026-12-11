@@ -422,6 +422,18 @@ pub(crate) fn wait_ctl(sock: &str, ms: u64) -> bool {
     false
 }
 
+/// runec is the supported unprivileged route to CAP_NET_RAW for the
+/// in-process EtherCAT master. Ambient capabilities survive exec, so
+/// wrapping the top-level runtime also covers bridge-spawned children.
+pub(crate) fn ec_privilege_runec() -> Option<PathBuf> {
+    crate::tools::which_on_path("runec")
+}
+
+fn wants_ec_privilege(args: &[String]) -> bool {
+    args.iter()
+        .any(|a| a == "--ec" || a == "--ec-buses" || a == "--ec-map")
+}
+
 pub(crate) fn spawn_rt(
     tools: &Tools,
     image: &str,
@@ -431,7 +443,17 @@ pub(crate) fn spawn_rt(
     cwd: Option<&Path>,
 ) -> Result<Child, String> {
     let plc = tools.require("tether-plc")?;
-    let mut cmd = Command::new(&plc);
+    let via_runec = wants_ec_privilege(extra)
+        .then(ec_privilege_runec)
+        .flatten();
+    let mut cmd = match via_runec {
+        Some(runec) => {
+            let mut c = Command::new(runec);
+            c.arg(&plc);
+            c
+        }
+        None => Command::new(&plc),
+    };
     cmd.arg("--image").arg(image)
         .arg("--package").arg(pkg)
         .arg("--ctl").arg(ctl);

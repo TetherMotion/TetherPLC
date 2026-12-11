@@ -284,7 +284,21 @@ fn spawn_bridge(
             }
         }
     }
-    let mut cmd = Command::new(bridge);
+    /* Raw in-process buses need CAP_NET_RAW inside tether-plc.  Wrap
+       the bridge in runec when available so its plc child inherits the
+       ambient capabilities; without runec the child reports the same
+       permission error as before. */
+    let via_runec = (!raw_buses.is_empty())
+        .then(crate::run::ec_privilege_runec)
+        .flatten();
+    let mut cmd = match via_runec {
+        Some(runec) => {
+            let mut c = Command::new(runec);
+            c.arg(bridge);
+            c
+        }
+        None => Command::new(bridge),
+    };
     cmd.arg("--image")
         .arg(image)
         .arg("--map")
