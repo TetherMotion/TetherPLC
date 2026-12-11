@@ -53,7 +53,7 @@ pub(crate) fn sha1(data: &[u8]) -> [u8; 20] {
     out
 }
 
-pub(crate) fn ws_read_frame(s: &mut TcpStream) -> Option<(u8, Vec<u8>, bool)> {
+pub(crate) fn ws_read_frame<S: std::io::Read>(s: &mut S) -> Option<(u8, Vec<u8>, bool)> {
     let mut h = [0u8; 2];
     s.read_exact(&mut h).ok()?;
     let fin = h[0] & 0x80 != 0;
@@ -86,7 +86,7 @@ pub(crate) fn ws_read_frame(s: &mut TcpStream) -> Option<(u8, Vec<u8>, bool)> {
     Some((op, payload, fin))
 }
 
-pub(crate) fn ws_send_frame(s: &mut TcpStream, op: u8, payload: &[u8]) -> bool {
+pub(crate) fn ws_send_frame<S: std::io::Write>(s: &mut S, op: u8, payload: &[u8]) -> bool {
     let n = payload.len();
     let mut hdr = vec![0x80 | op];
     if n < 126 {
@@ -171,9 +171,64 @@ impl SlipDec {
     }
 }
 
-pub(crate) fn tcp_connect(hostport: &str) -> Option<TcpStream> {
+pub(crate) enum Upstream {
+    Tcp(TcpStream),
+    Unix(std::os::unix::net::UnixStream),
+}
+
+impl Upstream {
+    fn try_clone(&self) -> std::io::Result<Self> {
+        Ok(match self {
+            Upstream::Tcp(s) => Upstream::Tcp(s.try_clone()?),
+            Upstream::Unix(s) => Upstream::Unix(s.try_clone()?),
+        })
+    }
+    fn shutdown(&self, how: std::net::Shutdown) -> std::io::Result<()> {
+        match self {
+            Upstream::Tcp(s) => s.shutdown(how),
+            Upstream::Unix(s) => s.shutdown(how),
+        }
+    }
+    fn set_read_timeout(&self, dur: Option<std::time::Duration>) -> std::io::Result<()> {
+        match self {
+            Upstream::Tcp(s) => s.set_read_timeout(dur),
+            Upstream::Unix(s) => s.set_read_timeout(dur),
+        }
+    }
+}
+
+impl std::io::Read for Upstream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Upstream::Tcp(s) => s.read(buf),
+            Upstream::Unix(s) => s.read(buf),
+        }
+    }
+}
+
+impl std::io::Write for Upstream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Upstream::Tcp(s) => s.write(buf),
+            Upstream::Unix(s) => s.write(buf),
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Upstream::Tcp(s) => s.flush(),
+            Upstream::Unix(s) => s.flush(),
+        }
+    }
+}
+
+pub(crate) fn tcp_connect(hostport: &str) -> Option<Upstream> {
+    if let Some(path) = hostport.strip_prefix("unix:") {
+        return std::os::unix::net::UnixStream::connect(path).ok().map(Upstream::Unix);
+    }
     use std::net::ToSocketAddrs;
-    hostport.to_socket_addrs().ok()?.find_map(|a| TcpStream::connect(a).ok())
+    hostport.to_socket_addrs().ok()?.find_map(|a| {
+        TcpStream::connect(a).ok().map(Upstream::Tcp)
+    })
 }
 
 pub(crate) fn handle_tetherio(mut cfd: TcpStream, head: String, upstream: String) {

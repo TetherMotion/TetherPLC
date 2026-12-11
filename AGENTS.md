@@ -272,6 +272,10 @@ Consequences that matter when touching anything string-adjacent:
 - **Out-of-sandbox networking (netd/mqttd):** all libcurl traffic —
   HTTP(S), websocket (incl. wss), SMTP(S), FTP — runs in `tplc-netd`,
   a helper spawned before `installSandbox`; MQTT rides `tplc-mqttd`.
+- **Tether IO over UDS:** `TPLC_MOTION_IO`/`TPLC_EC_IO`/… accept
+  `unix:<path>`; `tether_io_motion_server` and `tether_io_ec_server`
+  take `--uds PATH`, and `tplc-io --uds PATH` serves the WebUI bridge
+  over AF_UNIX. The sandboxed runtime must never use the TCP forms.
   The scan process reaches them through framed AF_UNIX control
   sockets; in-process shim objects implement the service vtables.
   There is exactly ONE netd control fd, owned by a single

@@ -735,14 +735,6 @@ impl RunOpts {
     }
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .ok()
-        .and_then(|l| l.local_addr().ok())
-        .map(|a| a.port())
-        .unwrap_or(43770)
-}
-
 /// `tplc dev` — bring up the whole local stack:
 ///   compile (if srcs) → image → tether-plc → tplc-io → webserver
 /// Reuses an already-running runtime when the ctl socket answers.
@@ -844,11 +836,11 @@ pub fn cmd_dev(tools: &Tools, args: &[String]) -> i32 {
     let mut io_child: Option<Child> = None;
     if d.io && io_upstream.is_none() && runtime_up {
         if let Some(io_bin) = tools.find("tplc-io") {
-            let port = if d.io_port != 0 { d.io_port } else { free_port() };
+            let sock = std::env::temp_dir()
+                .join(format!("tplc-io-dev-{}.sock", std::process::id()));
             let mut cmd = Command::new(&io_bin);
             cmd.arg("--ctl").arg(&ctl)
-                .arg("--port").arg(port.to_string())
-                .arg("--bind").arg("127.0.0.1");
+                .arg("--uds").arg(&sock);
             if let Some(pkgs) = &d.packages {
                 cmd.arg("--packages").arg(pkgs);
             }
@@ -859,7 +851,8 @@ pub fn cmd_dev(tools: &Tools, args: &[String]) -> i32 {
                 Ok(c) => {
                     io_child = Some(c);
                     spawned_pids.push(io_child.as_ref().unwrap().id());
-                    io_upstream = Some(format!("127.0.0.1:{port}"));
+                    let ep = format!("unix:{}", sock.display());
+                    io_upstream = Some(ep.clone());
                 }
                 Err(e) => eprintln!("tplc dev: tplc-io spawn: {e}"),
             }

@@ -257,17 +257,11 @@ pub fn serve(tools: &Tools, cfg: &ServeCfg) -> i32 {
     let mut upstream = cfg.tplc_io.clone();
     if cfg.spawn_io && upstream.is_none() {
         if let Some(io_bin) = tools.find("tplc-io") {
-            let port = if cfg.io_port_hint != 0 { cfg.io_port_hint } else {
-                std::net::TcpListener::bind("127.0.0.1:0")
-                    .ok()
-                    .and_then(|l| l.local_addr().ok())
-                    .map(|a| a.port())
-                    .unwrap_or(43770)
-            };
+            let sock = std::env::temp_dir()
+                .join(format!("tplc-io-{}.sock", std::process::id()));
             let mut cmd = Command::new(&io_bin);
             cmd.arg("--ctl").arg(&cfg.ctl_sock)
-                .arg("--port").arg(port.to_string())
-                .arg("--bind").arg("127.0.0.1");
+                .arg("--uds").arg(&sock);
             if let Some(p) = &cfg.packages {
                 cmd.arg("--packages").arg(p);
             }
@@ -277,7 +271,8 @@ pub fn serve(tools: &Tools, cfg: &ServeCfg) -> i32 {
             match cmd.spawn() {
                 Ok(c) => {
                     io_child = Some(c);
-                    upstream = Some(format!("127.0.0.1:{port}"));
+                    let ep = format!("unix:{}", sock.display());
+                    upstream = Some(ep.clone());
                 }
                 Err(e) => eprintln!("tplc: tplc-io spawn: {e}"),
             }

@@ -1299,6 +1299,14 @@ if(NOT CMAKE_CROSSCOMPILING)
     set_tests_properties(tc2_motion_io PROPERTIES
       SKIP_RETURN_CODE 77 TIMEOUT 120 RESOURCE_LOCK plc_scan)
 
+    # same motion case over a Unix-domain Tether IO endpoint: the
+    # sandboxed runtime must reach the server without AF_INET
+    add_test(NAME tc2_motion_uds
+      COMMAND ${CMAKE_COMMAND} -E env "TETHER_DIR=${TETHER_DIR}"
+        bash ${CMAKE_SOURCE_DIR}/tests/compat/tc2_motion_uds.sh)
+    set_tests_properties(tc2_motion_uds PROPERTIES
+      SKIP_RETURN_CODE 77 TIMEOUT 120 RESOURCE_LOCK plc_scan)
+
     # the MC2 command wrappers driving the remote DS402 drive over
     # Tether IO; same case and mask as the in-process variant
     add_test(NAME tc2_mc2_motion_io
@@ -1503,6 +1511,14 @@ if(NOT CMAKE_CROSSCOMPILING)
       "BUILD=$<TARGET_FILE_DIR:tether-plc>"
       bash ${CMAKE_SOURCE_DIR}/tests/compat/tc3_ecsync_io.sh)
   set_tests_properties(tc3_ecsync_io PROPERTIES
+    SKIP_RETURN_CODE 77 TIMEOUT 90 RESOURCE_LOCK plc_scan)
+
+  # same EC-sync case over a Unix-domain Tether IO endpoint
+  add_test(NAME tc3_ecsync_uds
+    COMMAND ${CMAKE_COMMAND} -E env
+      "BUILD=$<TARGET_FILE_DIR:tether-plc>"
+      bash ${CMAKE_SOURCE_DIR}/tests/compat/tc3_ecsync_uds.sh)
+  set_tests_properties(tc3_ecsync_uds PROPERTIES
     SKIP_RETURN_CODE 77 TIMEOUT 90 RESOURCE_LOCK plc_scan)
 
   # Tc3_EtherCATDiag: FB_CoE_DiagHistory_Read over tplc-ecdiag (Tether

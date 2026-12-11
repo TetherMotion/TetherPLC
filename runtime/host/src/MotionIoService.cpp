@@ -92,6 +92,7 @@ void encodeLE(uint32_t index, int32_t value, uint8_t* out) {
 /* Parse "tcp://host:port" or "host:port" into host/port. */
 bool parseEndpoint(const std::string& ep, std::string& host, uint16_t& port) {
     std::string s = ep;
+    if (s.rfind("unix:", 0) == 0) { host = s; port = 0; return true; }
     const std::string p = "tcp://";
     if (s.rfind(p, 0) == 0) s = s.substr(p.size());
     const size_t colon = s.rfind(':');
@@ -129,7 +130,9 @@ MotionIoService::MotionIoService(ClockFn clock, void* clock_ctx)
     uint16_t port = 0;
     if (!parseEndpoint(ep, host, port)) return;
 
-    auto tcp = tcpConnect(host.c_str(), port, 2000);
+    auto tcp = host.rfind("unix:", 0) == 0
+        ? unixConnect(host.c_str() + 5, 2000)
+        : tcpConnect(host.c_str(), port, 2000);
     if (!tcp) return;
     impl_ = std::make_unique<Impl>();
     impl_->client = std::make_unique<TetherIOClient>(

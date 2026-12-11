@@ -57,7 +57,7 @@ fn ctl_link(
                     rt2.lock().unwrap().map_dirty = true;
                 }
                 let mut g = w2.lock().unwrap();
-                if !ws_send_frame(&mut g, 0x2, &fr) {
+                if !ws_send_frame(&mut *g, 0x2, &fr) {
                     break;
                 }
             }
@@ -99,7 +99,7 @@ pub(crate) fn handle_ws(mut cfd: TcpStream, head: String, cfg: &ServeCfg, cache:
                 rep["id"] = id;
                 let text = rep.to_string();
                 let mut g = w.lock().unwrap();
-                if !ws_send_frame(&mut g, 0x1, text.as_bytes()) {
+                if !ws_send_frame(&mut *g, 0x1, text.as_bytes()) {
                     break;
                 }
             }
@@ -201,7 +201,7 @@ pub(crate) fn handle_ws(mut cfd: TcpStream, head: String, cfg: &ServeCfg, cache:
                         let req = u64::from_le_bytes(msg[8..16].try_into().unwrap());
                         let err = ctl_error_frame(t, req, "ctl backend down — no runtime is running");
                         let mut g = cfd_w.lock().unwrap();
-                        if !ws_send_frame(&mut g, 0x2, &err) {
+                        if !ws_send_frame(&mut *g, 0x2, &err) {
                             break;
                         }
                     }

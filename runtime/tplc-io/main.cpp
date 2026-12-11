@@ -189,6 +189,7 @@ static bool populateRegistry(Registry& registry, uint64_t epoch,
 
 int main(int argc, char** argv) {
     std::string ctl_path, bind = "127.0.0.1", packages_dir;
+    std::string uds_path;
     std::vector<std::string> pkg_files;
     uint16_t port = 43770;
     bool want_blob_sig = true;
@@ -197,6 +198,7 @@ int main(int argc, char** argv) {
         if (a == "--ctl")       ctl_path = argv[++i];
         else if (a == "--port") port = (uint16_t)atoi(argv[++i]);
         else if (a == "--bind") bind = argv[++i];
+        else if (a == "--uds")  uds_path = argv[++i];
         else if (a == "--packages") packages_dir = argv[++i];
         else if (a == "--pkg")   pkg_files.push_back(argv[++i]);
         else if (a == "--no-blob-signal") want_blob_sig = false;
@@ -234,20 +236,34 @@ int main(int argc, char** argv) {
     cfg.maxClients = 8;
     cfg.schemaCatalog = &g_catalog;
     auto mkServer = [&]() {
-        auto tsrv = std::make_unique<TcpTransportServer>(port, bind);
+        std::unique_ptr<ITransportServer> tsrv;
+        if (!uds_path.empty())
+            tsrv = std::make_unique<UnixTransportServer>(uds_path);
+        else
+            tsrv = std::make_unique<TcpTransportServer>(port, bind);
         return std::make_unique<Server>(registry, std::move(tsrv), cfg);
     };
     auto server = mkServer();
     if (!server->start()) {
-        fprintf(stderr, "tplc-io: listen %s:%u failed\n",
-                bind.c_str(), port);
+        if (!uds_path.empty())
+            fprintf(stderr, "tplc-io: listen %s failed\n", uds_path.c_str());
+        else
+            fprintf(stderr, "tplc-io: listen %s:%u failed\n",
+                    bind.c_str(), port);
         return 1;
     }
-    fprintf(stderr,
-            "tplc-io: tether_io on %s:%u → %s "
-            "(%u functions, %u signals)\n",
-            bind.c_str(), port, ctl_path.c_str(),
-            (unsigned)(g_fnId - 100), (unsigned)(g_sigId - 200));
+    if (!uds_path.empty())
+        fprintf(stderr,
+                "tplc-io: tether_io on %s → %s "
+                "(%u functions, %u signals)\n",
+                uds_path.c_str(), ctl_path.c_str(),
+                (unsigned)(g_fnId - 100), (unsigned)(g_sigId - 200));
+    else
+        fprintf(stderr,
+                "tplc-io: tether_io on %s:%u → %s "
+                "(%u functions, %u signals)\n",
+                bind.c_str(), port, ctl_path.c_str(),
+                (unsigned)(g_fnId - 100), (unsigned)(g_sigId - 200));
 
     /* management-epoch → catalog rebuild: when the runtime's
        program-set epoch changes, re-install the schema catalog
