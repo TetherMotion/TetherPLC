@@ -87,10 +87,13 @@ fi
 
 # positive path proof: no external netd helper can exist — if one does,
 # the green above proves nothing about the in-process engine
-if pgrep -x tplc-netd >/dev/null 2>&1; then
-    bad "tplc-netd helper process exists — in-process path not proven"
+# positive path proof: the monolith must not have a helper child.
+# (a global pgrep would false-positive on legitimate helpers of
+# concurrent dynamic-mode tests — only our own process tree matters)
+if pgrep -P "$PLC" -x tplc-netd >/dev/null 2>&1; then
+    bad "tplc-netd helper is a child of the monolith — in-process path not proven"
 else
-    ok "no tplc-netd process — traffic was in-process"
+    ok "no tplc-netd child of the monolith — traffic was in-process"
 fi
 
 echo "== $pass pass, $fail fail"

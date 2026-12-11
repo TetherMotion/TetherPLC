@@ -966,9 +966,14 @@ int main(int argc, char** argv) {
        a private per-program buffer, i.e. the shadow output region —
        nothing in this path can steer the real image.             */
     /* Embedded deploy map: the monolith owns file/simdir pumping itself;
-       no tether-plc-bridge child is required. Raw EtherCAT pdo channels
-       are excluded here because EcPumpThread owns their logical-image
-       copies directly. UDP/file-emulated endpoints keep the file pump. */
+       no tether-plc-bridge child is required. pdo channels on buses with
+       an in-process pump (raw OR udp — EcPumpThread owns both kinds)
+       are excluded from the file pump because the pump owns their
+       logical-image copies directly. pdo channels naming a bus with no
+       configured link keep the file pump as an emulation fallback, and
+       key= file-transport channels are always file-pumped here. This is
+       the monolith-side mirror of the bridge's --skip-pdo ownership
+       partitioning. */
     tplc::ImageMapPump image_map_pump;
     if (static_boot && !pkg_iomap.empty()) {
         mkdir(sim_dir.c_str(), 0755);
@@ -1016,6 +1021,13 @@ int main(int argc, char** argv) {
                 if (std::find(raw_buses.begin(), raw_buses.end(), n) == raw_buses.end())
                     raw_buses.push_back(n);
             };
+            /* every bus that will have an in-process pump: the manual
+               --ec bus plus each buses.json entry with a usable link —
+               raw needs iface, udp needs peer.  The enabled bit does not
+               matter for ownership: a stopped in-process bus is owned
+               too (its channels freeze instead of being stolen by the
+               file pump, which would write stale endpoint files over
+               the pump's when the bus restarts). */
             if (!ec_iface.empty()) add_raw(ec_bus);
             if (!ec_buses.empty()) {
                 std::ifstream bf(ec_buses);
@@ -1041,8 +1053,10 @@ int main(int argc, char** argv) {
                         const std::string name = field("name");
                         const std::string kind = field("kind");
                         const std::string iface = field("iface");
-                        if (!name.empty() && kind == "raw" && !iface.empty())
-                            add_raw(name);
+                        const std::string peer = field("peer");
+                        if (name.empty()) continue;
+                        if (kind == "raw" && !iface.empty()) add_raw(name);
+                        if (kind == "udp" && !peer.empty()) add_raw(name);
                     }
                 }
             }

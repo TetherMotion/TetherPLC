@@ -73,10 +73,13 @@ else
     tail -5 "$WORK/plc.log"
 fi
 
-if pgrep -x tplc-modbusd >/dev/null 2>&1; then
-    bad "tplc-modbusd helper process exists — in-process path not proven"
+# positive path proof: the monolith must not have a helper child.
+# (a global pgrep would false-positive on legitimate helpers of
+# concurrent dynamic-mode tests — only our own process tree matters)
+if pgrep -P "$PLC" -x tplc-modbusd >/dev/null 2>&1; then
+    bad "tplc-modbusd helper is a child of the monolith — in-process path not proven"
 else
-    ok "no tplc-modbusd process — traffic was in-process"
+    ok "no tplc-modbusd child of the monolith — traffic was in-process"
 fi
 
 echo "== $pass pass, $fail fail"
