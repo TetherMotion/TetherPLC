@@ -51,7 +51,7 @@ kill -0 "$SRV_PID" 2>/dev/null || { echo "SKIP: broker start failed"; exit 77; }
          echo "== $pass pass, $fail fail"; exit 1; }
 
 "$BUILD/tplc-image" create "$IMG" 64 64 >/dev/null 2>&1
-"$WORK/mqtt.tplx" --image "$IMG" --ctl "$CTL" --no-sandbox \
+"$WORK/mqtt.tplx" --image "$IMG" --ctl "$CTL" \
     >"$WORK/plc.log" 2>&1 &
 PLC=$!
 sleep 1

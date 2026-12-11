@@ -50,7 +50,7 @@ EOF
 
 "$BUILD/tplc-image" create "$IMG" 64 64 >/dev/null 2>&1
 "$W/fileio.tplx" --image "$IMG" --ctl "$W/plc.ctl" --simdir "$W/sim" \
-    --no-sandbox >"$W/run.log" 2>&1 &
+    >"$W/run.log" 2>&1 &
 PLC=$!
 sleep 1.5
 kill -0 "$PLC" 2>/dev/null || { bad "monolith died"; tail -8 "$W/run.log"; echo "== $pass pass, $fail fail"; exit 1; }

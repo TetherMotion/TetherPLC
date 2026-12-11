@@ -111,11 +111,11 @@ default until the monolith reaches parity.
 | in-process file transports: `key=` channels pumped without a bridge, `--deploy-map` compile-time injection | `monolith_filetransport_inprocess` (round trip + continuous tracking + no bridge child) | green |
 | in-process EtherCAT for raw+udp: bus bring-up off the scan thread, buses.json sync on a dedicated manager thread, no serve-spawned cyclic pumps, `--skip-pdo all` bridge partitioning | `ec_inprocess_udp_e2e` (15 checks), `ec_serve_inprocess_e2e` (10 checks incl. deploy lifecycle), `ec_serve_multi_bus_e2e` | green over UDP emulation |
 | legacy dynamic mode unregressed | `tc3_http`, `mqtt_journal_io`, `fleet_e2e`, `serve_auto_rt_shutdown` et al. | green |
-| process-restart state handoff + rollback for monolithic updates | — | **open** — the monolith cannot hot-swap in-process; update = orchestrated executable replacement with retain/MIGD handoff (not yet implemented) |
+| process-restart state handoff + rollback for monolithic updates | `monolith_restart_handoff` (freeze/resume byte-copy + MIGD continuity, one-shot semantics, strict/lenient refusal — 14 checks), `monolith_update_orchestration` (`tplc update` success + automatic rollback — 12 checks) | green |
 | monolith as serve/run/dev/sim default artifact | — | **open** — serve currently spawns dynamic `tether-plc --package`; monolith wiring is a later phase |
-| sandbox/security posture for direct in-process networking | — | **open** — seccomp cannot distinguish engine sockets from program sockets inside one process; threat model and compensating controls need re-signoff (`--no-sandbox` is currently required for monolith runs in tests) |
+| sandbox/security posture for direct in-process networking | `docs/plc/monolith-security.md` (threat-model re-signoff); all `monolith_*` tests run without `--no-sandbox` so the sandboxed posture is the tested one | green at rlimits level here; seccomp-profile validation on libseccomp hosts open (fail-safe direction) |
 | shadow-run semantics for monoliths | — | **open** — in-process shadow/quarantine does not transfer to process-replacement updates |
-| artifact size gate | — | **open** — debug monoliths run ~15 MB unstripped; stripped-budget enforcement pending |
+| artifact size gate | `monolith_compile_time_gate` artifact assertions: trivial monolith ≤ 10 MiB and stripped (measured ~7.4 MB) | green — stripped is the default since the `-s` link change; `--monolith-unstripped` is the fault-analysis escape hatch |
 
 ## Pending chapters (not yet implemented — spec exists)
 

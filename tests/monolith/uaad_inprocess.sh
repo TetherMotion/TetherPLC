@@ -50,7 +50,7 @@ grep -q "opc ua" "$W/server.log" || { echo "SKIP: no open62541 in server"; exit 
     || { bad "monolith build"; tail -5 "$W/build.log"; echo "== $pass pass, $fail fail"; exit 1; }
 
 "$BUILD/tplc-image" create "$IMG" 64 64 >/dev/null 2>&1
-"$W/ua.tplx" --image "$IMG" --ctl "$W/plc.ctl" --no-sandbox \
+"$W/ua.tplx" --image "$IMG" --ctl "$W/plc.ctl" \
     >"$W/plc.log" 2>&1 &
 PLC=$!
 sleep 1

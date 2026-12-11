@@ -193,7 +193,8 @@ As-built specs (the normative layer): `artifact-format.md`,
 `online-change.md`, `io-mapping.md`, `toolchain.md`, `web-ide.md`,
 `debugging.md`, `management.md`, `safety.md`, `security.md`,
 `crypto-auth.md`, `mcu-path.md`, `simulation.md`, `testing.md`,
-`shadow-run.md`, `tether-io-attach.md`, `error-codes.md`.
+`shadow-run.md`, `tether-io-attach.md`, `error-codes.md`,
+`monolith-security.md`.
 
 Reports/evidence: `acceptance-matrix.md` (criterion → test →
 status), `perf-evidence.md`, `error-code-coverage.md`,

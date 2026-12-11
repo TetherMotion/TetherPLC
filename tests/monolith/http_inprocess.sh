@@ -56,7 +56,7 @@ else
 fi
 
 "$BUILD/tplc-image" create "$IMG" 64 64 >/dev/null 2>&1
-"$WORK/http.tplx" --image "$IMG" --ctl "$CTL" --no-sandbox \
+"$WORK/http.tplx" --image "$IMG" --ctl "$CTL" \
     >"$WORK/plc.log" 2>&1 &
 PLC=$!
 sleep 1

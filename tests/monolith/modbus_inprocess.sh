@@ -47,7 +47,7 @@ kill -0 $SRV_PID 2>/dev/null || { echo "SKIP: modbus test server failed"; exit 7
          echo "== $pass pass, $fail fail"; exit 1; }
 
 "$BUILD/tplc-image" create "$IMG" 64 64 >/dev/null 2>&1
-"$WORK/mb.tplx" --image "$IMG" --ctl "$CTL" --no-sandbox \
+"$WORK/mb.tplx" --image "$IMG" --ctl "$CTL" \
     >"$WORK/plc.log" 2>&1 &
 PLC=$!
 sleep 1

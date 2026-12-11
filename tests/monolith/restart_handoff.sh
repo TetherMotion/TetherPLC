@@ -93,7 +93,7 @@ read_qw() {
 
 # --- generation 1: v1 boots cold, counter climbs ---------------------
 "$WORK/v1.tplx" --image $IMG --ctl $CTL --freeze "$WORK/handoff.bin" \
-    --no-sandbox >"$WORK/rt1.log" 2>&1 &
+    >"$WORK/rt1.log" 2>&1 &
 PLC=$!
 for i in $(seq 1 60); do [ -S "$CTL" ] && break; sleep 0.1; done
 [ -S "$CTL" ] || { bad "v1 boot (ctl socket)"; tail -5 "$WORK/rt1.log";
@@ -133,7 +133,7 @@ grep -q "shutdown freeze" "$WORK/rt1.log" \
 
 # --- generation 2: SAME binary resumes — byte-copy handoff -----------
 "$WORK/v1.tplx" --image $IMG --ctl $CTL --freeze "$WORK/handoff.bin" \
-    --resume "$WORK/handoff.bin" --no-sandbox >"$WORK/rt2.log" 2>&1 &
+    --resume "$WORK/handoff.bin" >"$WORK/rt2.log" 2>&1 &
 PLC=$!
 for i in $(seq 1 60); do [ -S "$CTL" ] && break; sleep 0.1; done
 sleep 1
@@ -165,7 +165,7 @@ kill "$PLC" 2>/dev/null; sleep 0.5; PLC=
 "$BUILD/tplc-image" unlink $IMG >/dev/null 2>&1
 "$BUILD/tplc-image" create $IMG 64 64 >/dev/null
 "$WORK/v2.tplx" --image $IMG --ctl $CTL --freeze "$WORK/handoff.bin" \
-    --resume "$WORK/handoff.bin" --no-sandbox >"$WORK/rt3.log" 2>&1 &
+    --resume "$WORK/handoff.bin" >"$WORK/rt3.log" 2>&1 &
 PLC=$!
 for i in $(seq 1 60); do [ -S "$CTL" ] && break; sleep 0.1; done
 sleep 1
@@ -184,7 +184,7 @@ kill "$PLC" 2>/dev/null; sleep 0.5; PLC=
 cp "$WORK/handoff.bin" "$WORK/corrupt.bin"
 printf 'X' | dd of="$WORK/corrupt.bin" bs=1 seek=120 count=1 conv=notrunc 2>/dev/null
 "$WORK/v1.tplx" --image $IMG --ctl $WORK/x.ctl \
-    --resume-required "$WORK/corrupt.bin" --no-sandbox >"$WORK/rt4.log" 2>&1 &
+    --resume-required "$WORK/corrupt.bin" >"$WORK/rt4.log" 2>&1 &
 PLC=$!
 sleep 1.5
 if kill -0 "$PLC" 2>/dev/null; then
@@ -198,7 +198,7 @@ PLC=
 
 # lenient mode with the same corrupt file must boot fresh instead
 "$WORK/v1.tplx" --image $IMG --ctl $CTL \
-    --resume "$WORK/corrupt.bin" --no-sandbox >"$WORK/rt5.log" 2>&1 &
+    --resume "$WORK/corrupt.bin" >"$WORK/rt5.log" 2>&1 &
 PLC=$!
 for i in $(seq 1 60); do [ -S "$CTL" ] && break; sleep 0.1; done
 if [ -S "$CTL" ]; then
