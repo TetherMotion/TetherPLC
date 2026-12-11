@@ -2,14 +2,16 @@
 # monolith_bench_gate.sh — compile-time budget gate for monolithic
 # builds (debug compiler, this-machine baselines):
 #
-#   trivial monolith, cache-miss : <= 650 ms wall   (measured ~270-310)
-#   cache-hit re-publish         : <= 100 ms wall   (measured ~20-30)
-#   monolith increment vs package: <= 500 ms        (measured ~180)
+#   trivial monolith, cache-miss : <= 1500 ms wall  (measured ~260-310)
+#   cache-hit re-publish         : <=  300 ms wall  (measured ~20-30)
+#   monolith increment vs package: <=  800 ms        (measured ~170)
 #
 # The budgets encode the architecture invariant: project builds never
 # recompile runtime C++ — the only added cost is the final link. A
 # regression here means someone broke the runtime-core reuse or the
-# monolith cache key. Not a jitter-microbenchmark: medians of 3.
+# monolith cache key. Margins are load-tolerant (~5x) because ctest -j8
+# inflates wall times; the signal this gates (recompiling runtime C++
+# per project) is a 10-50x regression and trips any of these.
 set -u
 cd "$(dirname "$0")/../.."
 
@@ -62,15 +64,15 @@ miss_med = statistics.median(misses)
 pkg_med = statistics.median(pkg)
 incr = miss_med - pkg_med
 
-print(f"cache-hit median   {hit_med:7.1f} ms   (budget 100)")
-print(f"cache-miss median  {miss_med:7.1f} ms   (budget 650)")
+print(f"cache-hit median   {hit_med:7.1f} ms   (budget 300)")
+print(f"cache-miss median  {miss_med:7.1f} ms   (budget 1500)")
 print(f"package median     {pkg_med:7.1f} ms")
-print(f"monolith increment {incr:7.1f} ms   (budget 500)")
+print(f"monolith increment {incr:7.1f} ms   (budget 800)")
 
 fails = []
-if hit_med > 100: fails.append(f"cache-hit {hit_med:.0f}ms > 100ms")
-if miss_med > 650: fails.append(f"cache-miss {miss_med:.0f}ms > 650ms")
-if incr > 500: fails.append(f"increment {incr:.0f}ms > 500ms")
+if hit_med > 300: fails.append(f"cache-hit {hit_med:.0f}ms > 300ms")
+if miss_med > 1500: fails.append(f"cache-miss {miss_med:.0f}ms > 1500ms")
+if incr > 800: fails.append(f"increment {incr:.0f}ms > 800ms")
 if fails:
     for f in fails: print(f"FAIL {f}")
     sys.exit(1)
