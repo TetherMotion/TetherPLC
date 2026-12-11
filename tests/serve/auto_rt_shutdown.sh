@@ -116,6 +116,21 @@ done
 [ -f "$SIM/sim_out" ] || { echo "FAIL: deploy map did not pump sim_out"; cat "$W/serve.log"; exit 1; }
 echo "PASS deploy.map file transport is live"
 
+# tplc serve now spawns tplc-io by default: the WebUI's /tether-io
+# bridge must upgrade instead of showing "IO bridge unavailable".
+CODE=000
+for _ in $(seq 1 100); do
+    CODE=$(curl -s -o /dev/null -w '%{http_code}' -m 1 \
+        -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+        -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+        -H 'Sec-WebSocket-Version: 13' \
+        "http://127.0.0.1:$PORT/tether-io" || true)
+    [ "$CODE" = 101 ] && break
+    sleep 0.1
+done
+[ "$CODE" = 101 ] || { echo "FAIL: /tether-io did not upgrade (HTTP $CODE)"; cat "$W/serve.log"; exit 1; }
+echo "PASS /tether-io bridge upgrades by default"
+
 HELPER_PIDS=$(pgrep -P "$PLC_PID" | tr '\n' ' ' || true)
 [ -n "$HELPER_PIDS" ] && echo "PASS runtime helpers present: $HELPER_PIDS"
 

@@ -276,7 +276,7 @@ fn cmd_serve(tools: &Tools, args: &[String]) -> i32 {
         webui: None,
         packages: None,
         pkgs_for_io: vec![],
-        spawn_io: false,
+        spawn_io: true,
         io_port_hint: 0,
         sim: tools.find("tether-plc-sim"),
         plc: tools.find("tether-plc"),
@@ -292,6 +292,7 @@ fn cmd_serve(tools: &Tools, args: &[String]) -> i32 {
         rt: std::sync::Arc::new(std::sync::Mutex::new(serve::RtSup::default())),
     };
     let mut no_webui = false;
+    let mut no_io = false;
     let mut ctl_set = false;
     let mut auto_rt_flag = false;
     let mut no_auto_rt = false;
@@ -321,11 +322,12 @@ fn cmd_serve(tools: &Tools, args: &[String]) -> i32 {
             "--packages" => cfg.packages = Some(val(&mut i)),
             "--pkg" => cfg.pkgs_for_io.push(val(&mut i)),
             "--io" => cfg.spawn_io = true,
+            "--no-io" => no_io = true,
             "--io-port" => cfg.io_port_hint = val(&mut i).parse().unwrap_or(0),
             "--simdir" => cfg.simdir = std::path::PathBuf::from(val(&mut i)),
             "--bus" => bus_specs.push(val(&mut i)),
             "--help" | "-h" => {
-                eprintln!("tplc serve [--ctl SOCK] [--port N] [--bind A] [--webui DIR] [--tplc-io HP] [--libdir D]… [--io]\n\
+                eprintln!("tplc serve [--ctl SOCK] [--port N] [--bind A] [--webui DIR] [--tplc-io HP] [--libdir D]… [--io|--no-io]\n\
                            [--bus name=ethN]… [--bus name=udp:host[:port]]…   EtherCAT buses — persisted in buses.json, auto-started\n\
                            [--auto-rt|--no-auto-rt]   manage a local tether-plc (default: on unless --ctl/TPLC_CTL_SOCK names a target)");
                 return 0;
@@ -356,6 +358,9 @@ fn cmd_serve(tools: &Tools, args: &[String]) -> i32 {
         .ok()
         .filter(|s| !s.is_empty())
         .is_some();
+    if no_io {
+        cfg.spawn_io = false;
+    }
     cfg.auto_rt = if no_auto_rt {
         false
     } else if auto_rt_flag {
