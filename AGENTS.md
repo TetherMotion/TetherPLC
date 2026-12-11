@@ -155,6 +155,27 @@ $TPLCC build oven.st -o /tmp/q.tplc
 
 ## Architecture Essentials
 
+- **Monolithic runtime (migration in progress):** the production
+  target is one statically linked executable per program —
+  `tplcc build --monolith` links the generated program against a
+  prebuilt, cached runtime-core (`build/runtime-core/`, regenerated
+  by `tools/make_runtime_core.py` — rerun it after ANY runtime C++
+  or Tether change or the monolith silently links stale objects).
+  No runtime C++ is ever recompiled per project; trivial monoliths
+  build in ~0.26 s here, cache hits ~27 ms. In monolithic mode:
+  netd/mqttd/modbusd/sockd/uaad are engine THREADS inside the
+  executable (the framed control protocol is unchanged — shims
+  can't tell); `tplc-mmsd`/IEC 61850 deliberately stays an external
+  helper; cyclic EtherCAT (raw AND udp) is pumped by in-process
+  threads the PLC owns — serve never spawns cyclic `tplc-ec-pump`
+  children, `bus_start`/`bus_stop` is the persistent `enabled` bit
+  in buses.json, and the bridge passes `--skip-pdo all` because the
+  PLC owns every pdo channel. Legacy dynamic mode (package +
+  spawned helpers) remains the serve/run default until parity;
+  positive-proof tests live in `tests/monolith/` and
+  `tests/ec/serve_inprocess_e2e.sh`. Open items are tracked in the
+  acceptance matrix's monolithic-runtime section (process-restart
+  handoff, sandbox re-signoff, serve-default wiring).
 - **Package format:** `.tplc` = compiled program + task bindings +
   service contracts. `tplcc build` (program) and
   `tplcc build --library --name X lib.st` (reusable FB/FN library —
@@ -269,9 +290,13 @@ Consequences that matter when touching anything string-adjacent:
 
 ## Gotchas (learned the hard way)
 
-- **Out-of-sandbox networking (netd/mqttd):** all libcurl traffic —
-  HTTP(S), websocket (incl. wss), SMTP(S), FTP — runs in `tplc-netd`,
-  a helper spawned before `installSandbox`; MQTT rides `tplc-mqttd`.
+- **Out-of-sandbox networking (netd/mqttd):** in legacy dynamic
+  mode all libcurl traffic — HTTP(S), websocket (incl. wss),
+  SMTP(S), FTP — runs in `tplc-netd`, a helper spawned before
+  `installSandbox`; MQTT rides `tplc-mqttd`. In monolithic mode the
+  same engines are in-process threads behind the identical framed
+  ABI (seccomp then cannot claim network containment — the
+  network-capable monolith profile is defense-in-depth only).
 - **Tether IO over UDS:** `TPLC_MOTION_IO`/`TPLC_EC_IO`/… accept
   `unix:<path>`; `tether_io_motion_server` and `tether_io_ec_server`
   take `--uds PATH`, and `tplc-io --uds PATH` serves the WebUI bridge

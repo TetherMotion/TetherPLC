@@ -423,15 +423,13 @@ int main(int argc, char** argv) {
     uint64_t retain_last_flush_ns = 0;
     bool     prog_started = false;
 
+    /* engine/helper fds stay runtime-owned originals — each program
+       generation receives dup()s (Program::create), so generation
+       churn never EOFs an engine mid-runtime and the original closes
+       exactly once at shutdown (process teardown /
+       ProtocolEngines::stop). */
     tplc::ProgramConfig pcfg;
     pcfg.netd_fd = netd_fd;
-    if (static_boot) {
-        if (netd_fd >= 0)    protocol_engines.markNetdOwned();
-        if (mqttd_fd >= 0)   protocol_engines.markMqttdOwned();
-        if (modbusd_fd >= 0) protocol_engines.markModbusdOwned();
-        if (sockd_fd >= 0)   protocol_engines.markSockdOwned();
-        if (uaad_fd >= 0)    protocol_engines.markUaadOwned();
-    }
     pcfg.mqttd_fd = mqttd_fd;
     pcfg.modbusd_fd = modbusd_fd;
     pcfg.sockd_fd = sockd_fd;

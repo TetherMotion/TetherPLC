@@ -13,8 +13,25 @@ static uint64_t mono_ns() {
 
 #include <cstdlib>
 #include <cstring>
+#include <unistd.h>
 
 namespace tplc {
+
+/* Daemon control fds are a RUNTIME-lifetime resource: netd/mqttd/…
+   serve every program generation, but each generation's shims close
+   their fd at destruction. Handing the same integer to generation
+   after generation is use-after-close as soon as the first generation
+   dies — worse, the recycled number can alias the audit journal, ctl
+   connections or module files, so a stale close corrupts unrelated
+   state (observed: prepare #2's ctl reply interleaved with audit
+   journal text after the audit fd recycled a closed service socket).
+   Every generation therefore gets its own dup() of each daemon fd:
+   the generation closes only its copy, the daemon's control channel
+   EOFs when the runtime-owned original closes at process shutdown. */
+static int dup_or_neg1(int fd) {
+    if (fd < 0) return -1;
+    return dup(fd);
+}
 
 static uint8_t* alloc64(uint64_t size) {
     if (size == 0) return nullptr;
@@ -41,9 +58,16 @@ Result<Program> Program::create(const Module& mod,
                                     "region allocation failed");
 
     p.cfg_ = cfg;
-    p.services_ = std::make_unique<HostServices>(cfg.host_caps, cfg.netd_fd,
-                                              cfg.mqttd_fd, cfg.modbusd_fd, cfg.sockd_fd, cfg.uaad_fd,
-                                              cfg.mmsd_fd);
+    ProgramConfig svc_cfg = cfg;
+    svc_cfg.netd_fd    = dup_or_neg1(cfg.netd_fd);
+    svc_cfg.mqttd_fd   = dup_or_neg1(cfg.mqttd_fd);
+    svc_cfg.modbusd_fd = dup_or_neg1(cfg.modbusd_fd);
+    svc_cfg.sockd_fd   = dup_or_neg1(cfg.sockd_fd);
+    svc_cfg.uaad_fd    = dup_or_neg1(cfg.uaad_fd);
+    svc_cfg.mmsd_fd    = dup_or_neg1(cfg.mmsd_fd);
+    p.services_ = std::make_unique<HostServices>(svc_cfg.host_caps, svc_cfg.netd_fd,
+                                              svc_cfg.mqttd_fd, svc_cfg.modbusd_fd, svc_cfg.sockd_fd, svc_cfg.uaad_fd,
+                                              svc_cfg.mmsd_fd);
 
     TplcCtx& c = p.ctx_;
     memset(&c, 0, sizeof c);

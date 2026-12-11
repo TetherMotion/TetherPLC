@@ -49,14 +49,16 @@ int spawnEngine(int (*engineMain)(int), int& ctlOut, std::thread& threadOut) {
     return ctl;
 }
 
-void stopOne(int& ctl, bool owned, std::thread& thread) {
-    if (ctl >= 0 && !owned) {
+void stopOne(int& ctl, bool, std::thread& thread) {
+    /* The ctl fd is the runtime-owned ORIGINAL; program generations
+       hold dup()s and never own this copy. Closing it is what EOFs
+       the engine exactly once — at runtime shutdown — no matter how
+       many generations came and went. */
+    if (ctl >= 0) {
         close(ctl);
     }
     ctl = -1;
     if (thread.joinable()) {
-        /* Normally the service destruction has already closed the scan
-           endpoint, so the engine observes EOF and returns promptly. */
         thread.join();
     }
 }
