@@ -950,6 +950,15 @@ if(NOT CMAKE_CROSSCOMPILING)
   set_tests_properties(library_pkg PROPERTIES
     SKIP_RETURN_CODE 77 TIMEOUT 120)
 
+  # project builds carry the project name: build/<project>.tplc, not a
+  # shared app.tplc that makes every project's artifact look identical
+  add_test(NAME project_package_name
+    COMMAND ${CMAKE_COMMAND} -E env
+      "BUILD=$<TARGET_FILE_DIR:tether-plc>"
+      bash ${CMAKE_SOURCE_DIR}/tests/pkg/project_package_name.sh)
+  set_tests_properties(project_package_name PROPERTIES
+    SKIP_RETURN_CODE 77 TIMEOUT 120)
+
   # Atc_TempCtrl advanced temperature-control library (plan 21 C0
   # consumer): PID/cascade/Smith, LQR/LQG + autotuners, profile
   # programmer — packaged as --library, consumed via --lib, and

@@ -24,7 +24,7 @@ Two halves:
   `src/`, `.gitignore`, initial git commit via `git2` — no database).
   `run`/`sim`/`dev`/`serve` auto-discover the project by walking up to
   `.tplc/project.json` (`--project` overrides) and compile the
-  manifest's `sources` into `build/app.tplc`, naming the
+  manifest's `sources` into `build/<project>.tplc`, naming the
   session/image/ctl socket after the project. `tplc git
   status|diff|commit|log|branch` + `tplc projects` expose the
   per-project repo; `tplc serve` mirrors the same ops over `/ws`

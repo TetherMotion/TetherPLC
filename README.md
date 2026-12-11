@@ -356,9 +356,9 @@ tplc project set K=V …  # edit manifest fields without a text editor
 `project_*` ops) look for `.tplc/project.json` starting at the cwd and
 walking up; `--project /path` (CLI) or `project_open` (WS) targets a
 specific directory. When a manifest is found, its `sources` are
-compiled into `<project>/build/app.tplc` and the session/image/ctl
-socket are named after the project; explicit source arguments override
-the manifest.
+compiled into `<project>/build/<project>.tplc` and the
+session/image/ctl socket are named after the project; explicit source
+arguments override the manifest.
 
 **Git** — all commits are manual (`tplc git commit <msg>` stages
 everything first). `tplc git diff [path]` diffs worktree vs HEAD;

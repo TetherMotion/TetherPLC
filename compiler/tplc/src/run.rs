@@ -354,7 +354,9 @@ fn ensure_package(tools: &Tools, o: &RunOpts, pos: &[String]) -> Result<PathBuf,
         None => std::env::temp_dir().join(format!("tplc-{}", o.name)),
     };
     std::fs::create_dir_all(&workdir).map_err(|e| format!("workdir: {e}"))?;
-    let pkg = workdir.join("app.tplc");
+    /* project artifacts carry the project/session name — `app.tplc`
+       made every project's build output indistinguishable. */
+    let pkg = workdir.join(format!("{}.tplc", o.name));
     let mut cmd = Command::new(&tplcc);
     cmd.arg("build").args(pos).arg("-o").arg(&pkg);
     let cache_dir = o
