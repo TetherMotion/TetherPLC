@@ -329,6 +329,16 @@ Consequences that matter when touching anything string-adjacent:
 - **pgrep/pkill -f self-match:** a pattern that appears in your own
   shell command line kills/matches the shell itself. Anchor patterns
   (`^python3 tests/...`) or kill by PID.
+- **leaked monoliths distort timing tests machine-wide:** monolithic
+  `.tplx` runtimes are scan-paced (`hz:0` is intentional) and pin a
+  core at 100% CPU forever. A leaked one from an interrupted test
+  inflates loadavg for hours and silently flakes every
+  timing-sensitive suite (scan-lateness checks above all). Before
+  trusting a latency/timing failure, check
+  `ps aux | grep -E '\.tplx|tether-plc'` for leftovers and kill by
+  PID; on a desktop under real use, expect multi-ms CFS wakeup noise
+  regardless — timing gates must be load-aware (see
+  tests/debug/stress.sh for the pattern).
 - libcurl behaviors that cost days: `CURLOPT_CONNECT_ONLY` wants `1L`
   (2L runs the full protocol); `curl_easy_cleanup` closes the socket
   even after connect-only completes, and the multi interface
