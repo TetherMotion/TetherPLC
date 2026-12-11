@@ -564,8 +564,17 @@ fn link_monolith_executable(
     library_objs: &[PathBuf],
     rt_lib: &std::path::Path,
     embedded_pkg_obj: &std::path::Path,
+    strip: bool,
 ) -> Result<(), String> {
     let mut cmd = std::process::Command::new(&core.linker);
+    if strip {
+        /* production artifacts ship stripped: the symtab is ~half the
+           bytes (15.3 -> 7.4 MB on the trivial program) and the
+           runtime-core ships without debug info anyway, so the table
+           buys little beyond function names in a backtrace.
+           --monolith-unstripped keeps them for fault analysis. */
+        cmd.arg("-s");
+    }
     cmd.arg("-o")
         .arg(out_path)
         .arg(program_obj)
@@ -597,6 +606,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     let mut pic_blob = false;
     let mut library_mode = false;
     let mut monolith = false;
+    let mut monolith_unstripped = false;
     let mut deploy_map_arg: Option<String> = None;
     let mut runtime_core_arg: Option<String> = None;
     let mut package_out: Option<PathBuf> = None;
@@ -646,6 +656,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
             "--pic-blob" => pic_blob = true,
             "--library" => library_mode = true,
             "--monolith" => monolith = true,
+            "--monolith-unstripped" => monolith_unstripped = true,
             "--deploy-map" => {
                 deploy_map_arg = Some(args[i + 1].clone());
                 i += 1;
@@ -1631,6 +1642,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
             &monolith_library_objs,
             rt_lib,
             &embedded_obj,
+            !monolith_unstripped,
         ) {
             if json_mode {
                 println!("{}", stage_failure_json("monolith_link", &e));

@@ -48,6 +48,29 @@ def build(out, monolith):
 build(f"{w}/warm.tplc", False)
 build(f"{w}/warm.tplx", True)
 
+# artifact shape (acceptance matrix row): the monolith ships stripped
+# — the symtab is ~half the bytes and the runtime-core carries no
+# debug info anyway. Budget 10 MiB for the trivial program (measured
+# ~7.4): catches runtime-core bloat regressions (accidental static
+# deps, debug sections creeping back in) with load-independent margin.
+import os, re
+sz = os.path.getsize(f"{w}/warm.tplx")
+file_out = subprocess.run(["file", f"{w}/warm.tplx"],
+                          capture_output=True).stdout.decode()
+artifact_fail = []
+if sz <= 10 * 1024 * 1024:
+    print(f"PASS artifact size {sz} <= 10 MiB budget (stripped)")
+else:
+    print(f"FAIL artifact size {sz} over 10 MiB budget")
+    artifact_fail.append(f"size {sz} > 10 MiB")
+if "not stripped" not in file_out:
+    print("PASS artifact ships stripped")
+else:
+    print("FAIL artifact ships stripped")
+    artifact_fail.append("not stripped")
+if artifact_fail:
+    sys.exit(1)
+
 # cache-hit republish: same input twice in a row
 hits = [build(f"{w}/hit{i}.tplx", True) for i in range(3)]
 hit_med = statistics.median(hits)
