@@ -2191,6 +2191,15 @@ if(NOT CMAKE_CROSSCOMPILING)
   set_tests_properties(monolith_hotswap_inprocess PROPERTIES
     SKIP_RETURN_CODE 77 TIMEOUT 300 RESOURCE_LOCK plc_scan)
 
+  # crash recovery boots the deployed generation, not the
+  # factory-embedded one (bootgen lineage mirror)
+  add_test(NAME monolith_bootgen_lineage
+    COMMAND ${CMAKE_COMMAND} -E env
+      "BUILD=$<TARGET_FILE_DIR:tether-plc>"
+      bash ${CMAKE_SOURCE_DIR}/tests/monolith/bootgen_lineage.sh)
+  set_tests_properties(monolith_bootgen_lineage PROPERTIES
+    SKIP_RETURN_CODE 77 TIMEOUT 300 RESOURCE_LOCK plc_scan)
+
   add_test(NAME gpl_hygiene
     COMMAND bash ${CMAKE_SOURCE_DIR}/tests/gpl_hygiene.sh)
   set_tests_properties(gpl_hygiene PROPERTIES TIMEOUT 60)

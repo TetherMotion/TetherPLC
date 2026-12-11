@@ -149,7 +149,10 @@ static Status installSandboxImpl(bool monolith) {
 }
 
 Status installSandbox() {
-    return installSandboxImpl(false);
+    /* Engines run in-process in every mode — there is exactly one
+       valid profile, the network-capable one. See
+       docs/plc/monolith-security.md for the re-signoff. */
+    return installSandboxImpl(true);
 }
 
 Status installSandboxMonolith() {

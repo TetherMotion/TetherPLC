@@ -23,7 +23,7 @@ cleanup() {
     [ -n "$SLV" ] && kill "$SLV" 2>/dev/null
     # auto-rt children are serve's; kill the process group strays
     pkill -P "$(cat $W/serve.pid 2>/dev/null)" 2>/dev/null
-    rm -rf "$W"
+    [ -z "${KEEP:-}" ] && rm -rf "$W"
 }
 trap cleanup EXIT
 
@@ -125,16 +125,17 @@ else
     tail -6 "$W/serve.log"
 fi
 
-# spawn-shape: bridge must carry --skip-pdo all, plc --ec-buses
-BRARGS=$(ps -e -o cmd | grep "tether-plc-bridge --image" | grep -v grep | head -1)
-if echo "$BRARGS" | grep -q -- "--skip-pdo all"; then
-    ok "bridge spawned with --skip-pdo all"
+# spawn-shape: NO bridge anywhere — serve spawns the runtime directly
+# with --ec-buses/--ec-map/--simdir and the map pumps in-process
+if ps -e -o cmd | grep "tether-plc-bridge" | grep -v grep >/dev/null 2>&1; then
+    bad "bridge process exists — the monolithic topology spawns none"
 else
-    bad "bridge spawn args wrong: $BRARGS"
+    ok "no bridge process — runtime is supervised directly"
 fi
-PLARGS=$(ps -e -o cmd | grep "tether-plc --image" | grep -v grep | head -1)
-if echo "$PLARGS" | grep -q -- "--ec-buses" && echo "$PLARGS" | grep -q -- "--ec-map"; then
-    ok "plc spawned with --ec-buses/--ec-map"
+PLARGS=$(ps -e -o cmd | grep "tether-plc --image" | grep -- "$W/ctl.sock" | grep -v grep | head -1)
+if echo "$PLARGS" | grep -q -- "--ec-buses" && echo "$PLARGS" | grep -q -- "--ec-map" \
+   && echo "$PLARGS" | grep -q -- "--simdir"; then
+    ok "plc spawned with --ec-buses/--ec-map/--simdir"
 else
     bad "plc spawn args wrong: $PLARGS"
 fi

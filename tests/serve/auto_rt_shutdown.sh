@@ -95,19 +95,25 @@ print("PASS compile + DEPLOY_MAP package accepted")
 PY
 [ $? -eq 0 ] || { echo "FAIL: package/meta phase"; cat "$W/serve.log"; exit 1; }
 
-BRIDGE_PID=
+# bridgeless topology: serve spawns the runtime directly as its own
+# child; the deploy map pumps in-process inside it
+PLC_PID=
 for _ in $(seq 1 100); do
-    BRIDGE_PID=$(pgrep -f "tether-plc-bridge .*--map $SIM/deploy.map" | head -n1 || true)
-    [ -n "$BRIDGE_PID" ] && break
-    kill -0 "$SRV_PID" 2>/dev/null || { echo "FAIL: serve died before bridge spawn"; cat "$W/serve.log"; exit 1; }
+    PLC_PID=$(pgrep -P "$SRV_PID" -f "tether-plc --image" | head -n1 || true)
+    [ -n "$PLC_PID" ] && break
+    kill -0 "$SRV_PID" 2>/dev/null || { echo "FAIL: serve died before runtime spawn"; cat "$W/serve.log"; exit 1; }
     sleep 0.1
 done
-[ -n "$BRIDGE_PID" ] || { echo "FAIL: deploy-map bridge never spawned"; cat "$W/serve.log"; exit 1; }
-echo "PASS deploy-map bridge spawned (pid $BRIDGE_PID)"
+[ -n "$PLC_PID" ] || { echo "FAIL: deploy-map runtime never spawned"; cat "$W/serve.log"; exit 1; }
+echo "PASS deploy-map runtime spawned directly (pid $PLC_PID)"
 
-PLC_PID=$(pgrep -P "$BRIDGE_PID" -f "tether-plc --image" | head -n1 || true)
-[ -n "$PLC_PID" ] || { echo "FAIL: bridge has no tether-plc child"; cat "$W/serve.log"; exit 1; }
-echo "PASS bridge plc child running (pid $PLC_PID)"
+# scoped to this serve's own tree — machine-wide pgrep would match
+# unrelated legacy runs on a shared box
+if pgrep -P "$SRV_PID" -f "tether-plc-bridge" >/dev/null 2>&1; then
+    echo "FAIL: serve spawned a bridge in the monolithic topology"
+    exit 1
+fi
+echo "PASS no bridge process"
 
 for _ in $(seq 1 100); do
     [ -f "$SIM/sim_out" ] && break
@@ -195,23 +201,17 @@ print("PASS map-change start accepted")
 PY
 [ $? -eq 0 ] || { echo "FAIL: map-change restart phase"; cat "$W/serve.log"; exit 1; }
 
-OLD_BRIDGE=$BRIDGE_PID
+OLD_PLC=$PLC_PID
 for _ in $(seq 1 100); do
-    NEW_BRIDGE=$(pgrep -f "tether-plc-bridge .*--map $SIM/deploy.map" | head -n1 || true)
-    if [ -n "$NEW_BRIDGE" ] && [ "$NEW_BRIDGE" != "$OLD_BRIDGE" ]; then
-        BRIDGE_PID=$NEW_BRIDGE
+    NEW_PLC=$(pgrep -P "$SRV_PID" -f "tether-plc --image" | head -n1 || true)
+    if [ -n "$NEW_PLC" ] && [ "$NEW_PLC" != "$OLD_PLC" ]; then
+        PLC_PID=$NEW_PLC
         break
     fi
     sleep 0.1
 done
-[ -n "$BRIDGE_PID" ] && [ "$BRIDGE_PID" != "$OLD_BRIDGE" ] \
-    || { echo "FAIL: map-change did not restart the bridge"; cat "$W/serve.log"; exit 1; }
-for _ in $(seq 1 100); do
-    PLC_PID=$(pgrep -P "$BRIDGE_PID" -f "tether-plc --image" | head -n1 || true)
-    [ -n "$PLC_PID" ] && break
-    sleep 0.1
-done
-[ -n "$PLC_PID" ] || { echo "FAIL: restarted bridge has no plc child"; cat "$W/serve.log"; exit 1; }
+[ -n "$PLC_PID" ] && [ "$PLC_PID" != "$OLD_PLC" ] \
+    || { echo "FAIL: map-change did not restart the runtime"; cat "$W/serve.log"; exit 1; }
 HELPER_PIDS=$(pgrep -P "$PLC_PID" | tr '\n' ' ' || true)
 for _ in $(seq 1 100); do
     "$TPLC" ctl "$CTL" prog 2>/dev/null | grep -q "state running" && break
@@ -235,7 +235,7 @@ SRV_PID=
 echo "PASS tplc serve exited"
 sleep 0.5
 
-for pid in "$BRIDGE_PID" "$PLC_PID" $HELPER_PIDS; do
+for pid in "$PLC_PID" $HELPER_PIDS; do
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
         echo "FAIL: runtime pid $pid survived serve shutdown"
         ps -fp "$pid" || true
@@ -244,8 +244,7 @@ for pid in "$BRIDGE_PID" "$PLC_PID" $HELPER_PIDS; do
 done
 echo "PASS bridge/plc/helper processes reaped"
 
-if pgrep -f "tether-plc.*$CTL" >/dev/null 2>&1 \
-   || pgrep -f "tether-plc-bridge.*$SIM/deploy.map" >/dev/null 2>&1; then
+if pgrep -f "tether-plc.*$CTL" >/dev/null 2>&1; then
     echo "FAIL: runtime process survived serve shutdown"
     ps -eo pid,ppid,pgid,cmd | rg "tether-plc.*($CTL|$SIM/deploy.map)" | rg -v rg || true
     exit 1

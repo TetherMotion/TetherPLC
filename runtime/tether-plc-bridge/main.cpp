@@ -718,6 +718,10 @@ int main(int argc, char** argv) {
     tplc::Supervisor sup({tplc::RESPAWN_ON_FAULT, 1000, 3, 3000});
     bool have_plc = !plc_args.empty();
     if (have_plc) {
+        /* Ownership handshake: in this topology the bridge pumps the
+           file transports, so the PLC must not start its in-process
+           pump for the same map.  Exactly one pumper per channel. */
+        plc_args.push_back("--no-map-pump");
         if (sup.spawn(plc_args) < 0) {
             TETHER_LOGE(TAG,
                 "cannot spawn the tether-plc child — check that the "

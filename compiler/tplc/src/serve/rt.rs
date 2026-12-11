@@ -34,6 +34,10 @@ pub(crate) struct RtSup {
     /// Set once a spawn was attempted with no tether-plc/tplc-image —
     /// log the reason a single time instead of every tick.
     pub warned_missing: bool,
+    /// shm image the supervisor spawns children against — serve owns
+    /// its lifecycle (create on spawn, unlink at shutdown) now that
+    /// no bridge master exists.
+    pub image: String,
     /// First spawn boots --stopped: a fresh runtime has nothing to
     /// preserve, so the first deploy doesn't hit the "replaces the
     /// running program" confirm.  Crash-restarts spawn RUNNING to
@@ -83,6 +87,7 @@ impl Default for RtSup {
             crashes: 0,
             down_since: None,
             warned_missing: false,
+            image: String::new(),
             spawned_once: false,
             child_is_bridge: false,
             map_dirty: false,
@@ -326,6 +331,20 @@ pub(crate) fn stop_runtime(cfg: &ServeCfg) {
     let pkg_file = std::env::temp_dir()
         .join(format!("tplc-serve-{}.tplc", std::process::id()));
     let _ = std::fs::remove_file(pkg_file);
+    /* Image lifecycle is serve-owned in the bridgeless topology: the
+       runtime only ever attaches, so nothing else releases the shm.
+       Best-effort — a missing tplc-image or an already-unlinked image
+       are both fine at shutdown. */
+    let image = cfg.rt.lock().unwrap().image.clone();
+    if !image.is_empty() {
+        if let Some(cli) = cfg.tools.find("tplc-image") {
+            let _ = std::process::Command::new(cli)
+                .args(["unlink", &image])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
 }
 
 /// Spawn tether-plc-bridge supervising a tether-plc child: the bridge
@@ -439,6 +458,7 @@ pub(crate) fn spawn_supervisor(cfg: &ServeCfg) {
             })
             .unwrap_or_else(|| ("main".to_string(), 64, 64));
         let image = crate::run::default_image(&name);
+        cfg.rt.lock().unwrap().image = image.clone();
         let cwd = proj.clone();
         let pkg_file =
             std::env::temp_dir().join(format!("tplc-serve-{}.tplc", std::process::id()));
@@ -491,11 +511,9 @@ fn tick(
             if st.map_dirty {
                 st.map_dirty = false;
                 let want = deployed_map_hash(cfg);
-                let drift = if st.child_is_bridge {
-                    want != st.spawned_map_hash
-                } else {
-                    want != 0 && st.child.is_some() && !st.bridge_disabled
-                };
+                /* uniform hash comparison: covers map-arrives (0→X),
+                   map-changes (X→Y), and map-removed (X→0) alike */
+                let drift = st.child.is_some() && want != st.spawned_map_hash;
                 if drift {
                     eprintln!(
                         "tplc serve: deploy map changed — restarting \
@@ -543,52 +561,29 @@ fn tick(
             return;
         }
 
-        /* package carries a DEPLOY_MAP section → the deploy map must
-           actually run: spawn tether-plc-bridge, which owns the image,
-           supervises tether-plc, and pumps image↔simdir transports.
-           Packages without a map keep the plain tether-plc child. */
-        let map_text = if st.bridge_disabled {
-            None
-        } else {
-            deploy_map_text(&pkg)
-        };
-        if let Some(map_text) = map_text {
-            if let Some(bridge) = tools.find("tether-plc-bridge") {
-                let map_path = cfg.simdir.join("deploy.map");
-                if std::fs::write(&map_path, map_text.as_bytes()).is_ok() {
-                    let extra: Vec<String> = boot_extra_args(cfg, st.spawned_once, st.run_after_spawn);
-                    match spawn_bridge(
-                        tools, &bridge, image, &map_path, &cfg.simdir,
-                        pkg_file, &cfg.ctl_sock, &extra, cwd.as_deref(),
-                    ) {
-                        Ok(c) => {
-                            st.spawned_once = true;
-                            st.run_after_spawn = false;
-                            st.child = Some(c);
-                            st.child_is_bridge = true;
-                            st.spawned_map_hash = map_hash(&map_text);
-                            st.spawned_at = Some(now);
-                            /* fresh hung-window: the child gets
-                               HUNG_AFTER from NOW to bind its ctl
-                               socket, not from whenever the outage
-                               began */
-                            st.down_since = Some(now);
-                            st.next_spawn = now + backoff(0);
-                            st.warned_missing = false;
-                            return;
-                        }
-                        Err(e) => {
-                            if !st.warned_missing {
-                                st.warned_missing = true;
-                                eprintln!("tplc serve: auto runtime spawn: {e}");
-                            }
-                            st.next_spawn = now + backoff(st.crashes + 1);
-                            return;
-                        }
-                    }
-                }
-            }
+        /* Monolithic architecture, universal: the runtime pumps the
+           deploy map IN-PROCESS (key= file transports and pdo channels
+           alike — cyclic EtherCAT is scan-aligned pump threads owned
+           by the PLC) and serve supervises the child directly.  No
+           bridge process anywhere in the topology; the bridge binary
+           remains only for manual/legacy use. */
+        let map_text = deploy_map_text(&pkg);
+        let mut extra: Vec<String> = Vec::new();
+        let mut map_h = 0u64;
+        if let Some(ref mt) = map_text {
+            extra.push("--simdir".into());
+            extra.push(cfg.simdir.to_string_lossy().into_owned());
+            /* passed unconditionally once a map exists: buses.json may
+               not exist yet, but the PLC re-reads it every ~2 s, so
+               buses configured after this spawn still come up without
+               a runtime restart */
+            extra.push("--ec-buses".into());
+            extra.push(cfg.simdir.join("buses.json").to_string_lossy().into_owned());
+            extra.push("--ec-map".into());
+            extra.push(cfg.simdir.join("deploy.map").to_string_lossy().into_owned());
+            map_h = map_hash(mt);
         }
+        extra.extend(boot_extra_args(cfg, st.spawned_once, st.run_after_spawn));
 
         if let Err(e) = crate::run::ensure_image(tools, image, in_sz, out_sz) {
             if !st.warned_missing {
@@ -597,14 +592,13 @@ fn tick(
             }
             return;
         }
-        let extra: Vec<String> = boot_extra_args(cfg, st.spawned_once, st.run_after_spawn);
         match crate::run::spawn_rt(tools, image, pkg_file, &cfg.ctl_sock, &extra, cwd.as_deref()) {
             Ok(c) => {
                 st.spawned_once = true;
                 st.run_after_spawn = false;
                 st.child = Some(c);
                 st.child_is_bridge = false;
-                st.spawned_map_hash = 0;
+                st.spawned_map_hash = map_h;
                 st.spawned_at = Some(now);
                 /* fresh hung-window: the child gets HUNG_AFTER from NOW to
                    bind its ctl socket, not from whenever the outage began */

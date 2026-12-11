@@ -92,6 +92,7 @@ int main(int argc, char** argv) {
     uint64_t poll_ns = 1000 * 1000;          /* 1 ms max idle         */
     uint64_t shadow_budget_ns = 200000;      /* slack needed to tick  */
     bool     stopped_boot = false;
+    bool     no_map_pump = false;
     uint32_t ctx_flags = 0;
 
     for (int i = 1; i < argc; i++) {
@@ -108,6 +109,7 @@ int main(int argc, char** argv) {
         else if (a == "--ec-map") ec_map = next();
         else if (a == "--ec-bus") ec_bus = next();
         else if (a == "--ec-buses") ec_buses = next();
+        else if (a == "--no-map-pump") no_map_pump = true;
         else if (a == "--simdir") sim_dir = next();
         else if (a == "--module") module_path = next();
         else if (a == "--package") package_path = next();
@@ -222,25 +224,22 @@ int main(int argc, char** argv) {
     }
     tplc_image_set_plc_status(&img, TPLC_IMG_PLC_OPEN);
 
-    /* out-of-sandbox network helper: spawn BEFORE installSandbox —
-       fork/exec are not whitelisted afterwards. The socketpair is
-       AF_UNIX, which the seccomp profile permits, so the scan can
-       reach HTTP(S) through the netd ABI even fully confined. */
-    /* Monolithic mode never re-execs the legacy protocol helpers. Their
-       engines are being moved in-process behind the same service ABI;
-       IEC 61850 is the deliberate temporary exception and remains an
-       external helper until its licensing/architecture decision is made. */
+    /* Engines run in-process in every mode — the monolithic
+       architecture is the universal one: hot-swap works regardless
+       (swap generations are dlopened modules either way), and the
+       helper-process split only ever existed to keep network sockets
+       out of the scan process's seccomp reach. That containment was
+       re-signed-off as not claimable inside one process; see
+       docs/plc/monolith-security.md. Threads start BEFORE
+       installSandbox — the profile permits clone/AF_UNIX. IEC 61850
+       is the deliberate temporary exception and remains an external
+       helper until its licensing/architecture decision is made. */
     tplc::ProtocolEngines protocol_engines;
-    int netd_fd = static_boot ? protocol_engines.startNetd()
-                              : tplc::spawnNetd();
-    int mqttd_fd = static_boot ? protocol_engines.startMqttd()
-                               : tplc::spawnMqttd();
-    int modbusd_fd = static_boot ? protocol_engines.startModbusd()
-                                 : tplc::spawnModbusd();
-    int sockd_fd = static_boot ? protocol_engines.startSockd()
-                               : tplc::spawnSockd();
-    int uaad_fd = static_boot ? protocol_engines.startUaad()
-                              : tplc::spawnUaad();
+    int netd_fd = protocol_engines.startNetd();
+    int mqttd_fd = protocol_engines.startMqttd();
+    int modbusd_fd = protocol_engines.startModbusd();
+    int sockd_fd = protocol_engines.startSockd();
+    int uaad_fd = protocol_engines.startUaad();
     /* IEC 61850 deliberately stays an external helper even in
        monolithic builds — the libiec61850 licensing/architecture
        decision is unresolved; see the program plan. */
@@ -250,8 +249,7 @@ int main(int argc, char** argv) {
        journaled escape. Install before any module bytes are touched;
        the whitelist keeps dlopen/ctl/retain paths working. */
     if (!no_sandbox) {
-        tplc::Status sbst = static_boot ? tplc::installSandboxMonolith()
-                                        : tplc::installSandbox();
+        tplc::Status sbst = tplc::installSandbox();
         if (!sbst.ok()) {
             fprintf(stderr, "tether-plc: sandbox failed (%d) %s\n",
                     sbst.code, sbst.msg.c_str());
@@ -296,6 +294,38 @@ int main(int argc, char** argv) {
                         boot_iomap, boot_migd;  /* sections from --package */
     uint8_t  boot_hash[32] = {};
     char     boot_ver[32] = {};
+    /* Bootgen lineage: a monolith that was hot-swapped must recover
+       the DEPLOYED generation after a process restart, not the
+       factory program embedded at build time — the industrial
+       analogue of a boot project in flash.  Successful swaps/
+       prepares/promotes mirror their package at
+       <packages>/bootgen.tplc; when one exists and no explicit
+       --package was given, boot it exactly like a --package boot
+       (dynamic dlopen path — the embedded program stays dormant).
+       Anything unreadable falls back to the embedded artifact, which
+       is always a bootable generation.  Dynamic --package boots are
+       unaffected: generation bookkeeping there is the deploy tool's
+       explicit artifact management. */
+    if (package_path.empty() && static_boot) {
+        const std::string bootgen = packages_dir + "/bootgen.tplc";
+        if (FILE* probe = fopen(bootgen.c_str(), "rb")) {
+            fclose(probe);
+            /* probe first: a corrupt/half-written mirror must fall
+               back to the embedded generation, not fail the boot */
+            auto bres = tplc::Package::open(bootgen);
+            if (bres.ok()) {
+                package_path = bootgen;
+                fprintf(stderr,
+                        "tether-plc: bootgen lineage — booting the last "
+                        "deployed generation (%s)\n", bootgen.c_str());
+            } else {
+                fprintf(stderr,
+                        "tether-plc: bootgen %s unreadable (%d) — "
+                        "falling back to the embedded program\n",
+                        bootgen.c_str(), bres.st.code);
+            }
+        }
+    }
     if (!package_path.empty() || static_boot) {
         std::optional<tplc::Package> pkg_holder;
         if (!package_path.empty()) {
@@ -395,7 +425,12 @@ int main(int argc, char** argv) {
         memcpy(boot_hash, pkg.header().content_hash, 32);
         std::string bv = manifest_str(pkg.manifestJson(), "version");
         snprintf(boot_ver, sizeof boot_ver, "%s", bv.c_str());
-        if (!static_boot) {
+        /* extraction is driven by boot INTENT, not binary shape: an
+           explicit --package always loads dynamically, and so does a
+           bootgen-recovered generation inside a monolith — only the
+           factory-embedded boot (no package path at all) executes the
+           statically linked program */
+        if (!package_path.empty()) {
             char tpath[] = "/tmp/tplc_pkg_XXXXXX";
             int fd = mkstemp(tpath);
             if (fd < 0 || write(fd, obj.data, obj.size) != (ssize_t)obj.size) {
@@ -750,6 +785,7 @@ int main(int argc, char** argv) {
         std::vector<uint8_t>          layd;
         std::vector<uint8_t>          smap;
         std::vector<uint8_t>          imap;
+        std::string                   pkg_path;
         uint8_t  pkg_hash[32] = {};
         char     pkg_version[32] = {};
         /* migrate outcome from SHADOW_LOAD (for STATE_DIFF after
@@ -1198,15 +1234,25 @@ int main(int argc, char** argv) {
        the monolith-side mirror of the bridge's --skip-pdo ownership
        partitioning. */
     tplc::ImageMapPump image_map_pump;
-    if (static_boot && !pkg_iomap.empty()) {
+    /* The in-process pump is the universal architecture, not a
+       monolith special case: whenever the boot package carries a
+       deploy map and no external pumper owns the transports, this
+       process pumps it. Bridge-supervised children pass
+       --no-map-pump because the bridge owns the file transports in
+       that topology — exactly one pumper ever exists per channel. */
+    if (!no_map_pump && !pkg_iomap.empty()) {
         mkdir(sim_dir.c_str(), 0755);
         const std::string map_text((const char*)pkg_iomap.data(),
                                    (size_t)pkg_iomap.size());
-        /* EcPumpThread still consumes a map path. Materialize the embedded
-           map as a diagnostic/runtime artifact; the executable itself does
-           not depend on that file pre-existing. */
-        if (ec_map.empty()) {
+        /* EcPumpThread still consumes a map path. Materialize the boot
+           package's map at whatever ec_map path is in effect — the
+           boot artifact is authoritative over any pre-existing file
+           there; the runtime itself does not depend on the file
+           pre-existing. An explicitly passed --ec-map must not
+           suppress this (serve passes the path for diagnostics). */
+        if (ec_map.empty())
             ec_map = sim_dir + "/deploy.map";
+        {
             bool same = false;
             {
                 std::ifstream ef(ec_map, std::ios::binary);
@@ -2355,6 +2401,9 @@ int main(int argc, char** argv) {
             return;
         }
         unload_program();
+        /* an intentionally empty plc recovers empty — drop the
+           bootgen lineage mirror with the program */
+        ::unlink((packages_dir + "/bootgen.tplc").c_str());
         mgmt_epoch++;
         emit_transition(PS_STOPPED, PS_EMPTY, 0);
         TplcCtlProgStateChange sc{PS_STOPPED, PS_EMPTY, 0};
@@ -2386,6 +2435,28 @@ int main(int argc, char** argv) {
                 it->second.trust_dir.empty() ? trust_dir
                                              : it->second.trust_dir};
     };
+    /* Bootgen lineage mirror: the last successfully activated package
+       is copied to <packages>/bootgen.tplc so a process restart boots
+       the deployed generation instead of the factory-embedded one.
+       Best-effort — the in-memory online change is already committed;
+       a mirror failure degrades crash recovery to the embedded
+       artifact and is worth a loud warning, never a failed swap. */
+    auto bootgen_mirror = [&](const std::string& src) {
+        mkdir(packages_dir.c_str(), 0755);
+        const std::string dst = packages_dir + "/bootgen.tplc";
+        const std::string staging = dst + ".tmp";
+        std::error_code ec;
+        std::filesystem::copy_file(src, staging,
+                                   std::filesystem::copy_options::overwrite_existing,
+                                   ec);
+        if (ec || ::rename(staging.c_str(), dst.c_str()) != 0) {
+            ::unlink(staging.c_str());
+            fprintf(stderr, "tether-plc: WARNING bootgen mirror of %s "
+                            "failed — crash recovery boots the embedded "
+                            "generation\n", src.c_str());
+        }
+    };
+
     ctl.on(TPLC_OP_PROG_PREPARE, [&](int fd, uint16_t t,
                                      const uint8_t* payload,
                                      uint32_t len, uint64_t req) {
@@ -2497,6 +2568,11 @@ int main(int argc, char** argv) {
               std::string((const char*)d.name,
                           strnlen((const char*)d.name,
                                   TPLC_PROG_NAME_MAX)));
+        /* bootgen mirrors packages only — a bare-module prepare has
+           no package artifact to recover */
+        if (mpath.size() >= 5 &&
+            mpath.compare(mpath.size() - 5, 5, ".tplc") == 0)
+            bootgen_mirror(mpath);
         emit_transition(PS_EMPTY, PS_STOPPED, 0);
         tplc_image_set_plc_status(&img, TPLC_IMG_PLC_STOPPED);
         TplcCtlProgStateChange sc{PS_EMPTY, PS_STOPPED, 0};
@@ -2841,6 +2917,7 @@ int main(int argc, char** argv) {
               std::string((const char*)d.name,
                           strnlen((const char*)d.name,
                                   TPLC_PROG_NAME_MAX)));
+        bootgen_mirror(path);
         emit_transition((uint8_t)PS_RUNNING, (uint8_t)PS_RUNNING, 0);
         uint8_t rep[8];
         memcpy(rep, &mo.out_status, 4);
@@ -3041,6 +3118,7 @@ int main(int argc, char** argv) {
         sh.prog->rebindModule(*sh.mod);
         /* the scheduler keeps Program* — register only after the
            Program rests at its final address inside the heap slot */
+        sh.pkg_path = path;
         auto sp = std::make_unique<Shadow>(std::move(sh));
         sp->sched.addProgram(*sp->prog);
         shadows.push_back(std::move(sp));
@@ -3242,6 +3320,7 @@ int main(int argc, char** argv) {
             return;
         }
         Shadow& csel = *shadows[pidx];
+        const std::string promote_pkg_path = csel.pkg_path;
         sdiff.old_blob = prog->snapshotBlob();
         adopt_begin();
         std::vector<bool> susp = snapshot_suspension(*prog);
@@ -3306,6 +3385,8 @@ int main(int argc, char** argv) {
         last_fault = 0;
         mgmt_epoch++;
         emit_transition((uint8_t)PS_RUNNING, (uint8_t)PS_RUNNING, 3);
+        if (!promote_pkg_path.empty())
+            bootgen_mirror(promote_pkg_path);
         audit(fd, "shadow.promote", "adopted");
         fprintf(stderr,
                 "tether-plc: shadow promoted (quarantine %d scans)\n",
@@ -5972,11 +6053,16 @@ int main(int argc, char** argv) {
         retain->flush();              /* final persist on shutdown */
     }
     if (prog) prog->stop();
-    /* Destroy the service owner before stopping engines: closing the
-       scan-side netd fd is the engine's shutdown signal. The scheduler
-       is never driven again after this point. */
+    /* Destroy every service owner before stopping engines: closing
+       the scan-side engine fds is the engines' shutdown signal, and
+       generations hold dup()ed copies — the quarantined predecessor
+       and live shadow candidates keep the pipes open just the same,
+       so they must go first or the engine join never returns. The
+       scheduler is never driven again after this point. */
     prog.reset();
     mod.reset();
+    shadows.clear();
+    quar = Quarantine{};
     protocol_engines.stop();
     image_map_pump.stop();
     ctl.close();
