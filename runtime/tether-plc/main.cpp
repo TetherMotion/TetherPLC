@@ -9,6 +9,8 @@
 #include <tplc/tplc_ctl.h>
 #include <tplc/tplc_mqtt.h>
 #include <tplc/host/Module.hpp>
+#include <tplc/host/EmbeddedPackage.hpp>
+#include <tplc/host/ElfScan.hpp>
 #include <tplc/pkg/Package.hpp>
 #include <tplc/host/Program.hpp>
 #include <tplc/host/Scheduler.hpp>
@@ -45,6 +47,8 @@
 #include <unordered_map>
 #include <unistd.h>
 #include "tether_plc_support.hpp"
+#include "protocol_engines.hpp"
+#include "image_map_pump.hpp"
 #include "../netd/netd_spawn.hpp"
 #include "../mqttd/mqttd_spawn.hpp"
 #include "../modbusd/modbusd_spawn.hpp"
@@ -67,6 +71,7 @@ int main(int argc, char** argv) {
     prctl(PR_SET_TIMERSLACK, 1UL);
     std::string image_path, module_path, package_path, ctl_path;
     std::string ec_iface, ec_map, ec_bus, ec_buses;
+    std::string sim_dir = "/tmp/tplc_sim";
     std::string retain_dir, runbook_dir, instance_name, packages_dir;
     std::string sig_policy = "open";               /* doc 15 §4.1 */
     std::string update_auth = "open";              /* plan 20: strict = updates need trusted sigs */
@@ -101,6 +106,7 @@ int main(int argc, char** argv) {
         else if (a == "--ec-map") ec_map = next();
         else if (a == "--ec-bus") ec_bus = next();
         else if (a == "--ec-buses") ec_buses = next();
+        else if (a == "--simdir") sim_dir = next();
         else if (a == "--module") module_path = next();
         else if (a == "--package") package_path = next();
         else if (a == "--ctl") ctl_path = next();
@@ -140,7 +146,14 @@ int main(int argc, char** argv) {
         else if (a == "--help" || a == "-h") { usage(argv[0]); return 0; }
         else { usage(argv[0]); return 2; }
     }
-    if (image_path.empty() || (module_path.empty() && package_path.empty())) {
+    /* A monolithic executable contains exactly one program. Package
+       arguments may still supply metadata/compatibility for existing
+       tooling (notably tether-plc-sim), but never select different
+       executable code; --module is meaningful only in the legacy
+       runtime binary where the weak static symbols are absent. */
+    const bool static_boot = tplc::Module::staticProgramAvailable();
+    if (image_path.empty() ||
+        (module_path.empty() && package_path.empty() && !static_boot)) {
         usage(argv[0]);
         return 2;
     }
@@ -205,18 +218,32 @@ int main(int argc, char** argv) {
        fork/exec are not whitelisted afterwards. The socketpair is
        AF_UNIX, which the seccomp profile permits, so the scan can
        reach HTTP(S) through the netd ABI even fully confined. */
-    int netd_fd = tplc::spawnNetd();
-    int mqttd_fd = tplc::spawnMqttd();
-    int modbusd_fd = tplc::spawnModbusd();
-    int sockd_fd = tplc::spawnSockd();
-    int uaad_fd = tplc::spawnUaad();
+    /* Monolithic mode never re-execs the legacy protocol helpers. Their
+       engines are being moved in-process behind the same service ABI;
+       IEC 61850 is the deliberate temporary exception and remains an
+       external helper until its licensing/architecture decision is made. */
+    tplc::ProtocolEngines protocol_engines;
+    int netd_fd = static_boot ? protocol_engines.startNetd()
+                              : tplc::spawnNetd();
+    int mqttd_fd = static_boot ? protocol_engines.startMqttd()
+                               : tplc::spawnMqttd();
+    int modbusd_fd = static_boot ? protocol_engines.startModbusd()
+                                 : tplc::spawnModbusd();
+    int sockd_fd = static_boot ? protocol_engines.startSockd()
+                               : tplc::spawnSockd();
+    int uaad_fd = static_boot ? protocol_engines.startUaad()
+                              : tplc::spawnUaad();
+    /* IEC 61850 deliberately stays an external helper even in
+       monolithic builds — the libiec61850 licensing/architecture
+       decision is unresolved; see the program plan. */
     int mmsd_fd = tplc::spawnMmsd();
 
     /* process sandbox (doc 15 §3): default-on, --no-sandbox is the
        journaled escape. Install before any module bytes are touched;
        the whitelist keeps dlopen/ctl/retain paths working. */
     if (!no_sandbox) {
-        tplc::Status sbst = tplc::installSandbox();
+        tplc::Status sbst = static_boot ? tplc::installSandboxMonolith()
+                                        : tplc::installSandbox();
         if (!sbst.ok()) {
             fprintf(stderr, "tether-plc: sandbox failed (%d) %s\n",
                     sbst.code, sbst.msg.c_str());
@@ -261,15 +288,34 @@ int main(int argc, char** argv) {
                         boot_iomap;             /* sections from --package */
     uint8_t  boot_hash[32] = {};
     char     boot_ver[32] = {};
-    if (!package_path.empty()) {
-        auto pres = tplc::Package::open(package_path);
-        if (!pres.ok()) {
-            fprintf(stderr, "tether-plc: package %s unreadable (%d) %s\n",
-                    package_path.c_str(), pres.st.code, pres.st.msg.c_str());
-            tplc_image_close(&img);
-            return 1;
+    if (!package_path.empty() || static_boot) {
+        std::optional<tplc::Package> pkg_holder;
+        if (!package_path.empty()) {
+            auto pres = tplc::Package::open(package_path);
+            if (!pres.ok()) {
+                fprintf(stderr, "tether-plc: package %s unreadable (%d) %s\n",
+                        package_path.c_str(), pres.st.code, pres.st.msg.c_str());
+                tplc_image_close(&img);
+                return 1;
+            }
+            pkg_holder.emplace(std::move(pres.value));
+        } else {
+            const auto span = tplc::embeddedPackageSpan();
+            if (!span.data) {
+                fprintf(stderr, "tether-plc: WARNING no embedded package metadata\n");
+            } else {
+                auto pres = tplc::Package::parse(span.data, span.size);
+                if (!pres.ok()) {
+                    fprintf(stderr, "tether-plc: embedded package unreadable (%d) %s\n",
+                            pres.st.code, pres.st.msg.c_str());
+                    tplc_image_close(&img);
+                    return 1;
+                }
+                pkg_holder.emplace(std::move(pres.value));
+            }
         }
-        tplc::Package pkg = std::move(pres.value);
+        if (pkg_holder) {
+        tplc::Package& pkg = *pkg_holder;
         auto sigst = pkg.verifySignature(sig_policy, trust_dir);
         if (!sigst.ok()) {
             fprintf(stderr, "tether-plc: signature policy (%d) %s\n",
@@ -303,11 +349,26 @@ int main(int argc, char** argv) {
         }
         tplc::PkgSection obj{}, b_layd{}, b_smap{}, b_iomap{};
         /* v1: first target_obj (multi-target selection comes with
-           manifest.targets[] parsing) */
+           manifest.targets[] parsing). A static boot does not extract it:
+           the same program code is already linked into this executable. */
         if (!pkg.section(TPLC_SEC_TARGET_OBJ, obj)) {
             fprintf(stderr, "tether-plc: no target_obj section\n");
             tplc_image_close(&img);
             return 1;
+        }
+        if (static_boot) {
+            /* The statically linked program executes only after the same
+               post-link audit applied to dlopen'ed modules. The embedded
+               target_obj is byte-identical to the generated code link
+               input, so this remains a meaningful gate even though the
+               machine code physically resides in this executable. */
+            tplc::Status escan = tplc::scanModuleImage(obj.data, (size_t)obj.size);
+            if (!escan.ok()) {
+                fprintf(stderr, "tether-plc: embedded program scan failed (%d) %s\n",
+                        escan.code, escan.msg.c_str());
+                tplc_image_close(&img);
+                return 1;
+            }
         }
         /* copy section bytes: PkgSection points into `pkg`, which dies
            at the end of this block */
@@ -321,19 +382,22 @@ int main(int argc, char** argv) {
         memcpy(boot_hash, pkg.header().content_hash, 32);
         std::string bv = manifest_str(pkg.manifestJson(), "version");
         snprintf(boot_ver, sizeof boot_ver, "%s", bv.c_str());
-        char tpath[] = "/tmp/tplc_pkg_XXXXXX";
-        int fd = mkstemp(tpath);
-        if (fd < 0 || write(fd, obj.data, obj.size) != (ssize_t)obj.size) {
-            fprintf(stderr, "tether-plc: extract target_obj failed\n");
-            if (fd >= 0) close(fd);
-            tplc_image_close(&img);
-            return 1;
+        if (!static_boot) {
+            char tpath[] = "/tmp/tplc_pkg_XXXXXX";
+            int fd = mkstemp(tpath);
+            if (fd < 0 || write(fd, obj.data, obj.size) != (ssize_t)obj.size) {
+                fprintf(stderr, "tether-plc: extract target_obj failed\n");
+                if (fd >= 0) close(fd);
+                tplc_image_close(&img);
+                return 1;
+            }
+            close(fd);
+            extracted_so = tpath;
+            module_path = extracted_so;
+            fprintf(stderr, "tether-plc: package %s → %s\n",
+                    package_path.c_str(), extracted_so.c_str());
         }
-        close(fd);
-        extracted_so = tpath;
-        module_path = extracted_so;
-        fprintf(stderr, "tether-plc: package %s → %s\n",
-                package_path.c_str(), extracted_so.c_str());
+        }
     }
 
     /* ---------------- scheduler + swappable program --------------
@@ -361,6 +425,13 @@ int main(int argc, char** argv) {
 
     tplc::ProgramConfig pcfg;
     pcfg.netd_fd = netd_fd;
+    if (static_boot) {
+        if (netd_fd >= 0)    protocol_engines.markNetdOwned();
+        if (mqttd_fd >= 0)   protocol_engines.markMqttdOwned();
+        if (modbusd_fd >= 0) protocol_engines.markModbusdOwned();
+        if (sockd_fd >= 0)   protocol_engines.markSockdOwned();
+        if (uaad_fd >= 0)    protocol_engines.markUaadOwned();
+    }
     pcfg.mqttd_fd = mqttd_fd;
     pcfg.modbusd_fd = modbusd_fd;
     pcfg.sockd_fd = sockd_fd;
@@ -678,7 +749,9 @@ int main(int argc, char** argv) {
 
     auto load_program = [&](const std::string& mpath) -> tplc::Status {
         unload_program();
-        auto mres = tplc::Module::open(mpath, TPLC_EXT_EVENT_TASKS);
+        auto mres = mpath.empty()
+            ? tplc::Module::openStatic(TPLC_EXT_EVENT_TASKS)
+            : tplc::Module::open(mpath, TPLC_EXT_EVENT_TASKS);
         if (!mres.ok()) return mres.st;
         mod = std::make_unique<tplc::Module>(std::move(mres.value));
         const TplcProgramDescriptor& nd = mod->descriptor();
@@ -892,6 +965,129 @@ int main(int argc, char** argv) {
        never re-reads the image. The commit is a no-op: img_out_ is
        a private per-program buffer, i.e. the shadow output region —
        nothing in this path can steer the real image.             */
+    /* Embedded deploy map: the monolith owns file/simdir pumping itself;
+       no tether-plc-bridge child is required. Raw EtherCAT pdo channels
+       are excluded here because EcPumpThread owns their logical-image
+       copies directly. UDP/file-emulated endpoints keep the file pump. */
+    tplc::ImageMapPump image_map_pump;
+    if (static_boot && !pkg_iomap.empty()) {
+        mkdir(sim_dir.c_str(), 0755);
+        const std::string map_text((const char*)pkg_iomap.data(),
+                                   (size_t)pkg_iomap.size());
+        /* EcPumpThread still consumes a map path. Materialize the embedded
+           map as a diagnostic/runtime artifact; the executable itself does
+           not depend on that file pre-existing. */
+        if (ec_map.empty()) {
+            ec_map = sim_dir + "/deploy.map";
+            bool same = false;
+            {
+                std::ifstream ef(ec_map, std::ios::binary);
+                if (ef) {
+                    std::stringstream es;
+                    es << ef.rdbuf();
+                    same = es.str() == map_text;
+                }
+            }
+            if (!same) {
+                const std::string tmp = ec_map + ".tmp";
+                {
+                    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+                    if (f) {
+                        f << map_text;
+                        f.close();
+                        rename(tmp.c_str(), ec_map.c_str());
+                    }
+                }
+            }
+        }
+
+        auto pres = tplc::parse_map(map_text);
+        if (!pres.ok()) {
+            fprintf(stderr, "tether-plc: embedded deploy map parse failed: %s\n",
+                    pres.st.msg.c_str());
+        } else {
+            tplc::IoMap map = std::move(pres.value);
+            auto norm_bus = [](std::string b) {
+                return b.empty() ? std::string("default") : b;
+            };
+            std::vector<std::string> raw_buses;
+            auto add_raw = [&](const std::string& b) {
+                const std::string n = norm_bus(b);
+                if (std::find(raw_buses.begin(), raw_buses.end(), n) == raw_buses.end())
+                    raw_buses.push_back(n);
+            };
+            if (!ec_iface.empty()) add_raw(ec_bus);
+            if (!ec_buses.empty()) {
+                std::ifstream bf(ec_buses);
+                if (bf) {
+                    std::string text((std::istreambuf_iterator<char>(bf)),
+                                     std::istreambuf_iterator<char>());
+                    for (size_t pos = 0;
+                         (pos = text.find('{', pos)) != std::string::npos;) {
+                        const size_t end = text.find('}', pos);
+                        if (end == std::string::npos) break;
+                        const std::string obj = text.substr(pos, end - pos);
+                        pos = end + 1;
+                        auto field = [&](const char* key) -> std::string {
+                            const std::string pat = std::string("\"") + key + "\"";
+                            size_t k = obj.find(pat);
+                            if (k == std::string::npos) return {};
+                            k = obj.find('"', k + pat.size());
+                            if (k == std::string::npos) return {};
+                            const size_t e = obj.find('"', k + 1);
+                            if (e == std::string::npos) return {};
+                            return obj.substr(k + 1, e - k - 1);
+                        };
+                        const std::string name = field("name");
+                        const std::string kind = field("kind");
+                        const std::string iface = field("iface");
+                        if (!name.empty() && kind == "raw" && !iface.empty())
+                            add_raw(name);
+                    }
+                }
+            }
+            if (!raw_buses.empty()) {
+                auto& ch = map.channels;
+                ch.erase(std::remove_if(ch.begin(), ch.end(),
+                    [&](const tplc::MapChannel& c) {
+                        if (c.pdo.empty()) return false;
+                        const auto slash = c.pdo.find('/');
+                        const std::string b = slash == std::string::npos
+                            ? "default" : c.pdo.substr(0, slash);
+                        return std::find(raw_buses.begin(), raw_buses.end(), b) !=
+                               raw_buses.end();
+                    }), ch.end());
+                /* Filtering is ownership partitioning, not a semantic map
+                   edit; a legacy explicit epoch hash can no longer apply. */
+                map.hash.clear();
+            }
+
+            if (!map.channels.empty()) {
+                tplc::BusCatalog bus;
+                const tplc::BusCatalog* busp = nullptr;
+                std::string buswarn;
+                auto bres = tplc::load_bus_catalog(sim_dir, &buswarn);
+                if (bres.ok()) {
+                    bus = std::move(bres.value);
+                    if (!bus.endpoints.empty()) busp = &bus;
+                }
+                auto viol = tplc::validate_map(map, busp);
+                if (!viol.empty()) {
+                    fprintf(stderr, "tether-plc: deploy map validation failed:");
+                    for (const auto& x : viol)
+                        fprintf(stderr, " [%s %d %s]", x.rule.c_str(), x.code,
+                                x.detail.c_str());
+                    fprintf(stderr, "\n");
+                } else {
+                    tplc::infer_map_geometry(map, busp);
+                    if (image_map_pump.start(std::move(map), &img, sim_dir, 500))
+                        fprintf(stderr, "tether-plc: deploy-map file pump in-process (%s)\n",
+                                sim_dir.c_str());
+                }
+            }
+        }
+    }
+
 #ifdef TPLC_ENABLE_ECMASTER    /* In-process EtherCAT master: one scan-aligned pump thread per bus.
        The pump owns the NIC for its lifetime — no orphan pumps, no
        split-brain.  Wire exchange is scan-paced: scanIterationDone()
@@ -906,9 +1102,25 @@ int main(int argc, char** argv) {
                                           delete propagate without a
                                           PLC restart                  */
     std::mutex ec_mtx;
-    struct EcPumpEntry {
+    struct EcBusLink {
         std::string bus;
+        std::string kind;
         std::string iface;
+        std::string peer;
+        uint16_t port = 0;
+
+        std::string desc() const {
+            if (kind == "udp")
+                return "udp " + peer + ":" + std::to_string(port);
+            return "raw " + iface;
+        }
+        bool sameWire(const EcBusLink& o) const {
+            return kind == o.kind && iface == o.iface &&
+                   peer == o.peer && port == o.port;
+        }
+    };
+    struct EcPumpEntry {
+        EcBusLink link;
         std::unique_ptr<tplc::ec::EcPumpThread> pump;
     };
     std::vector<EcPumpEntry> ec_pumps;
@@ -929,25 +1141,53 @@ int main(int argc, char** argv) {
         return root ? dir + "/.state" : dir + "/" + bus + "/.state";
     };
 
-    auto ec_spawn = [&](const std::string& bus, const std::string& iface) {
+    /* Bring-up is SLOW (multi-second slave OP transitions) — it must
+       never run on the scan thread and never under ec_mtx, or scan
+       pacing wedges behind it and the stall watchdog kills the PLC.
+       The ec manager thread below is the sole writer of ec_pumps /
+       ec_start_errors; the mutex only covers the fast pointer
+       mutations so scan-side readers see a consistent vector.      */
+    auto ec_start_pump = [&](const EcBusLink& link,
+                             std::string& errOut)
+            -> std::unique_ptr<tplc::ec::EcPumpThread> {
         auto pump = std::make_unique<tplc::ec::EcPumpThread>();
-        const std::string rootbus = (bus == "default") ? std::string() : bus;
-        if (!pump->start(iface, ec_map, rootbus, &img, ec_state_path(bus))) {
-            ec_start_errors[bus] = pump->error();
-            fprintf(stderr, "tether-plc: EtherCAT bring-up on '%s' failed: %s\n",
-                    iface.c_str(), pump->error().c_str());
-            return;
+        const std::string rootbus = (link.bus == "default") ? std::string() : link.bus;
+        bool ok = false;
+        if (link.kind == "udp")
+            ok = pump->startUdp(link.peer, link.port, ec_map, rootbus,
+                                &img, ec_state_path(link.bus));
+        else
+            ok = pump->start(link.iface, ec_map, rootbus,
+                             &img, ec_state_path(link.bus));
+        if (!ok) {
+            errOut = pump->error();
+            fprintf(stderr, "tether-plc: EtherCAT bring-up on %s failed: %s\n",
+                    link.desc().c_str(), errOut.c_str());
+            return nullptr;
         }
-        ec_start_errors.erase(bus);
         fprintf(stderr, "tether-plc: EtherCAT bus '%s' in OP on %s: %s\n",
-                bus.empty() ? "<root>" : bus.c_str(),
-                iface.c_str(), pump->describe().c_str());
-        ec_pumps.push_back(EcPumpEntry{bus, iface, std::move(pump)});
+                link.bus.empty() ? "<root>" : link.bus.c_str(),
+                link.desc().c_str(), pump->describe().c_str());
+        return pump;
     };
 
+    /* manual --ec bus: synchronous at startup, before scanning and
+       before the manager thread exists — direct CLI use expects the
+       bus up (or the error visible) by the time the runtime runs   */
     if (!ec_iface.empty()) {
+        EcBusLink manual;
+        manual.bus = ec_bus;
+        manual.kind = "raw";
+        manual.iface = ec_iface;
+        std::string err;
+        auto pump = ec_start_pump(manual, err);
         std::lock_guard lk(ec_mtx);
-        ec_spawn(ec_bus, ec_iface);
+        if (pump) {
+            ec_start_errors.erase(manual.bus);
+            ec_pumps.push_back(EcPumpEntry{manual, std::move(pump)});
+        } else {
+            ec_start_errors[manual.bus] = err;
+        }
     }
 
     /* lenient extractor for serve's buses.json — flat schema, only
@@ -959,7 +1199,7 @@ int main(int argc, char** argv) {
         if (!bf) return;
         std::string text((std::istreambuf_iterator<char>(bf)),
                          std::istreambuf_iterator<char>());
-        std::vector<std::pair<std::string, std::string>> want;  /* bus, iface */
+        std::vector<EcBusLink> want;
         for (size_t pos = 0; (pos = text.find('{', pos)) != std::string::npos;) {
             const size_t end = text.find('}', pos);
             if (end == std::string::npos) break;
@@ -987,60 +1227,126 @@ int main(int argc, char** argv) {
                 if (obj.compare(k, 4, "true") == 0) return true;
                 return def;
             };
-            const std::string name = field("name");
-            const std::string kind = field("kind");
-            const std::string iface = field("iface");
+            auto uintField = [&](const char* key, uint64_t def) -> uint64_t {
+                const std::string pat = std::string("\"") + key + "\"";
+                size_t k = obj.find(pat);
+                if (k == std::string::npos) return def;
+                k = obj.find(':', k + pat.size());
+                if (k == std::string::npos) return def;
+                ++k;
+                while (k < obj.size() && isspace((unsigned char)obj[k])) ++k;
+                uint64_t v = 0;
+                bool any = false;
+                while (k < obj.size() && isdigit((unsigned char)obj[k])) {
+                    any = true;
+                    v = v * 10 + (uint64_t)(obj[k++] - '0');
+                }
+                return any ? v : def;
+            };
+            EcBusLink link;
+            link.bus = field("name");
+            link.kind = field("kind");
+            link.iface = field("iface");
+            link.peer = field("peer");
+            link.port = (uint16_t)uintField("port", 34980);
             const bool enabled = boolField("enabled", true);
-            /* in-process pumping is raw-NIC only — udp slave chains
-               (emulation) keep the external-pump file path.  enabled
-               is serve's persistent bus_start/bus_stop lifecycle bit;
-               absent in older buses.json means enabled.             */
-            if (!name.empty() && kind == "raw" && !iface.empty() && enabled)
-                want.emplace_back(name, iface);
+            /* enabled is serve's persistent bus_start/bus_stop lifecycle
+               bit; absent in older buses.json means enabled.  Both raw
+               NICs and UDP slave-chain emulators are pumped in-process. */
+            const bool raw_ok = link.kind == "raw" && !link.iface.empty();
+            const bool udp_ok = link.kind == "udp" && !link.peer.empty() && link.port != 0;
+            if (!link.bus.empty() && enabled && (raw_ok || udp_ok))
+                want.push_back(link);
         }
-        std::lock_guard lk(ec_mtx);
-        /* start new buses; restart active ones whose link changed.
-           A manual --ec bus with the same name wins over the file. */
-        for (const auto& [bus, iface] : want) {
-            if (!ec_iface.empty() && bus == ec_bus) continue;
-            auto it = std::find_if(ec_pumps.begin(), ec_pumps.end(),
-                [&](const EcPumpEntry& e) { return e.bus == bus; });
-            if (it != ec_pumps.end() && it->iface != iface) {
-                fprintf(stderr,
-                        "tether-plc: EtherCAT bus '%s' restarting on %s (was %s)\n",
-                        bus.empty() ? "<root>" : bus.c_str(),
-                        iface.c_str(), it->iface.c_str());
-                ec_pumps.erase(it);
-                it = ec_pumps.end();
+        /* This function runs ONLY on the ec manager thread, which is
+           the sole writer of ec_pumps/ec_start_errors — decisions need
+           no lock; the mutex covers only the fast vector/map mutations
+           so scan-side readers never block behind a multi-second
+           bring-up.                                                */
+        auto wanted = [&](const std::string& b) {
+            for (const auto& wl : want) if (wl.bus == b) return true;
+            return false;
+        };
+        /* stop buses whose config disappeared or was disabled, and
+           restart active ones whose wiring changed: extract under the
+           lock, join/destroy outside it                             */
+        std::vector<std::unique_ptr<tplc::ec::EcPumpThread>> retiring;
+        std::vector<EcBusLink> starting;
+        {
+            std::lock_guard lk(ec_mtx);
+            for (size_t i = ec_pumps.size(); i-- > 0;) {
+                const std::string& b = ec_pumps[i].link.bus;
+                if (!ec_iface.empty() && b == ec_bus) continue;   /* manual */
+                bool drop = !wanted(b);
+                const EcBusLink* wl = nullptr;
+                for (const auto& w : want) if (w.bus == b) wl = &w;
+                if (!drop && wl && !ec_pumps[i].link.sameWire(*wl)) {
+                    fprintf(stderr,
+                            "tether-plc: EtherCAT bus '%s' restarting on %s (was %s)\n",
+                            b.empty() ? "<root>" : b.c_str(),
+                            wl->desc().c_str(), ec_pumps[i].link.desc().c_str());
+                    drop = true;
+                }
+                if (drop) {
+                    if (!wanted(b))
+                        fprintf(stderr, "tether-plc: EtherCAT bus '%s' stopped (disabled or config removed)\n",
+                                b.empty() ? "<root>" : b.c_str());
+                    retiring.push_back(std::move(ec_pumps[i].pump));
+                    ec_pumps.erase(ec_pumps.begin() + i);
+                    ec_start_errors.erase(b);
+                }
             }
-            if (it == ec_pumps.end()) ec_spawn(bus, iface);
-        }
-        /* stop buses whose config disappeared or turned non-raw —
-           but never the manual --ec bus                             */
-        for (size_t i = ec_pumps.size(); i-- > 0;) {
-            const std::string& b = ec_pumps[i].bus;
-            if (!ec_iface.empty() && b == ec_bus) continue;   /* manual */
-            bool still = false;
-            for (const auto& [wb, wi] : want) if (wb == b) still = true;
-            if (!still) {
-                fprintf(stderr, "tether-plc: EtherCAT bus '%s' stopped (disabled or config removed)\n",
-                        b.empty() ? "<root>" : b.c_str());
-                ec_pumps.erase(ec_pumps.begin() + i);
-                ec_start_errors.erase(b);
+            for (auto it = ec_start_errors.begin(); it != ec_start_errors.end();) {
+                const std::string& b = it->first;
+                if (!ec_iface.empty() && b == ec_bus) { ++it; continue; }
+                if (!wanted(b)) it = ec_start_errors.erase(it);
+                else ++it;
+            }
+            /* buses to start: wanted, not active, not the manual bus —
+               plus wire-changed ones just extracted above            */
+            for (const auto& link : want) {
+                if (!ec_iface.empty() && link.bus == ec_bus) continue;
+                const bool active = std::any_of(ec_pumps.begin(), ec_pumps.end(),
+                    [&](const EcPumpEntry& e) { return e.link.bus == link.bus; });
+                if (!active) starting.push_back(link);
             }
         }
-        /* failed starts never entered ec_pumps, so prune their status
-           rows explicitly when the bus config disappears            */
-        for (auto it = ec_start_errors.begin(); it != ec_start_errors.end();) {
-            const std::string& b = it->first;
-            if (!ec_iface.empty() && b == ec_bus) { ++it; continue; }
-            bool still = false;
-            for (const auto& [wb, wi] : want) if (wb == b) still = true;
-            if (!still) it = ec_start_errors.erase(it);
-            else ++it;
+        retiring.clear();   /* pump thread joins happen here, outside the lock */
+
+        /* slow bring-up outside the lock; publish under it.  A failed
+           start lands in ec_start_errors and is retried on the next
+           sync pass — with the error visible on RT_STATUS meanwhile  */
+        for (const auto& link : starting) {
+            std::string err;
+            auto pump = ec_start_pump(link, err);
+            std::lock_guard lk(ec_mtx);
+            if (pump) {
+                ec_start_errors.erase(link.bus);
+                ec_pumps.push_back(EcPumpEntry{link, std::move(pump)});
+            } else {
+                ec_start_errors[link.bus] = err;
+            }
         }
     };
-    ec_sync_buses_file();
+
+    /* buses.json sync runs on its own thread — never on the scan
+       thread.  First pass immediately (the scan must not wait for
+       multi-second OP transitions; the image stays zero/default until
+       the bus reaches OP, exactly like a fieldbus that comes up late),
+       then roughly every 2 s.                                       */
+    std::atomic<bool> ec_mgr_stop{false};
+    std::thread ec_mgr;
+    if (!ec_buses.empty()) {
+        ec_mgr = std::thread([&]() {
+            while (!ec_mgr_stop.load(std::memory_order_acquire)) {
+                ec_sync_buses_file();
+                for (int i = 0; i < 20; ++i) {
+                    if (ec_mgr_stop.load(std::memory_order_acquire)) return;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                }
+            }
+        });
+    }
 #endif
 
     tplc::TickHooks shooks;
@@ -4875,7 +5181,7 @@ int main(int argc, char** argv) {
         {
             std::lock_guard lk(ec_mtx);
             for (const auto& pe : ec_pumps) {
-                const auto& bus = pe.bus;
+                const auto& bus = pe.link.bus;
                 const auto& pump = pe.pump;
                 TplcCtlEcBusStatus es{};
                 const std::string label = bus.empty() ? "<root>" : bus;
@@ -5238,20 +5544,9 @@ int main(int argc, char** argv) {
             }
         }
 
-#ifdef TPLC_ENABLE_ECMASTER
-        /* serve-managed bus config: re-read every ~2 s regardless of
-           program state — bus_start/stop/delete must propagate even
-           while the program is stopped or master-loss has paused scan
-           ticks; pump lifetime is runtime lifecycle, not program state */
-        {
-            static auto lastEcSync = std::chrono::steady_clock::now();
-            const auto now_ec = std::chrono::steady_clock::now();
-            if (now_ec - lastEcSync >= std::chrono::seconds(2)) {
-                lastEcSync = now_ec;
-                ec_sync_buses_file();
-            }
-        }
-#endif
+        /* serve-managed bus config is synced by the dedicated ec
+           manager thread — never here on the scan thread: bring-up
+           takes seconds and the stall watchdog would kill the PLC  */
 
         /* retain: module dirty hints mark the store; staging happens
            here — between ticks, i.e. at task boundaries (doc 04 §5) */
@@ -5343,6 +5638,17 @@ int main(int argc, char** argv) {
     fprintf(stderr, "tether-plc: stopping\n");
     mon_running = false;
     if (monitor.joinable()) monitor.join();
+#ifdef TPLC_ENABLE_ECMASTER
+    /* stop the bus-config manager before tearing anything down; it may
+       be mid-bring-up (seconds), but scan pacing has already ceased.
+       ec_pumps destruction then joins the pump threads themselves.  */
+    ec_mgr_stop.store(true, std::memory_order_release);
+    if (ec_mgr.joinable()) ec_mgr.join();
+    {
+        std::lock_guard lk(ec_mtx);
+        ec_pumps.clear();
+    }
+#endif
     /* final runbook state: a program that faulted stays "error" —
        auto-resume restores ERROR not RUNNING (doc 04 §7)           */
     const char* final_state = prog_state == PS_FAULT ? "error"
@@ -5360,6 +5666,13 @@ int main(int argc, char** argv) {
         retain->flush();              /* final persist on shutdown */
     }
     if (prog) prog->stop();
+    /* Destroy the service owner before stopping engines: closing the
+       scan-side netd fd is the engine's shutdown signal. The scheduler
+       is never driven again after this point. */
+    prog.reset();
+    mod.reset();
+    protocol_engines.stop();
+    image_map_pump.stop();
     ctl.close();
     tplc_image_close(&img);
     return 0;

@@ -21,6 +21,9 @@
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#ifdef __linux__
+#include <linux/if_packet.h>
+#endif
 
 #ifdef TPLC_HAVE_SECCOMP
 #include <seccomp.h>
@@ -37,7 +40,7 @@ void setLimit(int res, rlim_t soft, rlim_t hard) {
 
 } /* namespace */
 
-Status installSandbox() {
+static Status installSandboxImpl(bool monolith) {
     setLimit(RLIMIT_NOFILE,  256, 256);
     setLimit(RLIMIT_FSIZE,   64ull << 20, 64ull << 20);
     setLimit(RLIMIT_MEMLOCK, 0, 0);
@@ -101,24 +104,56 @@ Status installSandbox() {
         if (nr < 0) continue;                     /* unknown here — skip */
         if (seccomp_rule_add(ctx, SCMP_ACT_ALLOW, nr, 0) == 0) added++;
     }
-    /* socket(): UDS only — AF_INET/AF_NETLINK/etc. kill the process */
+    /* socket(): legacy containment is UDS-only. The monolith moves
+       protocol engines in-process, so the process necessarily needs
+       network sockets too; seccomp can no longer distinguish generated
+       code from a legitimate engine socket and must not claim network
+       containment. exec/ptrace/mount-class operations remain denied. */
     int snr = seccomp_syscall_resolve_name("socket");
-    if (snr >= 0)
+    if (snr >= 0) {
         seccomp_rule_add(ctx, SCMP_ACT_ALLOW, snr, 1,
                       SCMP_A0(SCMP_CMP_EQ, AF_UNIX));
+        if (monolith) {
+            seccomp_rule_add(ctx, SCMP_ACT_ALLOW, snr, 1,
+                          SCMP_A0(SCMP_CMP_EQ, AF_INET));
+            seccomp_rule_add(ctx, SCMP_ACT_ALLOW, snr, 1,
+                          SCMP_A0(SCMP_CMP_EQ, AF_INET6));
+            seccomp_rule_add(ctx, SCMP_ACT_ALLOW, snr, 1,
+                          SCMP_A0(SCMP_CMP_EQ, AF_NETLINK));
+#ifdef AF_PACKET
+            seccomp_rule_add(ctx, SCMP_ACT_ALLOW, snr, 1,
+                          SCMP_A0(SCMP_CMP_EQ, AF_PACKET));
+#endif
+        }
+    }
+    if (monolith) {
+        int inr = seccomp_syscall_resolve_name("ioctl");
+        if (inr >= 0)
+            seccomp_rule_add(ctx, SCMP_ACT_ALLOW, inr, 0);
+    }
     int rc = seccomp_load(ctx);
     int rules = added;
     seccomp_release(ctx);
     if (rc != 0)
         return Status::Err(TPLC_E_HOST_DLOPEN, "seccomp_load failed");
-    fprintf(stderr, "tether-plc: sandbox on (seccomp %d rules, "
-                    "socket=AF_UNIX only)\n", rules);
+    fprintf(stderr, "tether-plc: sandbox on (seccomp %d rules, %s)\n",
+            rules, monolith ? "network-capable monolith profile"
+                            : "socket=AF_UNIX only");
     return Status();
 #else
+    (void)monolith;
     fprintf(stderr, "tether-plc: sandbox limited (no libseccomp — "
                     "rlimits only)\n");
     return Status();
 #endif
+}
+
+Status installSandbox() {
+    return installSandboxImpl(false);
+}
+
+Status installSandboxMonolith() {
+    return installSandboxImpl(true);
 }
 
 } /* namespace tplc */

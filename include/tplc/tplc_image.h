@@ -143,6 +143,21 @@ int  tplc_image_unlink(const char* path);   /* master only, teardown  */
  *   commit_outputs:  plc writes a %Q range under out_seq bracket      */
 int  tplc_image_write_inputs(TplcImage* img, const void* src,
                              uint64_t off, uint64_t len);
+
+/**One owned input fragment for tplc_image_write_inputs_scatter(). */
+typedef struct TplcImageSlice {
+    uint64_t off;    /**< byte offset in the %I region */
+    uint64_t len;    /**< byte length; source bytes are concatenated */
+} TplcImageSlice;
+
+/**Write several owned %I fragments under ONE seqlock bracket.
+   `src` is the concatenation of all slice payloads in slice order.  This
+   lets an in-process bus pump update a multi-fragment process image
+   atomically without overwriting bytes owned by other transports. */
+int  tplc_image_write_inputs_scatter(TplcImage* img, const void* src,
+                                     const TplcImageSlice* slices,
+                                     size_t count);
+
 int  tplc_image_commit_outputs(TplcImage* img, const void* src,
                                uint64_t off, uint64_t len);
 

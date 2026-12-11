@@ -4,14 +4,16 @@ use std::collections::{HashMap, HashSet};
 /* ---------------- managed EtherCAT buses ----------------
  *
  * One PLC project can talk to several EtherCAT segments at once: each
- * named bus gets its own `tplc-ec-pump` child writing into
- * <simdir>/<name>/, and map channels qualify endpoints as
- * `pdo=<bus>/<endpoint>` (files <simdir>/<bus>/<endpoint>.tx|.rx,
- * catalog <simdir>/<bus>/.bus — see bridge load_bus_catalog).
+ * named bus is pumped by a thread inside tether-plc itself (raw NICs
+ * and udp slave-chain links alike) and map channels qualify endpoints
+ * as `pdo=<bus>/<endpoint>` (catalog <simdir>/<bus>/.bus — see bridge
+ * load_bus_catalog).
  *
- * Configs persist in <simdir>/buses.json. udp bus pumps are children
- * of this process and die with it; raw buses carry an `enabled` bit
- * instead because their cyclic pump thread lives inside tether-plc. */
+ * Configs persist in <simdir>/buses.json.  start/stop is the `enabled`
+ * bit: the PLC re-reads the file every ~2 s and brings buses up/down
+ * on its own — there are no serve child processes for cyclic data.
+ * The standalone tplc-ec-pump binary remains for discovery scans and
+ * legacy/direct use only. */
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct BusCfg {
@@ -27,11 +29,10 @@ pub(crate) struct BusCfg {
     pub iface: String,
     #[serde(default = "default_bus_hz")]
     pub hz: u32,
-    /// Desired cyclic-data state. raw buses are pumped inside the PLC,
-    /// so start/stop cannot be represented as a serve child process —
-    /// it is persisted here and the PLC honors it on its buses.json
-    /// re-read.  udp buses additionally use it as the supervisor's
-    /// autostart/respawn gate.
+    /// Desired cyclic-data state.  All buses are pumped inside the
+    /// PLC, so start/stop cannot be represented as a serve child
+    /// process — it is persisted here and the PLC honors it on its
+    /// buses.json re-read.
     #[serde(default = "default_bus_enabled")]
     pub enabled: bool,
 }
@@ -240,12 +241,13 @@ fn bus_pump_args(cfg: &ServeCfg, b: &BusCfg) -> (Vec<String>, bool) {
 }
 
 fn spawn_bus_pump(cfg: &ServeCfg, mgr: &mut BusManager, b: &BusCfg) -> Result<(), String> {
-    /* raw-kind buses are pumped in-process by the PLC itself
-       (--ec-buses) — there is no external cyclic pump to spawn.
-       The standalone pump remains for discovery scans and for udp
-       slave-chain emulation.  bus_start on a raw bus only needs the
-       config in buses.json; the PLC picks it up within ~2 s. */
-    if b.kind == "raw" {
+    /* ALL cyclic bus pumping is in-process in the PLC itself
+       (--ec-buses) — raw NICs and udp slave-chain links alike.  There
+       is no external cyclic pump to spawn; the standalone tplc-ec-pump
+       binary remains for discovery scans and legacy/direct use only.
+       bus_start only needs the config in buses.json; the PLC picks it
+       up within ~2 s on its own re-read. */
+    if b.kind == "raw" || b.kind == "udp" {
         return Ok(());
     }
     let pump = cfg
@@ -431,12 +433,12 @@ fn bus_entry(cfg: &ServeCfg, mgr: &mut BusManager, b: &BusCfg) -> serde_json::Va
         if let Some(st) = state {
             m.insert("state".into(), st);
         }
-        if b.kind == "raw" {
-            /* There is intentionally no serve child process for raw
-               buses: the pump thread lives inside tether-plc.  Report
-               that explicitly and derive `running` from the fresh
-               in-process .state heartbeat rather than claiming a missing
-               child means the bus is down. */
+        if b.kind == "raw" || b.kind == "udp" {
+            /* There is intentionally no serve child process: the pump
+               thread lives inside tether-plc.  Report that explicitly
+               and derive `running` from the fresh in-process .state
+               heartbeat rather than claiming a missing child means the
+               bus is down. */
             m.insert("inprocess".into(), serde_json::json!(true));
             if !b.enabled {
                 m.insert("running".into(), serde_json::json!(false));
@@ -637,7 +639,7 @@ pub(crate) fn do_bus_start(cfg: &ServeCfg, req: &serde_json::Value) -> Result<se
     let was_enabled = b.enabled;
     set_bus_enabled(cfg, &mut mgr, name, true)?;
     mgr.stopped.remove(name);
-    if b.kind == "raw" {
+    if b.kind == "raw" || b.kind == "udp" {
         return Ok(serde_json::json!({
             "started": name,
             "inprocess": true,
@@ -671,7 +673,7 @@ pub(crate) fn do_bus_stop(cfg: &ServeCfg, req: &serde_json::Value) -> Result<ser
     /* stopped is the in-memory supervisor gate for this serve process;
        enabled:false is the persistent gate both serve and the PLC read */
     mgr.stopped.insert(name.to_string());
-    if b.kind == "raw" {
+    if b.kind == "raw" || b.kind == "udp" {
         return Ok(serde_json::json!({
             "stopped": name,
             "inprocess": true,
@@ -768,7 +770,7 @@ pub(crate) fn autostart_buses(cfg: &ServeCfg) {
             continue;
         }
         let link = bus_link_desc(b);
-        if b.kind == "raw" {
+        if b.kind == "raw" || b.kind == "udp" {
             eprintln!(
                 "tplc serve: bus '{}' ({link}) enabled for in-process pumping",
                 b.name
@@ -818,6 +820,7 @@ fn supervise_buses_once(cfg: &ServeCfg) {
     for b in configs {
         if !b.enabled
             || b.kind == "raw"
+            || b.kind == "udp"
             || mgr.procs.contains_key(&b.name)
             || mgr.stopped.contains(&b.name)
         {
@@ -883,12 +886,12 @@ pub(crate) fn bus_artifact_entries(cfg: &ServeCfg) -> Vec<serde_json::Value> {
             if let Some(st) = state {
                 m.insert("state".into(), st);
             }
-            if b.kind == "raw" {
-                /* No serve child exists for a raw bus — the pump thread
-                   lives inside tether-plc.  Derive `running` from the
-                   fresh in-process .state heartbeat so GET /bus agrees
-                   with bus_list and the physical wire, instead of
-                   reporting "stopped" while the PLC is exchanging. */
+            if b.kind == "raw" || b.kind == "udp" {
+                /* No serve child exists for a raw/udp bus — the pump
+                   thread lives inside tether-plc.  Derive `running`
+                   from the fresh in-process .state heartbeat so GET /bus
+                   agrees with bus_list and the physical wire, instead
+                   of reporting "stopped" while the PLC is exchanging. */
                 m.insert("inprocess".into(), serde_json::json!(true));
                 if !b.enabled {
                     m.insert("running".into(), serde_json::json!(false));

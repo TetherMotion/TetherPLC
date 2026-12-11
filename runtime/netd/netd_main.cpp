@@ -13,6 +13,7 @@
  * SPDX-License-Identifier: Apache-2.0 OR MPL-2.0 */
 
 #include "netd_proto.h"
+#include "netd_engine.hpp"
 
 #include <curl/curl.h>
 
@@ -1379,12 +1380,8 @@ void handle_ws_close(uint32_t id) {
 
 } /* namespace */
 
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        fprintf(stderr, "usage: tplc-netd <control-fd>\n");
-        return 2;
-    }
-    ctrl_fd = atoi(argv[1]);
+int tplcNetdEngineMain(int control_fd) {
+    ctrl_fd = control_fd;
     if (ctrl_fd <= 0) return 2;
 
     curl_global_init(CURL_GLOBAL_DEFAULT);
@@ -1545,3 +1542,13 @@ int main(int argc, char** argv) {
     }
     return 0;
 }
+
+#ifndef TPLC_NETD_NO_MAIN
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        fprintf(stderr, "usage: tplc-netd <control-fd>\n");
+        return 2;
+    }
+    return tplcNetdEngineMain(atoi(argv[1]));
+}
+#endif

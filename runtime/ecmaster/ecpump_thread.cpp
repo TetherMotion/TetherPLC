@@ -135,6 +135,54 @@ bool EcPumpThread::start(const std::string& iface,
     impl_->pieces = parseMap(map_path, bus, impl_->ec->endpoints());
     impl_->endpointCount.store((uint32_t)impl_->pieces.size());
     impl_->slaveCount.store((uint32_t)impl_->ec->slaveCount());
+    return startOpened(img, state_path);
+}
+
+bool EcPumpThread::startUdp(const std::string& peer, uint16_t port,
+                            const std::string& map_path,
+                            const std::string& bus,
+                            TplcImage* img,
+                            const std::string& state_path) {
+    impl_->ec = std::make_unique<EcMaster>();
+    if (!impl_->ec->openUdp(peer, port)) {
+        impl_->error = impl_->ec->error();
+        impl_->ec.reset();
+        return false;
+    }
+    impl_->pieces = parseMap(map_path, bus, impl_->ec->endpoints());
+    impl_->endpointCount.store((uint32_t)impl_->pieces.size());
+    impl_->slaveCount.store((uint32_t)impl_->ec->slaveCount());
+    return startOpened(img, state_path);
+}
+
+bool EcPumpThread::startOpened(TplcImage* img, const std::string& state_path) {
+    /* Publish the .bus endpoint catalog next to the .state artifact —
+       same v1 schema the standalone pump's discovery writes.  The
+       bridge validates pdo= channels against it, serve/WebUI read it
+       for bus health, and the runtime resolves compiler-omitted pdo
+       sizes from it: without this file a scan-free cold start has no
+       catalog anywhere in the in-process architecture.  The catalog
+       covers EVERY endpoint on the bus (not only the ones this map
+       binds). */
+    if (!state_path.empty()) {
+        const auto slash = state_path.find_last_of('/');
+        const std::string dir = slash == std::string::npos ? "." : state_path.substr(0, slash);
+        std::string cat = "# tplc-ec-pump bus catalog v1\n";
+        for (const auto& b : impl_->ec->endpoints()) {
+            cat += std::string(b.is_input ? "tx " : "rx ") + b.key + " " +
+                   std::to_string(b.length) + "\n";
+        }
+        const std::string bp = dir + "/.bus";
+        const std::string tmp = bp + ".tmp";
+        {
+            std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+            if (f) {
+                f << cat;
+                f.close();
+                std::rename(tmp.c_str(), bp.c_str());
+            }
+        }
+    }
 
     /* pre-render the static endpoint list for the .state artifact —
        same v1 schema tplc-ec-pump writes so tplc bus / serve / WebUI
@@ -165,7 +213,7 @@ bool EcPumpThread::start(const std::string& iface,
         impl_->running.store(true);
         const uint64_t in_size  = tplc_image_in_size(img);
         const uint64_t out_size = tplc_image_out_size(img);
-        std::vector<uint8_t> ibuf(in_size), obuf(out_size);
+        std::vector<uint8_t> obuf(out_size);
         uint64_t lastSeq = 0;
 
         while (!impl_->quit.load(std::memory_order_relaxed)) {
@@ -208,22 +256,28 @@ bool EcPumpThread::start(const std::string& iface,
                goes stale instead of being masked by the scan thread */
             tplc_image_master_heartbeat(img, monoNs());
 
-            /* 3. gather inputs into a full %I image copy, then write
-                  the whole region in one seqlock-bracketed block write —
-                  only the bytes this bus owns are overwritten */
-            if (in_size &&
-                tplc_image_latch_inputs(img, ibuf.data(), 0, in_size) == 0) {
+            /* 3. gather this bus's input fragments and write them under
+                  ONE seqlock bracket.  Scatter writing is essential in the
+                  monolithic runtime: file-transport channels may own other
+                  bytes of the same %I region, so a full-region write would
+                  clobber them with stale data (and the role-checked latch
+                  is PLC-only anyway). */
+            if (in_size) {
                 const uint8_t* in = impl_->ec->inImage();
-                bool any = false;
+                std::vector<TplcImageSlice> slices;
+                std::vector<uint8_t> payload;
+                slices.reserve(impl_->pieces.size());
                 for (const auto& p : impl_->pieces) {
                     if (!p.is_input) continue;
-                    if (p.img_off + p.size <= in_size) {
-                        memcpy(ibuf.data() + p.img_off, in + p.ec_off, p.size);
-                        any = true;
-                    }
+                    if (p.img_off + p.size > in_size) continue;
+                    const size_t at = payload.size();
+                    payload.resize(at + p.size);
+                    memcpy(payload.data() + at, in + p.ec_off, p.size);
+                    slices.push_back(TplcImageSlice{p.img_off, p.size});
                 }
-                if (any)
-                    tplc_image_write_inputs(img, ibuf.data(), 0, in_size);
+                if (!slices.empty())
+                    tplc_image_write_inputs_scatter(img, payload.data(),
+                                                    slices.data(), slices.size());
             }
 
             /* wire-health heartbeat — once per wall-clock second.

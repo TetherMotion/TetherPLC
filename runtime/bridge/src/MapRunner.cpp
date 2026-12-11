@@ -373,8 +373,9 @@ void infer_map_geometry(IoMap& m, const BusCatalog* bus) {
     if (!m.has_out_size) m.out_size = extent(false);
 }
 
-std::vector<MapViolation> validate_map(const IoMap& m0,
-                                       const BusCatalog* bus) {
+std::vector<MapViolation> validate_map(
+    const IoMap& m0, const BusCatalog* bus,
+    const std::function<bool(const std::string& pdo)>& pdo_owned_when) {
     /* Validate the resolved geometry, not the abbreviated on-disk form.
        The epoch hash remains over the explicit semantic content exactly
        as written — inference must not make an old stamped map drift. */
@@ -434,8 +435,12 @@ std::vector<MapViolation> validate_map(const IoMap& m0,
                         " overlaps another writer");
         /* pdo= channels must name an endpoint that exists on the live
            bus with the matching direction and payload size — the pump's
-           .bus catalog is the authority (TPLC_E_MAP_PDO).            */
-        if (!c.pdo.empty()) {
+           .bus catalog is the authority (TPLC_E_MAP_PDO).  Channels
+           owned by the in-process master skip this check: their pump
+           validates bindings against live topology at bring-up, and
+           the catalog file legitimately does not exist yet on a cold
+           start (the in-process pump itself publishes it).           */
+        if (!c.pdo.empty() && !(pdo_owned_when && pdo_owned_when(c.pdo))) {
             const PdoEndpoint* ep = nullptr;
             if (bus)
                 for (auto& e : bus->endpoints)

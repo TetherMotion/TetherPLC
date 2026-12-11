@@ -224,12 +224,8 @@ void serve(tplc::NetService& svc, uint16_t type, uint32_t id,
 
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc != 2) {
-        fprintf(stderr, "usage: tplc-sockd <control-fd>\n");
-        return 2;
-    }
-    int fd = atoi(argv[1]);
+int tplcSockdEngineMain(int control_fd) {
+    int fd = control_fd;
     if (fd < 0) return 2;
 
     tplc::NetService svc;
@@ -262,3 +258,13 @@ int main(int argc, char** argv) {
     }
     return 0;
 }
+
+#ifndef TPLC_SOCKD_NO_MAIN
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        fprintf(stderr, "usage: tplc-sockd <control-fd>\n");
+        return 2;
+    }
+    return tplcSockdEngineMain(atoi(argv[1]));
+}
+#endif

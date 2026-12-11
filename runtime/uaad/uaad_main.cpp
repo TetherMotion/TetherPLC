@@ -172,12 +172,8 @@ void serve(tplc::OpcUaService& svc, uint16_t type, uint32_t id,
 
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc != 2) {
-        fprintf(stderr, "usage: tplc-uaad <control-fd>\n");
-        return 2;
-    }
-    int fd = atoi(argv[1]);
+int tplcUaadEngineMain(int control_fd) {
+    int fd = control_fd;
     if (fd < 0) return 2;
 
     tplc::OpcUaService svc;
@@ -214,3 +210,13 @@ int main(int argc, char** argv) {
     }
     return 0;
 }
+
+#ifndef TPLC_UAAD_NO_MAIN
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        fprintf(stderr, "usage: tplc-uaad <control-fd>\n");
+        return 2;
+    }
+    return tplcUaadEngineMain(atoi(argv[1]));
+}
+#endif

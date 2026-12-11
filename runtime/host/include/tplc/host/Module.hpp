@@ -39,6 +39,12 @@ public:
     static Result<Module> open(const std::string& path,
                                uint32_t host_caps);
 
+    /* Bind the statically linked program in a monolithic executable.
+       Fails cleanly in the legacy runtime, where the weak generated
+       program symbols are absent. */
+    static Result<Module> openStatic(uint32_t host_caps);
+    static bool staticProgramAvailable();
+
     const TplcProgramDescriptor& descriptor() const { return *desc_; }
     const ModuleSymbols&         symbols()    const { return sym_; }
     bool                         hasMigrate() const { return sym_.migrate != nullptr; }
@@ -55,7 +61,7 @@ public:
         if (!sym_.get_task_events) { if (count) *count = 0; return nullptr; }
         return sym_.get_task_events(count);
     }
-    bool                         isOpen()     const { return handle_ != nullptr; }
+    bool                         isOpen()     const { return handle_ != nullptr || embedded_; }
 
     /* thin forwards */
     int32_t init(TplcCtx* c)      const { return sym_.init(c); }
@@ -63,7 +69,10 @@ public:
     int32_t migrate(TplcMigrateCtx* m) const { return sym_.migrate(m); }
 
 private:
+    static Status validateSymbols(Module& m, uint32_t host_caps);
+
     void*                        handle_ = nullptr;
+    bool                         embedded_ = false;
     ModuleSymbols                sym_{};
     const TplcProgramDescriptor* desc_   = nullptr;
 };

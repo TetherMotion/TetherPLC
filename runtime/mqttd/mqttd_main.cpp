@@ -334,12 +334,8 @@ void serve(tplc::MqttService& svc, uint16_t type, uint32_t id,
 
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        fprintf(stderr, "tplc-mqttd: usage: tplc-mqttd <ctl-fd>\n");
-        return 2;
-    }
-    int fd = atoi(argv[1]);
+int tplcMqttdEngineMain(int control_fd) {
+    int fd = control_fd;
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
 
     tplc::MqttService svc;
@@ -399,3 +395,13 @@ int main(int argc, char** argv) {
     }
     return 0;
 }
+
+#ifndef TPLC_MQTTD_NO_MAIN
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        fprintf(stderr, "usage: tplc-mqttd <control-fd>\n");
+        return 2;
+    }
+    return tplcMqttdEngineMain(atoi(argv[1]));
+}
+#endif

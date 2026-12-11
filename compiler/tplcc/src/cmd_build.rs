@@ -502,6 +502,87 @@ fn unresolved_fb_types(module: &tplc_mir::ir::Module) -> Vec<String> {
     missing.into_iter().collect()
 }
 
+fn monolith_cache_root(cli_cache_dir: Option<&PathBuf>, no_cache: bool) -> Option<PathBuf> {
+    if no_cache || std::env::var_os("TPLC_NO_COMPILE_CACHE").is_some() {
+        return None;
+    }
+    if let Some(p) = std::env::var_os("TPLC_MONOLITH_CACHE_DIR") {
+        return Some(PathBuf::from(p));
+    }
+    if let Some(p) = cli_cache_dir {
+        return Some(p.join("monolith"));
+    }
+    if let Some(p) = std::env::var_os("TPLC_COMPILE_CACHE_DIR") {
+        return Some(PathBuf::from(p).join("monolith"));
+    }
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|h| h.join(".cache").join("tplc").join("monolith"))
+}
+
+fn assemble_embedded_package(tmp: &std::path::Path, pkg: &[u8]) -> Result<PathBuf, String> {
+    let pkg_path = tmp.join("embedded.tplc");
+    std::fs::write(&pkg_path, pkg).map_err(|e| format!("write embedded package: {e}"))?;
+    let text_path = pkg_path.display().to_string();
+    if text_path.contains('\\') || text_path.contains('"') {
+        return Err("embedded package path is not assembler-safe".into());
+    }
+    let asm_path = tmp.join("embedded_package.s");
+    let asm = format!(
+        ".section .rodata.tplc.pkg,\"a\"\n\
+         .balign 16\n\
+         .globl tplc_embedded_pkg_start\n\
+         .hidden tplc_embedded_pkg_start\n\
+         tplc_embedded_pkg_start:\n\
+         .incbin \"{text_path}\"\n\
+         .globl tplc_embedded_pkg_end\n\
+         .hidden tplc_embedded_pkg_end\n\
+         tplc_embedded_pkg_end:\n"
+    );
+    std::fs::write(&asm_path, asm).map_err(|e| format!("write embedded package asm: {e}"))?;
+    let obj = tmp.join("embedded_package.o");
+    let out = std::process::Command::new("cc")
+        .arg("-c")
+        .arg(&asm_path)
+        .arg("-o")
+        .arg(&obj)
+        .output()
+        .map_err(|e| format!("assemble embedded package: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "assemble embedded package failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(obj)
+}
+
+fn link_monolith_executable(
+    core: &crate::runtime_core::RuntimeCore,
+    out_path: &std::path::Path,
+    program_obj: &std::path::Path,
+    library_objs: &[PathBuf],
+    rt_lib: &std::path::Path,
+    embedded_pkg_obj: &std::path::Path,
+) -> Result<(), String> {
+    let mut cmd = std::process::Command::new(&core.linker);
+    cmd.arg("-o")
+        .arg(out_path)
+        .arg(program_obj)
+        .args(library_objs)
+        .arg(rt_lib)
+        .arg(embedded_pkg_obj)
+        .args(&core.args);
+    let out = cmd.output().map_err(|e| format!("spawn monolith linker: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "monolith link failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     let mut timings = Timings::new();
     let mut time_mode = false;
@@ -515,6 +596,9 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     let mut checked_arith = false;
     let mut pic_blob = false;
     let mut library_mode = false;
+    let mut monolith = false;
+    let mut runtime_core_arg: Option<String> = None;
+    let mut package_out: Option<PathBuf> = None;
     let mut cache_dir: Option<PathBuf> = None;
     let mut no_cache = false;
     let mut lib_name: Option<String> = None;
@@ -560,6 +644,26 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
             "--checked-arith" => checked_arith = true,
             "--pic-blob" => pic_blob = true,
             "--library" => library_mode = true,
+            "--monolith" => monolith = true,
+            "--emit" => {
+                match args[i + 1].as_str() {
+                    "package" => monolith = false,
+                    "monolith" => monolith = true,
+                    other => {
+                        eprintln!("tplcc build: unsupported --emit {other} (want package|monolith)");
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 1;
+            }
+            "--runtime-core" => {
+                runtime_core_arg = Some(args[i + 1].clone());
+                i += 1;
+            }
+            "--package-out" => {
+                package_out = Some(PathBuf::from(&args[i + 1]));
+                i += 1;
+            }
             "--cache-dir" => {
                 cache_dir = Some(PathBuf::from(&args[i + 1]));
                 i += 1;
@@ -585,15 +689,40 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         eprintln!("tplcc build: no sources");
         return ExitCode::from(2);
     }
-    let compile_cache_dir = if no_cache || std::env::var_os("TPLC_NO_COMPILE_CACHE").is_some() {
+    if monolith && library_mode {
+        eprintln!("tplcc build: --monolith cannot be combined with --library");
+        return ExitCode::from(2);
+    }
+    // The package compile cache cannot represent the runtime-core/linker
+    // identity yet. Keep monolith builds correct by bypassing it; the
+    // monolith artifact cache below keys the final executable correctly.
+    let compile_cache_dir = if no_cache
+        || monolith
+        || std::env::var_os("TPLC_NO_COMPILE_CACHE").is_some()
+    {
         None
     } else {
-        cache_dir.or_else(|| {
+        cache_dir.clone().or_else(|| {
             std::env::var_os("TPLC_COMPILE_CACHE_DIR").map(PathBuf::from)
         })
     };
     let host = host_triple();
     let eff_triple = target.clone().unwrap_or_else(|| host.clone());
+    if monolith && eff_triple != host {
+        eprintln!("tplcc build: --monolith currently supports host-native executables only");
+        return ExitCode::from(2);
+    }
+    let runtime_core = if monolith {
+        match crate::runtime_core::load(runtime_core_arg.as_deref()) {
+            Ok((core, _path)) => Some(core),
+            Err(e) => {
+                eprintln!("tplcc build: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        None
+    };
     let mut srcs = timings.time("read_srcs", || read_srcs(&files));
     /* --libdir DIR: auto-resolve undeclared library-prefixed
     references from the libdir index — .st files merge, .tplc packages
@@ -740,53 +869,94 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     }
 
     let mut cache_key: Option<(PathBuf, String)> = None;
-    if let Some(dir) = &compile_cache_dir {
-        let t_cache = std::time::Instant::now();
-        let key_inputs = crate::compile_cache::KeyInputs {
-            sources: &srcs,
-            lib_pkgs: &lib_pkgs,
-            libdirs: &libdirs,
-            target: &eff_triple,
-            task_period_ns,
-            prog_version: &prog_version,
-            checked_arith,
-            pic_blob,
-            library_mode,
-            lib_name: lib_name.as_deref(),
-            renames: &renames,
-            change_against: change_against.as_deref(),
-            allow_retain_loss,
-        };
-        match crate::compile_cache::fingerprint(&key_inputs) {
-            Ok(key) => match crate::compile_cache::lookup(dir, &key, &out_path) {
-                Ok(true) => {
-                    timings.record("compile_cache_lookup", t_cache);
-                    if json_mode {
-                        let mut report = diag_report(&diags, &srcs, 0, Some(&out_path));
-                        report["cache_hit"] = serde_json::json!(true);
-                        if time_mode {
-                            timings.attach_json(&mut report);
-                        }
-                        println!("{}", report);
-                    } else {
-                        if library_mode {
-                            println!("wrote {} (library)", out_path.display());
+    let mut monolith_cache_key: Option<(PathBuf, String)> = None;
+    let t_cache = std::time::Instant::now();
+    let key_inputs = crate::compile_cache::KeyInputs {
+        sources: &srcs,
+        lib_pkgs: &lib_pkgs,
+        libdirs: &libdirs,
+        target: &eff_triple,
+        task_period_ns,
+        prog_version: &prog_version,
+        checked_arith,
+        pic_blob,
+        library_mode,
+        lib_name: lib_name.as_deref(),
+        renames: &renames,
+        change_against: change_against.as_deref(),
+        allow_retain_loss,
+    };
+    match crate::compile_cache::fingerprint(&key_inputs) {
+        Ok(base_key) => {
+            if let Some(dir) = &compile_cache_dir {
+                match crate::compile_cache::lookup(dir, &base_key, &out_path) {
+                    Ok(true) => {
+                        timings.record("compile_cache_lookup", t_cache);
+                        if json_mode {
+                            let mut report = diag_report(&diags, &srcs, 0, Some(&out_path));
+                            report["cache_hit"] = serde_json::json!(true);
+                            if time_mode {
+                                timings.attach_json(&mut report);
+                            }
+                            println!("{}", report);
                         } else {
-                            println!("wrote {}", out_path.display());
+                            if library_mode {
+                                println!("wrote {} (library)", out_path.display());
+                            } else {
+                                println!("wrote {}", out_path.display());
+                            }
+                            if time_mode {
+                                timings.print_human("build (cache hit)");
+                            }
                         }
-                        if time_mode {
-                            timings.print_human("build (cache hit)");
+                        return ExitCode::SUCCESS;
+                    }
+                    Ok(false) => cache_key = Some((dir.clone(), base_key.clone())),
+                    Err(e) => eprintln!("tplcc: warning: compile cache lookup: {e}"),
+                }
+            }
+            if monolith {
+                if let (Some(root), Some(core)) = (
+                    monolith_cache_root(cache_dir.as_ref(), no_cache),
+                    runtime_core.as_ref(),
+                ) {
+                    let key = crate::monolith_cache::key(&base_key, &core.fingerprint());
+                    match crate::monolith_cache::lookup(
+                        &root,
+                        &key,
+                        &out_path,
+                        package_out.as_deref(),
+                    ) {
+                        Ok(true) => {
+                            timings.record("monolith_cache_lookup", t_cache);
+                            if json_mode {
+                                let mut report =
+                                    diag_report(&diags, &srcs, 0, Some(&out_path));
+                                report["cache_hit"] = serde_json::json!(true);
+                                report["monolith"] = serde_json::json!(true);
+                                if time_mode {
+                                    timings.attach_json(&mut report);
+                                }
+                                println!("{}", report);
+                            } else {
+                                println!("wrote {}", out_path.display());
+                                if time_mode {
+                                    timings.print_human("build (monolith cache hit)");
+                                }
+                            }
+                            return ExitCode::SUCCESS;
+                        }
+                        Ok(false) => monolith_cache_key = Some((root, key)),
+                        Err(e) => {
+                            eprintln!("tplcc: warning: monolith cache lookup: {e}")
                         }
                     }
-                    return ExitCode::SUCCESS;
                 }
-                Ok(false) => cache_key = Some((dir.clone(), key)),
-                Err(e) => eprintln!("tplcc: warning: compile cache lookup: {e}"),
-            },
-            Err(e) => eprintln!("tplcc: warning: compile cache key: {e}"),
+            }
         }
-        timings.record("compile_cache_lookup", t_cache);
+        Err(e) => eprintln!("tplcc: warning: compile cache key: {e}"),
     }
+    timings.record("compile_cache_lookup", t_cache);
 
     if library_mode {
         return build_library_pkg(
@@ -1173,6 +1343,8 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
 
     /* link .o + tplc-rt → deployable .so (doc 01 §5: shared object) —
     native triple only; a non-host target_obj is the raw object */
+    let mut monolith_rt_lib: Option<PathBuf> = None;
+    let mut monolith_library_objs: Vec<PathBuf> = Vec::new();
     let obj_bytes = if triple == host_triple() {
         // The rt source is embedded; rustc produces a lean no_std
         // staticlib (~10KB .so, only `tplc_*` exports + abort).
@@ -1189,6 +1361,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
             },
         };
         timings.record("rt_prepare", t_rt);
+        monolith_rt_lib = Some(rt_lib.clone());
         let map = tmp.join("exports.map");
         std::fs::write(
             &map,
@@ -1211,6 +1384,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         } else {
             Vec::new()
         };
+        monolith_library_objs = lib_link_objs.clone();
         let so = tmp.join("prog.so");
         let t_link = std::time::Instant::now();
         let mut cc_cmd = std::process::Command::new("cc");
@@ -1403,7 +1577,53 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     w.add_section(SectionType::StSources, src_bundle.into_bytes(), false, 1, 0)
         .unwrap();
     let pkg = w.build().unwrap();
-    std::fs::write(&out_path, pkg).unwrap();
+    if let Some(pp) = &package_out {
+        std::fs::write(pp, &pkg).unwrap();
+    }
+    if monolith {
+        let Some(core) = &runtime_core else {
+            eprintln!("tplcc: internal error: monolith runtime core not loaded");
+            return ExitCode::FAILURE;
+        };
+        let Some(rt_lib) = &monolith_rt_lib else {
+            eprintln!("tplcc: internal error: monolith rt archive unavailable");
+            return ExitCode::FAILURE;
+        };
+        let t_asm = std::time::Instant::now();
+        let embedded_obj = match assemble_embedded_package(&tmp, &pkg) {
+            Ok(o) => o,
+            Err(e) => {
+                eprintln!("tplcc: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        timings.record("monolith_embed", t_asm);
+        let t_mono = std::time::Instant::now();
+        if let Err(e) = link_monolith_executable(
+            core,
+            &out_path,
+            &obj,
+            &monolith_library_objs,
+            rt_lib,
+            &embedded_obj,
+        ) {
+            if json_mode {
+                println!("{}", stage_failure_json("monolith_link", &e));
+            }
+            eprintln!("tplcc: {e}");
+            return ExitCode::FAILURE;
+        }
+        timings.record("monolith_link", t_mono);
+        if let Some((root, key)) = &monolith_cache_key {
+            timings.time("monolith_cache_store", || {
+                if let Err(e) = crate::monolith_cache::store(root, key, &out_path, &pkg) {
+                    eprintln!("tplcc: warning: monolith cache store: {e}");
+                }
+            });
+        }
+    } else {
+        std::fs::write(&out_path, &pkg).unwrap();
+    }
     timings.record("package_write", t_package);
     if let Some((dir, key)) = &cache_key {
         timings.time("compile_cache_store", || {
@@ -1419,6 +1639,9 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         }
         if use_lib_objects {
             report["library_object_link"] = serde_json::json!(true);
+        }
+        if monolith {
+            report["monolith"] = serde_json::json!(true);
         }
         if time_mode {
             timings.attach_json(&mut report);

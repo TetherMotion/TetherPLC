@@ -19,5 +19,11 @@ namespace tplc {
  * absent. */
 Status installSandbox();
 
+/* Monolithic-runtime profile. This intentionally widens the socket
+ * domain rules because protocol engines and fieldbus masters now run
+ * in-process. It remains useful as a no-exec/no-privilege-escalation
+ * syscall boundary, but it is not network containment. */
+Status installSandboxMonolith();
+
 } /* namespace tplc */
 #endif /* TPLC_HOST_SANDBOX_HPP */

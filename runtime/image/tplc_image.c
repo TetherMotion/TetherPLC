@@ -255,6 +255,31 @@ int tplc_image_write_inputs(TplcImage* img, const void* src,
     return 0;
 }
 
+int tplc_image_write_inputs_scatter(TplcImage* img, const void* src,
+                                    const TplcImageSlice* slices,
+                                    size_t count) {
+    if (!img->is_creator) return TPLC_E_IMG_STATE;
+    if (!slices && count) return TPLC_E_IMG_RANGE;
+    const uint64_t in_size = tplc_img_load_u64(&img->hdr->in_size);
+    for (size_t i = 0; i < count; ++i) {
+        if (slices[i].off > in_size || slices[i].len > in_size - slices[i].off)
+            return TPLC_E_IMG_RANGE;
+    }
+    uint64_t* seq = &img->hdr->in_seq;
+    seq_write_begin(seq);
+    size_t pos = 0;
+    const uint8_t* bytes = (const uint8_t*)src;
+    for (size_t i = 0; i < count; ++i) {
+        if (slices[i].len)
+            memcpy(img->in_area + slices[i].off, bytes + pos,
+                   (size_t)slices[i].len);
+        pos += (size_t)slices[i].len;
+    }
+    seq_write_end(seq);
+    __atomic_add_fetch(&img->hdr->in_writes, 1, __ATOMIC_RELAXED);
+    return 0;
+}
+
 int tplc_image_commit_outputs(TplcImage* img, const void* src,
                               uint64_t off, uint64_t len) {
     if (img->is_creator) return TPLC_E_IMG_STATE;

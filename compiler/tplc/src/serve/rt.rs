@@ -343,23 +343,25 @@ fn spawn_bridge(
     cwd: Option<&Path>,
 ) -> Result<Child, String> {
     let plc = tools.require("tether-plc")?;
-    /* In-process EtherCAT: raw-kind buses from buses.json are pumped
-       by the PLC itself (--ec-buses).  The bridge must skip their pdo
-       channels — no external pump writes those files, and copying
-       would fight the pump thread for the %I/%Q regions.  Discovery
-       (scans) still runs direct/external — only the cyclic data path
-       moves in-process.  udp slave chains (emulation) keep the
-       external-pump file path. */
-    let mut raw_buses: Vec<String> = Vec::new();
+    /* In-process EtherCAT: ALL cyclic bus pumping lives inside the
+       PLC itself (--ec-buses) — raw NICs and udp slave-chain links
+       alike.  The bridge must never copy pdo channels through files:
+       no external pump writes them, and copying would fight the
+       in-process pump thread for the %I/%Q regions.  `--skip-pdo all`
+       is unconditional so buses added AFTER this spawn are covered
+       too; the PLC re-reads buses.json every ~2 s on its own.
+       Discovery (scans) still runs direct/external — only the cyclic
+       data path is in-process.  has_raw_nic below only decides the
+       runec capability wrapper. */
+    let mut has_raw_nic = false;
     if let Ok(text) = std::fs::read_to_string(simdir.join("buses.json")) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
             if let Some(arr) = v.get("buses").and_then(|b| b.as_array()) {
                 for b in arr {
                     let kind = b.get("kind").and_then(|k| k.as_str()).unwrap_or("");
-                    let name = b.get("name").and_then(|k| k.as_str()).unwrap_or("");
                     let iface = b.get("iface").and_then(|k| k.as_str()).unwrap_or("");
-                    if kind == "raw" && !name.is_empty() && !iface.is_empty() {
-                        raw_buses.push(name.to_string());
+                    if kind == "raw" && !iface.is_empty() {
+                        has_raw_nic = true;
                     }
                 }
             }
@@ -368,8 +370,8 @@ fn spawn_bridge(
     /* Raw in-process buses need CAP_NET_RAW inside tether-plc.  Wrap
        the bridge in runec when available so its plc child inherits the
        ambient capabilities; without runec the child reports the same
-       permission error as before. */
-    let via_runec = (!raw_buses.is_empty())
+       permission error as before.  udp links need no capabilities. */
+    let via_runec = has_raw_nic
         .then(crate::run::ec_privilege_runec)
         .flatten();
     let mut cmd = match via_runec {
@@ -388,9 +390,7 @@ fn spawn_bridge(
         .arg(simdir)
         .arg("--hz")
         .arg("500");
-    if !raw_buses.is_empty() {
-        cmd.arg("--skip-pdo").arg(raw_buses.join(","));
-    }
+    cmd.arg("--skip-pdo").arg("all");
     cmd.arg("--plc")
         .arg(&plc)
         .arg("--image")
@@ -399,14 +399,15 @@ fn spawn_bridge(
         .arg(pkg_file)
         .arg("--ctl")
         .arg(ctl);
-    if !raw_buses.is_empty() {
-        /* --plc consumes every remaining arg as the plc argv — the
-           ec args ride along here, --stopped extra stays last */
-        cmd.arg("--ec-buses")
-            .arg(simdir.join("buses.json"))
-            .arg("--ec-map")
-            .arg(map_path);
-    }
+    /* --plc consumes every remaining arg as the plc argv — the ec
+       args ride along here, --stopped extra stays last.  Passed
+       unconditionally: buses.json may not exist yet, but the PLC
+       re-reads it every ~2 s, so buses configured after this spawn
+       still come up without a runtime restart. */
+    cmd.arg("--ec-buses")
+        .arg(simdir.join("buses.json"))
+        .arg("--ec-map")
+        .arg(map_path);
     cmd.args(extra);
     if let Some(d) = cwd {
         cmd.current_dir(d);

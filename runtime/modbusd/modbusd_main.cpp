@@ -354,12 +354,8 @@ void serve(ModbusdService& svc, uint16_t type, uint32_t id,
 
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc != 2) {
-        fprintf(stderr, "usage: tplc-modbusd <control-fd>\n");
-        return 2;
-    }
-    int fd = atoi(argv[1]);
+int tplcModbusdEngineMain(int control_fd) {
+    int fd = control_fd;
     if (fd < 0) return 2;
 
     ModbusdService svc;
@@ -392,3 +388,13 @@ int main(int argc, char** argv) {
     }
     return 0;
 }
+
+#ifndef TPLC_MODBUSD_NO_MAIN
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        fprintf(stderr, "usage: tplc-modbusd <control-fd>\n");
+        return 2;
+    }
+    return tplcModbusdEngineMain(atoi(argv[1]));
+}
+#endif

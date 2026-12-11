@@ -632,7 +632,30 @@ int main(int argc, char** argv) {
         if (!warn.empty())
             TETHER_LOGW(TAG, "bus catalog: {}", warn);
     }
-    auto viol = tplc::validate_map(map, busp);
+    /* Ownership-first validation: channels whose pdo bus belongs to
+       the PLC's in-process master are validated by that pump against
+       LIVE topology at bring-up — the catalog file legitimately does
+       not exist yet on a cold start, because the pump itself publishes
+       it.  Everything else (AT coverage, overlaps, safe policy) is
+       still validated over the whole semantic map.                */
+    std::vector<std::string> skip_list;
+    for (size_t sp = 0, e; sp <= skip_pdo.size(); sp = e + 1) {
+        e = skip_pdo.find(',', sp);
+        if (e == std::string::npos) e = skip_pdo.size();
+        if (e > sp) skip_list.push_back(skip_pdo.substr(sp, e - sp));
+        if (e == skip_pdo.size()) break;
+    }
+    const bool skip_all =
+        std::find(skip_list.begin(), skip_list.end(), "all") != skip_list.end();
+    auto pdo_owned = [&](const std::string& pdo) {
+        if (skip_all) return true;
+        const auto slash = pdo.find('/');
+        const std::string b = slash == std::string::npos ? "default" : pdo.substr(0, slash);
+        return std::find(skip_list.begin(), skip_list.end(), b) != skip_list.end();
+    };
+    auto viol = tplc::validate_map(map, busp,
+        skip_pdo.empty() ? std::function<bool(const std::string&)>{}
+                         : std::function<bool(const std::string&)>(pdo_owned));
     if (!viol.empty()) {
         for (auto& x : viol)
             TETHER_LOGE(TAG, "map rule {} ({}): {}",
@@ -660,24 +683,10 @@ int main(int argc, char** argv) {
        epoch hash all describe the deployed semantic map, not the
        file-copy subset.                                             */
     if (!skip_pdo.empty()) {
-        std::vector<std::string> skip;
-        for (size_t s = 0, e; s <= skip_pdo.size(); s = e + 1) {
-            e = skip_pdo.find(',', s);
-            if (e == std::string::npos) e = skip_pdo.size();
-            if (e > s) skip.push_back(skip_pdo.substr(s, e - s));
-            if (e == skip_pdo.size()) break;
-        }
-        const bool all = std::find(skip.begin(), skip.end(), "all") != skip.end();
-        auto owned = [&](const std::string& pdo) {
-            if (all) return true;
-            const auto slash = pdo.find('/');
-            const std::string bus = slash == std::string::npos ? "default" : pdo.substr(0, slash);
-            return std::find(skip.begin(), skip.end(), bus) != skip.end();
-        };
         auto& ch = map.channels;
         const size_t before = ch.size();
         ch.erase(std::remove_if(ch.begin(), ch.end(),
-                 [&](const tplc::MapChannel& c) { return !c.pdo.empty() && owned(c.pdo); }),
+                 [&](const tplc::MapChannel& c) { return !c.pdo.empty() && pdo_owned(c.pdo); }),
                  ch.end());
         if (ch.size() != before)
             TETHER_LOGI(TAG, "in-process buses '{}': {} pdo channel(s) owned by the PLC, skipped",

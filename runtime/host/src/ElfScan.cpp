@@ -417,6 +417,10 @@ Status scan(const uint8_t* d, size_t n) {
 
 } /* namespace */
 
+Status scanModuleImage(const void* data, size_t size) {
+    return scan(static_cast<const uint8_t*>(data), size);
+}
+
 Status scanModuleFile(const std::string& path) {
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return Status::Err(TPLC_E_HOST_DLOPEN, "open: " + path);

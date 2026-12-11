@@ -33,6 +33,7 @@ target_link_libraries(tplc_image PUBLIC rt)
 # ------------------------------------------------------------------ #
 add_library(tplc_host STATIC
   runtime/host/src/Module.cpp
+  runtime/host/src/EmbeddedPackage.cpp
   runtime/host/src/ElfScan.cpp
   runtime/host/src/Sandbox.cpp
   runtime/host/src/AuditLog.cpp
@@ -206,8 +207,9 @@ if(TPLC_ENABLE_IEC61850)
     message(STATUS "tplc_host: IEC 61850 client via system libiec61850")
   endif()
   if(TPLC_IEC61850_BUILT)
-    target_compile_definitions(tplc_host PRIVATE TPLC_HAVE_IEC61850)
-    target_link_libraries(tplc_host PUBLIC iec61850)
+    # IEC 61850 remains an out-of-process helper integration for now.
+    # The host object compiles inert; libiec61850 links only into
+    # tplc-mmsd/test fixtures, not into monolithic runtime artifacts.
     set(TPLC_IEC61850_INCDIRS
       ${libiec61850_SOURCE_DIR}/src/iec61850/inc
       ${libiec61850_SOURCE_DIR}/src/mms/inc
@@ -426,10 +428,63 @@ if(TARGET iec61850)
 endif()
 
 add_executable(tether-plc runtime/tether-plc/main.cpp runtime/tether-plc/support.cpp
+  runtime/tether-plc/protocol_engines.cpp
+  runtime/tether-plc/image_map_pump.cpp
   runtime/netd/netd_spawn.cpp runtime/mqttd/mqttd_spawn.cpp
   runtime/modbusd/modbusd_spawn.cpp runtime/sockd/sockd_spawn.cpp
   runtime/uaad/uaad_spawn.cpp runtime/mmsd/mmsd_spawn.cpp)
-target_link_libraries(tether-plc PRIVATE tplc_host tplc_image tplc_pkg)
+target_link_libraries(tether-plc PRIVATE tplc_bridge tplc_host tplc_image tplc_pkg)
+# netd's curl engine is also a compile-time component of the runtime:
+# monolithic programs run it on an in-process socketpair, while legacy
+# dynamic mode can still spawn tplc-netd as a separate helper.  The
+# framed protocol remains identical in both modes.
+if(TPLC_ENABLE_SMTP AND CURL_FOUND)
+  target_sources(tether-plc PRIVATE runtime/netd/netd_main.cpp)
+  target_include_directories(tether-plc PRIVATE
+    ${CMAKE_SOURCE_DIR}/runtime/netd ${TETHER_DIR}/include)
+  target_compile_definitions(tether-plc PRIVATE
+    TPLC_NETD_NO_MAIN TPLC_HAVE_NETD_ENGINE=1)
+endif()
+# The mqtt/modbus/socket/OPC-UA engines embed the same way: the framed
+# control protocol is identical to the external helper; only the
+# process boundary is removed for monolithic boots.  Each service
+# implementation object already lives in tplc_host (legacy in-process
+# fallback + the helper executables link it too), so embedding costs
+# exactly one small translation unit per engine.
+if(TPLC_ENABLE_MQTT AND TPLC_PAHO_BUILT)
+  target_sources(tether-plc PRIVATE runtime/mqttd/mqttd_main.cpp)
+  target_include_directories(tether-plc PRIVATE
+    ${CMAKE_SOURCE_DIR}/runtime/mqttd)
+  target_compile_definitions(tether-plc PRIVATE
+    TPLC_MQTTD_NO_MAIN TPLC_HAVE_MQTTD_ENGINE=1 TPLC_HAVE_MQTT)
+  if(pahomqttc_SOURCE_DIR)
+    target_include_directories(tether-plc PRIVATE ${pahomqttc_SOURCE_DIR}/src)
+  endif()
+  if(TPLC_PAHO_INCLUDE_DIR)
+    target_include_directories(tether-plc PRIVATE ${TPLC_PAHO_INCLUDE_DIR})
+  endif()
+endif()
+if(TETHER_DIR AND EXISTS "${TETHER_BUILD_DIR}/lib/libtether_modbus_shared.so")
+  target_sources(tether-plc PRIVATE runtime/modbusd/modbusd_main.cpp)
+  target_include_directories(tether-plc PRIVATE
+    ${CMAKE_SOURCE_DIR}/runtime/modbusd)
+  target_compile_definitions(tether-plc PRIVATE
+    TPLC_MODBUSD_NO_MAIN TPLC_HAVE_MODBUSD_ENGINE=1)
+  target_link_libraries(tether-plc PRIVATE
+    ${TETHER_BUILD_DIR}/lib/libtether_modbus_shared.so)
+endif()
+target_sources(tether-plc PRIVATE runtime/sockd/sockd_main.cpp)
+target_include_directories(tether-plc PRIVATE
+  ${CMAKE_SOURCE_DIR}/runtime/sockd)
+target_compile_definitions(tether-plc PRIVATE
+  TPLC_SOCKD_NO_MAIN TPLC_HAVE_SOCKD_ENGINE=1)
+if(TPLC_ENABLE_OPCUA AND TPLC_OPEN62541_INCLUDE_DIR AND TPLC_OPEN62541_LIBRARY)
+  target_sources(tether-plc PRIVATE runtime/uaad/uaad_main.cpp)
+  target_include_directories(tether-plc PRIVATE
+    ${CMAKE_SOURCE_DIR}/runtime/uaad ${TPLC_OPEN62541_INCLUDE_DIR})
+  target_compile_definitions(tether-plc PRIVATE
+    TPLC_UAAD_NO_MAIN TPLC_HAVE_UAAD_ENGINE=1 TPLC_HAVE_OPCUA)
+endif()
 # In-process EtherCAT master (scan-aligned pump thread).  The whole
 # Tether-facing surface is confined to runtime/ecmaster — main.cpp only
 # sees byte spans, so iterating on scan/compiler code never pays the
@@ -2062,6 +2117,22 @@ if(NOT CMAKE_CROSSCOMPILING)
         bash ${CMAKE_SOURCE_DIR}/tests/ec/serve_raw_e2e.sh)
     set_tests_properties(ec_serve_raw_e2e PROPERTIES
       SKIP_RETURN_CODE 77 TIMEOUT 300 RESOURCE_LOCK plc_scan)
+    # In-process architecture: the PLC owns cyclic EtherCAT for udp
+    # slave-chain links — direct bridge-driven proof (no serve)
+    add_test(NAME ec_inprocess_udp_e2e
+      COMMAND ${CMAKE_COMMAND} -E env
+        "BUILD=$<TARGET_FILE_DIR:tether-plc>"
+        bash ${CMAKE_SOURCE_DIR}/tests/ec/inprocess_udp_e2e.sh)
+    set_tests_properties(ec_inprocess_udp_e2e PROPERTIES
+      SKIP_RETURN_CODE 77 TIMEOUT 300 RESOURCE_LOCK plc_scan)
+    # Serve-supervised in-process e2e: deploy through the ws meta-ops,
+    # bridge --skip-pdo all, plc --ec-buses, data cycle + lifecycle
+    add_test(NAME ec_serve_inprocess_e2e
+      COMMAND ${CMAKE_COMMAND} -E env
+        "BUILD=$<TARGET_FILE_DIR:tether-plc>"
+        bash ${CMAKE_SOURCE_DIR}/tests/ec/serve_inprocess_e2e.sh)
+    set_tests_properties(ec_serve_inprocess_e2e PROPERTIES
+      SKIP_RETURN_CODE 77 TIMEOUT 300 RESOURCE_LOCK plc_scan)
   endif()
 
   # determinism contract (doc 14 §2): same input sequence twice must
@@ -2075,6 +2146,17 @@ if(NOT CMAKE_CROSSCOMPILING)
 
   # GPL quarantine scan (doc 14 §3/§4): no oracle coupling may reach
   # shipped paths
+  # monolithic static-executable proofs: protocol traffic through the
+  # in-process engine threads with no helper processes anywhere
+  foreach(mono http mqtt modbus)
+    add_test(NAME monolith_${mono}_inprocess
+      COMMAND ${CMAKE_COMMAND} -E env
+        "BUILD=$<TARGET_FILE_DIR:tether-plc>"
+        bash ${CMAKE_SOURCE_DIR}/tests/monolith/${mono}_inprocess.sh)
+    set_tests_properties(monolith_${mono}_inprocess PROPERTIES
+      SKIP_RETURN_CODE 77 TIMEOUT 300 RESOURCE_LOCK plc_scan)
+  endforeach()
+
   add_test(NAME gpl_hygiene
     COMMAND bash ${CMAKE_SOURCE_DIR}/tests/gpl_hygiene.sh)
   set_tests_properties(gpl_hygiene PROPERTIES TIMEOUT 60)

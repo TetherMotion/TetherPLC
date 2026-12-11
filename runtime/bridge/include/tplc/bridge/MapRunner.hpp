@@ -9,6 +9,7 @@
 
 #include <tplc/host/Status.hpp>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -113,9 +114,18 @@ void infer_map_geometry(IoMap& m, const BusCatalog* bus = nullptr);
 std::string map_hash(const IoMap& m);
 
 /* @p bus may be nullptr: pdo= channels then always violate MAP_PDO
-   (no live bus config to validate against).                        */
-std::vector<MapViolation> validate_map(const IoMap& m,
-                                       const BusCatalog* bus = nullptr);
+   (no live bus config to validate against).
+   @p pdo_owned_when — optional ownership predicate: when it returns
+   true for a pdo channel's endpoint the catalog-existence/size checks
+   are skipped for that channel because the cyclic data path is owned
+   by the PLC's in-process master, which validates endpoint bindings
+   against the LIVE bus topology at bring-up — strictly stronger than
+   a possibly-stale catalog file that may legitimately not exist yet
+   on a cold start.  All other rules (AT coverage, overlaps, safe
+   policies, type widths) still apply to owned channels.            */
+std::vector<MapViolation> validate_map(
+    const IoMap& m, const BusCatalog* bus = nullptr,
+    const std::function<bool(const std::string& pdo)>& pdo_owned_when = {});
 
 /* line format:
      image in <in_size> out <out_size>      (optional; inferred when 0)

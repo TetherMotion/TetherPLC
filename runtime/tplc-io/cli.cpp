@@ -158,15 +158,22 @@ int main(int argc, char** argv) {
             fprintf(stderr, "no writable param: %s\n", argv[3]);
             return 1;
         }
+        const SchemaNode* node = client.resolveSchemaSlot(e.schemaSlot);
+        if (!node) { fprintf(stderr, "bad schema slot\n"); return 1; }
         char* end = nullptr;
-        int64_t val = strtoll(argv[4], &end, 0);
+        NativeValue input;
+        if (isSigned(node->scalarType)) {
+            const int64_t val = strtoll(argv[4], &end, 0);
+            input = nv::i(val);
+        } else {
+            const uint64_t val = strtoull(argv[4], &end, 0);
+            input = nv::u(val);
+        }
         if (!end || *end) {
             fprintf(stderr, "bad value: %s\n", argv[4]);
             return 2;
         }
-        const SchemaNode* node = client.resolveSchemaSlot(e.schemaSlot);
-        if (!node) { fprintf(stderr, "bad schema slot\n"); return 1; }
-        auto enc = encodeNative(client.schemaGraph(), *node, nv::i(val));
+        auto enc = encodeNative(client.schemaGraph(), *node, input);
         if (!enc) {
             fprintf(stderr, "encode: %s\n", enc.error().c_str());
             return 1;

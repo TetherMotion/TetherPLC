@@ -56,6 +56,19 @@ public:
      */
     bool open(const std::string& iface, int timeout_ms = 4000);
 
+    /**
+     * @brief Open a UDP-emulated EtherCAT link, scan deeply, resolve SII
+     *        layouts, build the shared logical map, program FMMUs and take
+     *        the bus to OP.  One UDP datagram carries one Ethernet frame;
+     *        this is the privilege-free transport used by the Beckhoff
+     *        slave-chain emulator.
+     * @param peer      emulator address (IPv4 literal, e.g. "127.0.0.1")
+     * @param port      emulator UDP port
+     * @param timeout_ms  per-stage budget
+     * @return true on success; error() has details otherwise.
+     */
+    bool openUdp(const std::string& peer, uint16_t port, int timeout_ms = 4000);
+
     /**All endpoints on the bus, in bus order.  Keys match the pump's
        fleet scheme so existing deploy maps bind unchanged. */
     const std::vector<Binding>& endpoints() const;

@@ -43,6 +43,13 @@ public:
     bool start(const std::string& iface, const std::string& map_path,
                const std::string& bus, TplcImage* img,
                const std::string& state_path = {});
+
+    /**Start on a UDP-emulated EtherCAT link (slave-chain emulator).
+       The wire protocol is identical to the raw transport: complete
+       Ethernet frames, one per UDP datagram. */
+    bool startUdp(const std::string& peer, uint16_t port,
+                  const std::string& map_path, const std::string& bus,
+                  TplcImage* img, const std::string& state_path = {});
     void stop();
 
     /**Called by the scan engine once per PLC iteration. */
@@ -59,6 +66,8 @@ public:
     std::string error() const;
 
 private:
+    bool startOpened(TplcImage* img, const std::string& state_path);
+
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
