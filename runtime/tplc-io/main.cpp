@@ -210,9 +210,11 @@ int main(int argc, char** argv) {
     signal(SIGTERM, onSig);
 
     if (!g_ctl.connectSock(ctl_path, 10000)) {
-        fprintf(stderr, "tplc-io: ctl connect %s failed\n",
+        /* tplc serve spawns this provider before auto-rt has published
+           the ctl socket; keep the listener up and let the watchdog
+           reconnect + rebuild once the runtime appears. */
+        fprintf(stderr, "tplc-io: ctl connect %s failed — will retry\n",
                 ctl_path.c_str());
-        return 1;
     }
 
     buildSchema();
