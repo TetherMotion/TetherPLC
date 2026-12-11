@@ -85,6 +85,19 @@ public:
     const std::string& error() const;
     uint64_t cycles() const;
     uint64_t errors() const;
+
+    /**Exchange-health counters — stall events, wire drains, gaps. */
+    struct Stats {
+        uint64_t stall_events{0};
+        uint64_t drained_frames{0};
+        uint64_t stall_gap_ns_last{0};
+        uint64_t stall_gap_ns_max{0};
+        uint32_t consecutive_timeouts{0};
+        uint32_t timeout_errors{0};
+        uint32_t wkc_errors{0};
+        uint32_t rtt_ns_max{0};
+    };
+    Stats stats() const;
     size_t slaveCount() const;
     /**"name [state]" per slave, bus order — for health surfacing. */
     std::string describeSlaves() const;

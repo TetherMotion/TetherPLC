@@ -109,6 +109,15 @@ struct EcPumpThread::Impl {
     std::atomic<bool> link{false};
     std::atomic<uint64_t> statCycles{0};
     std::atomic<uint64_t> statErrors{0};
+    /* exchange-health counters, refreshed once per exchange */
+    std::atomic<uint64_t> statStallEvents{0};
+    std::atomic<uint64_t> statDrained{0};
+    std::atomic<uint64_t> statStallGapLast{0};
+    std::atomic<uint64_t> statStallGapMax{0};
+    std::atomic<uint32_t> statConsecTimeouts{0};
+    std::atomic<uint32_t> statTimeoutErrs{0};
+    std::atomic<uint32_t> statWkcErrs{0};
+    std::atomic<uint32_t> statRttMax{0};
     std::atomic<uint64_t> lastCycleUnixMs{0};
     std::atomic<uint32_t> endpointCount{0};
     std::atomic<uint32_t> slaveCount{0};
@@ -248,6 +257,17 @@ bool EcPumpThread::startOpened(TplcImage* img, const std::string& state_path) {
             impl_->link.store(xok, std::memory_order_relaxed);
             impl_->statCycles.store(impl_->ec->cycles(), std::memory_order_relaxed);
             impl_->statErrors.store(impl_->ec->errors(), std::memory_order_relaxed);
+            {
+                const auto es = impl_->ec->stats();
+                impl_->statStallEvents.store(es.stall_events, std::memory_order_relaxed);
+                impl_->statDrained.store(es.drained_frames, std::memory_order_relaxed);
+                impl_->statStallGapLast.store(es.stall_gap_ns_last, std::memory_order_relaxed);
+                impl_->statStallGapMax.store(es.stall_gap_ns_max, std::memory_order_relaxed);
+                impl_->statConsecTimeouts.store(es.consecutive_timeouts, std::memory_order_relaxed);
+                impl_->statTimeoutErrs.store(es.timeout_errors, std::memory_order_relaxed);
+                impl_->statWkcErrs.store(es.wkc_errors, std::memory_order_relaxed);
+                impl_->statRttMax.store(es.rtt_ns_max, std::memory_order_relaxed);
+            }
             impl_->lastCycleUnixMs.store((uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count(),
                 std::memory_order_relaxed);
@@ -298,6 +318,14 @@ bool EcPumpThread::startOpened(TplcImage* img, const std::string& state_path) {
                         ",\"hz\":0" /* scan-paced, not fixed-rate */ +
                         ",\"inprocess\":true" +
                         ",\"link\":" + std::string(xok ? "true" : "false") +
+                        ",\"stall_events\":" + std::to_string(impl_->statStallEvents.load()) +
+                        ",\"drained_frames\":" + std::to_string(impl_->statDrained.load()) +
+                        ",\"stall_gap_ns_last\":" + std::to_string(impl_->statStallGapLast.load()) +
+                        ",\"stall_gap_ns_max\":" + std::to_string(impl_->statStallGapMax.load()) +
+                        ",\"consecutive_timeouts\":" + std::to_string(impl_->statConsecTimeouts.load()) +
+                        ",\"timeout_errors\":" + std::to_string(impl_->statTimeoutErrs.load()) +
+                        ",\"wkc_errors\":" + std::to_string(impl_->statWkcErrs.load()) +
+                        ",\"rtt_ns_max\":" + std::to_string(impl_->statRttMax.load()) +
                         ",\"endpoints\":[" + endpointsJson + "]}\n";
                     const std::string tmp = state_path + ".tmp";
                     if (std::ofstream f{tmp, std::ios::binary | std::ios::trunc}) {
@@ -329,6 +357,18 @@ bool EcPumpThread::running() const { return impl_->running.load(); }
 uint64_t EcPumpThread::cycles() const { return impl_->statCycles.load(); }
 uint64_t EcPumpThread::errors() const { return impl_->statErrors.load(); }
 bool EcPumpThread::link() const { return impl_->link.load(); }
+EcMaster::Stats EcPumpThread::stats() const {
+    EcMaster::Stats s;
+    s.stall_events         = impl_->statStallEvents.load(std::memory_order_relaxed);
+    s.drained_frames       = impl_->statDrained.load(std::memory_order_relaxed);
+    s.stall_gap_ns_last    = impl_->statStallGapLast.load(std::memory_order_relaxed);
+    s.stall_gap_ns_max     = impl_->statStallGapMax.load(std::memory_order_relaxed);
+    s.consecutive_timeouts = impl_->statConsecTimeouts.load(std::memory_order_relaxed);
+    s.timeout_errors       = impl_->statTimeoutErrs.load(std::memory_order_relaxed);
+    s.wkc_errors           = impl_->statWkcErrs.load(std::memory_order_relaxed);
+    s.rtt_ns_max           = impl_->statRttMax.load(std::memory_order_relaxed);
+    return s;
+}
 uint32_t EcPumpThread::endpointCount() const { return impl_->endpointCount.load(); }
 uint32_t EcPumpThread::slaveCount() const { return impl_->slaveCount.load(); }
 uint64_t EcPumpThread::lastCycleUnixMs() const { return impl_->lastCycleUnixMs.load(); }

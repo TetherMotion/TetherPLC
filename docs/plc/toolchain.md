@@ -257,11 +257,11 @@ SLIP-framed), `OPTIONS` CORS preflight, and static files from
 The ctl backend is best-effort: meta-ops work without a runtime, and
 ctl frames sent while no runtime is attached get a synthesized
 `F_ERROR` reply ("ctl backend down") instead of hanging. When serve
-manages its local runtime, the latest build may bootstrap that runtime
-in `--stopped` state so the ctl endpoint exists. Once the browser
-reports an explicit activation through `deployed`, crash recovery
-reuses that frozen package instead; later automatic builds do not
-become live merely because the runtime restarted.
+manages its local runtime, the supervisor boots the latest known
+package with the program RUNNING — serve never spawns `--stopped`
+runtimes. While this serve process lives, the browser's `deployed`
+meta-op freezes the explicitly activated package and crash recovery
+prefers it over newer automatic builds.
 
 Flags: `--ctl` (ctl UDS, default: live session else
 `/tmp/tplc-image.ctl`), `--port`, `--bind`, `--tplcc` (compiler path),

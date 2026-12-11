@@ -394,10 +394,22 @@ typedef struct TplcCtlEcBusStatus {
     uint64_t errors;
     uint64_t last_cycle_unix_ms;       /* wall-clock, .state units    */
     uint32_t _pad2;
+    /* proto v5 tail: in-process exchange health (mirrors the .state
+       heartbeat fields).  Rows grow 104 -> 152 bytes; readers derive
+       the row stride from (payload - RT_STATUS) / ec_bus_count so old
+       104-byte rows still parse. */
+    uint64_t stall_events;             /* host-stall detections       */
+    uint64_t stall_gap_ns_last;        /* most recent gap             */
+    uint64_t stall_gap_ns_max;         /* largest observed gap        */
+    uint64_t drained_frames;           /* wire backlog drained        */
+    uint32_t consecutive_timeouts;     /* LRW timeouts w/o success    */
+    uint32_t timeout_errors;
+    uint32_t wkc_errors;
+    uint32_t rtt_ns_max;               /* worst reply RTT sample      */
 } TplcCtlEcBusStatus;
 
 _Static_assert(sizeof(TplcCtlRtStatus) == 136, "TplcCtlRtStatus layout");
-_Static_assert(sizeof(TplcCtlEcBusStatus) == 104, "TplcCtlEcBusStatus layout");
+_Static_assert(sizeof(TplcCtlEcBusStatus) == 152, "TplcCtlEcBusStatus layout");
 
 typedef struct TplcCtlProgStateChange {
     uint8_t prev_state;

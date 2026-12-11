@@ -145,13 +145,23 @@ pub(crate) fn print_reply(op_code: u16, pl: &[u8], csv_mode: bool) {
                             ec_count, ec_running, ec_cycles, ec_errors
                         );
                     }
-                    let rowcap = (pl.len() - RT_STATUS_SIZE) / EC_BUS_STATUS_SIZE;
+                    /* proto v5 rows are 152B; older runtimes send 104B.
+                       Derive the stride from the payload so both parse. */
+                    let rowbytes = pl.len() - RT_STATUS_SIZE;
+                    let stride = if ec_count > 0 && rowbytes % ec_count == 0 {
+                        rowbytes / ec_count
+                    } else {
+                        EC_BUS_STATUS_SIZE
+                    };
                     let now_ms = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_millis() as u64)
                         .unwrap_or(0);
-                    for i in 0..ec_count.min(rowcap) {
-                        let b = RT_STATUS_SIZE + i * EC_BUS_STATUS_SIZE;
+                    for i in 0..ec_count.min(rowbytes / stride.max(1)) {
+                        let b = RT_STATUS_SIZE + i * stride;
+                        if b + EC_BUS_STATUS_SIZE > pl.len() {
+                            break;
+                        }
                         let name = cstr_name(&pl[b..b + PROG_NAME_MAX], PROG_NAME_MAX);
                         let running = pl[b + 64] != 0;
                         let link = pl[b + 65] != 0;
@@ -165,17 +175,47 @@ pub(crate) fn print_reply(op_code: u16, pl: &[u8], csv_mode: bool) {
                         } else {
                             format!("{} ms ago", now_ms.saturating_sub(last))
                         };
-                        println!(
-                            "  ec {:<12} {:<8} link {:<4} endpoints {} slaves {} cycles {} errors {} last {}",
-                            name,
-                            if running { "running" } else { "stopped" },
-                            if link { "up" } else { "down" },
-                            endpoints,
-                            slaves,
-                            cycles,
-                            errors,
-                            age
-                        );
+                        if stride >= 152 {
+                            let u64at = |o: usize| {
+                                u64::from_le_bytes(pl[b + o..b + o + 8].try_into().unwrap())
+                            };
+                            let u32at = |o: usize| {
+                                u32::from_le_bytes(pl[b + o..b + o + 4].try_into().unwrap())
+                            };
+                            let stalls = u64at(104);
+                            let gap_max_ms = u64at(120) / 1_000_000;
+                            let gap_last_ms = u64at(112) / 1_000_000;
+                            let drained = u64at(128);
+                            let timeouts = u32at(136);
+                            println!(
+                                "  ec {:<12} {:<8} link {:<4} endpoints {} slaves {} cycles {} errors {} last {} stalls {} (last {} ms, max {} ms) drained {} timeouts {}",
+                                name,
+                                if running { "running" } else { "stopped" },
+                                if link { "up" } else { "down" },
+                                endpoints,
+                                slaves,
+                                cycles,
+                                errors,
+                                age,
+                                stalls,
+                                gap_last_ms,
+                                gap_max_ms,
+                                drained,
+                                timeouts
+                            );
+                        } else {
+                            println!(
+                                "  ec {:<12} {:<8} link {:<4} endpoints {} slaves {} cycles {} errors {} last {}",
+                                name,
+                                if running { "running" } else { "stopped" },
+                                if link { "up" } else { "down" },
+                                endpoints,
+                                slaves,
+                                cycles,
+                                errors,
+                                age
+                            );
+                        }
                     }
                 }
             } else {

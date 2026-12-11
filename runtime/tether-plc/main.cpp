@@ -5606,6 +5606,17 @@ int main(int argc, char** argv) {
                 es.cycles = pump->cycles();
                 es.errors = pump->errors();
                 es.last_cycle_unix_ms = pump->lastCycleUnixMs();
+                {
+                    const auto st = pump->stats();
+                    es.stall_events = st.stall_events;
+                    es.stall_gap_ns_last = st.stall_gap_ns_last;
+                    es.stall_gap_ns_max = st.stall_gap_ns_max;
+                    es.drained_frames = st.drained_frames;
+                    es.consecutive_timeouts = st.consecutive_timeouts;
+                    es.timeout_errors = st.timeout_errors;
+                    es.wkc_errors = st.wkc_errors;
+                    es.rtt_ns_max = st.rtt_ns_max;
+                }
                 rs.ec_running_count += es.running;
                 rs.ec_cycles += es.cycles;
                 rs.ec_errors += es.errors;

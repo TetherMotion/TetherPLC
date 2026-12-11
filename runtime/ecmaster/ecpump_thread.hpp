@@ -21,6 +21,7 @@
 #include <string>
 #include <thread>
 
+#include "ecmaster.hpp"
 #include "tplc/tplc_image.h"
 
 namespace tplc::ec {
@@ -58,6 +59,7 @@ public:
     bool running() const;
     uint64_t cycles() const;
     uint64_t errors() const;
+    EcMaster::Stats stats() const;  /**< exchange-health counters */
     bool link() const;              /**< last exchange verdict */
     uint32_t endpointCount() const;
     uint32_t slaveCount() const;

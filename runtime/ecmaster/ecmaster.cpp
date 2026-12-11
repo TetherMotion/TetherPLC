@@ -51,6 +51,9 @@ struct EcMaster::Impl {
            wire-backlog self-heal for genuine stalls without flooding the
            runtime log once per scan. */
         master->logicalAddressManagerForSlave(0).setStallDetectionGapUs(25000);
+        /* The pump surfaces stall counters through .state/RT_STATUS —
+           the per-event log line would only spam the runtime log. */
+        master->logicalAddressManagerForSlave(0).setStallWarning(false);
         bus = std::make_unique<EtherCAT::LogicalBusMaster>(*master);
         if (!bus->configure()) {
             error = bus->error();
@@ -157,6 +160,20 @@ uint64_t EcMaster::cycles() const {
 }
 uint64_t EcMaster::errors() const {
     return impl_->bus ? impl_->bus->exchangeErrors() : 0;
+}
+EcMaster::Stats EcMaster::stats() const {
+    Stats s;
+    if (!impl_->bus) return s;
+    const auto t = impl_->bus->exchangeStats();
+    s.stall_events          = t.stall_events;
+    s.drained_frames        = t.drained_frames;
+    s.stall_gap_ns_last     = t.stall_gap_ns_last;
+    s.stall_gap_ns_max      = t.stall_gap_ns_max;
+    s.consecutive_timeouts  = t.consecutive_timeouts;
+    s.timeout_errors        = t.timeout_errors;
+    s.wkc_errors            = t.wkc_errors;
+    s.rtt_ns_max            = t.rtt_ns_max;
+    return s;
 }
 size_t EcMaster::slaveCount() const {
     return impl_->bus ? impl_->bus->slaves().size() : 0;

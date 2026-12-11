@@ -164,7 +164,11 @@ else
     ok "no tplc-ec-pump process — pumping is in-process"
 fi
 
-# lifecycle: bus_stop freezes the heartbeat, bus_start resumes it
+# lifecycle: bus_stop freezes the heartbeat, bus_start resumes it.
+# bus_stop only flips enabled:false in buses.json — the PLC's sync
+# thread polls it every ~2 s and .state is rewritten once per second,
+# so freeze is only observable a few seconds later.  Poll for two
+# equal consecutive reads instead of a fixed sleep.
 python3 - <<'PYEOF'
 import sys
 sys.path.insert(0, 'tests/serve')
@@ -177,12 +181,17 @@ except Exception as e:
     print(f"ws error: {e}", file=sys.stderr); sys.exit(1)
 PYEOF
 hb1=$(python3 -c "import json;print(json.load(open('$W/sim/.state'))['cycles'])" 2>/dev/null)
-sleep 2.5
-hb2=$(python3 -c "import json;print(json.load(open('$W/sim/.state'))['cycles'])" 2>/dev/null)
-if [ -n "$hb1" ] && [ "$hb1" = "$hb2" ]; then
+frozen=""
+for _ in $(seq 24); do
+    sleep 0.5
+    hb2=$(python3 -c "import json;print(json.load(open('$W/sim/.state'))['cycles'])" 2>/dev/null)
+    if [ -n "$hb1" ] && [ -n "$hb2" ] && [ "$hb1" = "$hb2" ]; then frozen=1; break; fi
+    hb1=$hb2
+done
+if [ -n "$frozen" ]; then
     ok "bus_stop freezes in-process pumping"
 else
-    bad "heartbeat advanced after bus_stop ($hb1 → $hb2)"
+    bad "heartbeat kept advancing after bus_stop ($hb1 → $hb2)"
 fi
 
 echo "== $pass pass, $fail fail"

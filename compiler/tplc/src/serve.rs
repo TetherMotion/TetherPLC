@@ -63,9 +63,9 @@ pub struct ServeCfg {
     /// on crash.  Set only when the user did NOT name an explicit
     /// target — see cmd_serve / cmd_dev.
     pub auto_rt: bool,
-    /// Bytes of the most recent successful `compile build` — used to
-    /// bootstrap the stopped auto-runtime before the first explicit
-    /// deploy. Written by the compile/pkgmap meta-ops.
+    /// Bytes of the most recent successful `compile build` — the
+    /// package the auto-runtime boots when no explicit deploy froze
+    /// one. Written by the compile/pkgmap meta-ops.
     pub last_pkg: Arc<Mutex<Option<Vec<u8>>>>,
     /// Bytes of the most recent package the browser reports as actively
     /// deployed. Once present, crash restarts use this frozen artifact

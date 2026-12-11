@@ -34,11 +34,11 @@ Two halves:
   open. `tplc serve` **auto-manages a local runtime** unless a target
   was named explicitly (`--ctl`/`TPLC_CTL_SOCK`): a supervisor spawns
   `tether-plc` from the latest build when the ctl backend is down —
-  before the first explicit deploy always `--stopped`, so automatic
-  builds provide a ctl endpoint without becoming live. The browser's
-  `deployed` meta-op freezes the explicitly activated package for
-  crash recovery; restarts then boot that artifact running (with its
-  DEPLOY_MAP/I/O bindings), not a newer undeployed automatic build.
+  the program always boots RUNNING (the supervisor never passes
+  `--stopped`). The browser's `deployed` meta-op freezes the
+  explicitly activated package for crash recovery; restarts then
+  prefer that artifact (with its DEPLOY_MAP/I/O bindings) over a
+  newer undeployed automatic build.
   Exponential backoff, 30 s hung-kill. `--auto-rt`/`--no-auto-rt` and
   `TPLC_NO_AUTO_RT=1` override; `tplc dev` keeps its own lifecycle.
   The supervisor spawns the runtime **directly** (no bridge): when

@@ -142,8 +142,8 @@ HELPER_PIDS=$(pgrep -P "$PLC_PID" | tr '\n' ' ' || true)
 
 # Start the program, then change the deploy map and start it again
 # through /ws.  PROG_START sets map_dirty; the supervisor restarts the
-# runtime to apply the new map and must come back RUNNING — a --stopped
-# replacement leaves MAIN idle while the bus is still exchanging.
+# runtime to apply the new map and must come back RUNNING — a stopped
+# boot leaves MAIN idle while the bus is still exchanging.
 python3 - "$PORT" <<'PY'
 import base64, socket, struct, sys, time
 sys.path.insert(0, "tests/serve")
@@ -188,7 +188,10 @@ def prog_state():
     _, pl = ctl(0x0307)          # PROG_STATUS; state byte at offset 80
     return pl[80] if len(pl) > 80 else -1
 
-ctl(0x0302)                      # PROG_START on the initial map
+# The auto-rt supervisor boots the program RUNNING — PROG_START only
+# when the boot didn't already start it (it errors on a running prog).
+if prog_state() != 1:
+    ctl(0x0302)                  # PROG_START on the initial map
 for _ in range(100):
     if prog_state() == 1:
         break
