@@ -366,10 +366,15 @@ does not recompile unchanged library bodies.
 The problems strip renders diags severity-colored and clickable: St
 diags open that POU's editor; Fbd diags locate the POU whose network at
 `sheet` index contains the `node` id and jump the canvas there.
-`build & deploy` first reuses the fresh automatic package when its
-source+deploy-map key still matches (otherwise it compiles), injects a
-deploy map when needed, then chains `PlcCtl.deploy` → status refresh;
-manual `.tplc` upload remains alongside.
+`start`/`restart` reuse the fresh automatic package when its
+source+deploy-map key still matches (the debounced auto-build keeps it
+current on every save), and deploy it through whichever path is live:
+a healthy ctl backend gets the chunked `PlcCtl.deploy` hot swap, while
+a missing backend first freezes the package via the `deployed` meta-op
+— the only channel that tells `tplc serve`'s auto-rt supervisor what to
+boot — and then waits for the spawned runtime to come up running.
+`start` skips the redeploy entirely when the artifact is unchanged;
+`restart` always redeploys. Manual `.tplc` upload remains alongside.
 
 ## 6. Monitor + force
 
@@ -404,10 +409,13 @@ prog + rt + retain cards plus the event-driven refresh; the ctl URL is
 `http://127.0.0.1:8089`).
 
 `DEPLOY_COMMIT` only *stores* the package under `packages_dir` — it does
-not run it. Both deploy paths (`build & deploy`, `deploy .tplc…`) then
+not run it. Both deploy paths (`start`/`restart`, `deploy .tplc…`) then
 chain `PROG_STOP` (prepare rejects while RUNNING) → `PROG_PREPARE
 <uuid>` → `PROG_START`, so a successful deploy leaves the new program
-running. State-preserving online change stays on the shadow path
+running. When no ctl backend is up at all, the `deployed` meta-op
+instead hands the package to serve's auto-rt supervisor, which spawns
+`tether-plc` booting the program running directly (no in-process
+swap). State-preserving online change stays on the shadow path
 (deploy → `SHADOW_LOAD` → compare → `SHADOW_PROMOTE`). The program
 card shows the proto-v2+ status fields: program-set `epoch`, package
 `version`, `deployed_at` timestamp, last fault rc/cycle, active force
@@ -423,7 +431,7 @@ pre-deployed `LiveDemo` package + ctl socket) plus `tplc-io` (dynamic
 `DataHub` reaches live values). `e2e/plc-live.spec.ts` then drives the
 real scan loop from the browser: cycle counters advance, `stop`/`start`
 freeze/resume them, task suspend/step/resume hit the scheduler,
-`build & deploy` ships a project package that ends up RUNNING, the
+`restart` ships a project package that ends up RUNNING, the
 debug plane resolves/reads/forces live memory, `plc.*` values stream
 into the watch pane across catalog rebuilds, and a deployed TON's
 member pins (`plc.<prog>.i1.ET`/`Q`) show live values on the FBD
