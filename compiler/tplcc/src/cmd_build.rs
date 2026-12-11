@@ -597,6 +597,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     let mut pic_blob = false;
     let mut library_mode = false;
     let mut monolith = false;
+    let mut deploy_map_arg: Option<String> = None;
     let mut runtime_core_arg: Option<String> = None;
     let mut package_out: Option<PathBuf> = None;
     let mut cache_dir: Option<PathBuf> = None;
@@ -645,6 +646,10 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
             "--pic-blob" => pic_blob = true,
             "--library" => library_mode = true,
             "--monolith" => monolith = true,
+            "--deploy-map" => {
+                deploy_map_arg = Some(args[i + 1].clone());
+                i += 1;
+            }
             "--emit" => {
                 match args[i + 1].as_str() {
                     "package" => monolith = false,
@@ -1551,7 +1556,27 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         0,
     )
     .unwrap();
-    if let Some(deploy_map) = crate::deploymap::generate(&srcs, &out.io_bindings) {
+    /* --deploy-map FILE: explicit map replaces the generated one.
+       PackageWriter appends — there is no type-unique replacement —
+       so the generated section must not be emitted at all when an
+       override is given, or readers would see whichever the TOC
+       iteration hits first.  Same override semantics as
+       `pkg add-section`, except it lands in one compile pass and
+       therefore also reaches --monolith output (the embedded package
+       carries the map the static boot file-pumps / passes to the
+       in-process EC master). */
+    let deploy_map_text: Option<String> = if let Some(dm_path) = &deploy_map_arg {
+        match std::fs::read_to_string(dm_path) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                eprintln!("tplcc build: cannot read --deploy-map {dm_path}: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        crate::deploymap::generate(&srcs, &out.io_bindings)
+    };
+    if let Some(deploy_map) = deploy_map_text {
         w.add_section(SectionType::DeployMap, deploy_map.into_bytes(), false, 1, 0)
             .unwrap();
     }

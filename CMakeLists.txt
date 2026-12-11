@@ -2148,7 +2148,7 @@ if(NOT CMAKE_CROSSCOMPILING)
   # shipped paths
   # monolithic static-executable proofs: protocol traffic through the
   # in-process engine threads with no helper processes anywhere
-  foreach(mono http mqtt modbus)
+  foreach(mono http mqtt modbus filetransport)
     add_test(NAME monolith_${mono}_inprocess
       COMMAND ${CMAKE_COMMAND} -E env
         "BUILD=$<TARGET_FILE_DIR:tether-plc>"
