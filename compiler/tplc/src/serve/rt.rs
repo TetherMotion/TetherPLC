@@ -65,6 +65,9 @@ pub(crate) struct RtSup {
     pub spawned_at: Option<Instant>,
     /// Bridge mode gave up after repeated fast failures.
     pub bridge_disabled: bool,
+    /// Serve is shutting down — the supervisor must not respawn while
+    /// stop_runtime is reaping the current child.
+    pub stopping: bool,
 }
 
 impl Default for RtSup {
@@ -84,6 +87,7 @@ impl Default for RtSup {
             bridge_fails: 0,
             spawned_at: None,
             bridge_disabled: false,
+            stopping: false,
         }
     }
 }
@@ -247,6 +251,64 @@ fn escalate_term(st: &mut RtSup, now: Instant) {
     }
 }
 
+/// Stop the auto-managed runtime during serve shutdown.  The bridge
+/// gets the same graceful path as a map-change restart — SIGTERM makes
+/// it stop its plc child and release the image shm; SIGKILL is only
+/// the last resort and then covers the whole bridge process group.
+pub(crate) fn stop_runtime(cfg: &ServeCfg) {
+    let owned = {
+        let mut st = cfg.rt.lock().unwrap();
+        st.stopping = true;
+        st.next_spawn = Instant::now() + Duration::from_secs(3600);
+        st.child.take().map(|c| {
+            let is_bridge = st.child_is_bridge;
+            st.child_is_bridge = false;
+            st.term_at = None;
+            st.spawned_at = None;
+            st.restart_pending = false;
+            unsafe {
+                libc::kill(c.id() as i32, libc::SIGTERM);
+            }
+            (c, is_bridge)
+        })
+    };
+
+    if let Some((mut child, is_bridge)) = owned {
+        let deadline = Instant::now() + TERM_GRACE;
+        let mut reaped = false;
+        while Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(_)) => {
+                    reaped = true;
+                    break;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Err(_) => break,
+            }
+        }
+        if !reaped {
+            if is_bridge {
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+            }
+            let _ = child.kill();
+            eprintln!(
+                "tplc serve: auto runtime did not stop within {TERM_GRACE:?} — killed it"
+            );
+            let _ = child.wait();
+        }
+        /* A killed runtime cannot run CtlServer::close — don't leave a
+           stale socket path for the next serve/dev to trip over. */
+        let _ = std::fs::remove_file(&cfg.ctl_sock);
+    }
+    /* The supervisor stages the boot package at a serve-pid-scoped temp
+       path; once shutdown begins nothing may still be reading it. */
+    let pkg_file = std::env::temp_dir()
+        .join(format!("tplc-serve-{}.tplc", std::process::id()));
+    let _ = std::fs::remove_file(pkg_file);
+}
+
 /// Spawn tether-plc-bridge supervising a tether-plc child: the bridge
 /// creates the image at the map's declared sizes, pumps the deploy map
 /// against <simdir> transports, and respawns the plc on fault.
@@ -388,6 +450,9 @@ fn tick(
     let up = Ctl::probe(&cfg.ctl_sock);
     {
         let mut st = cfg.rt.lock().unwrap();
+        if st.stopping {
+            return;
+        }
         if up {
             /* healthy runtime — reset crash bookkeeping.  The child
                handle stays: try_wait on a live child is cheap and

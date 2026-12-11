@@ -796,12 +796,21 @@ pub(crate) fn autostart_buses(cfg: &ServeCfg) {
 pub(crate) fn spawn_bus_supervisor(cfg: &ServeCfg) {
     let cfg = cfg.clone();
     std::thread::spawn(move || loop {
+        if STOP.load(Ordering::Relaxed) {
+            break;
+        }
         std::thread::sleep(std::time::Duration::from_secs(1));
+        if STOP.load(Ordering::Relaxed) {
+            break;
+        }
         supervise_buses_once(&cfg);
     });
 }
 
 fn supervise_buses_once(cfg: &ServeCfg) {
+    if STOP.load(Ordering::Relaxed) {
+        return;
+    }
     let mut mgr = cfg.buses.lock().unwrap();
     reap(&mut mgr);
     let configs = load_bus_configs(cfg, &mut mgr);

@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# `tplc serve --auto-rt` shutdown regression: stopping serve must reap
+# the deploy-map runtime it owns — tether-plc-bridge, its tether-plc
+# child, the helper processes, and the POSIX image shm.  Before this
+# coverage, serve exited while the bridge kept pumping deploy.map.
+# Exit 77 = missing toolchain.
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+
+TPLC=${TPLC:-./compiler/target/debug/tplc}
+TPLCC=${TPLCC:-./compiler/target/debug/tplcc}
+[ -x "$TPLC" ] || TPLC=./compiler/target/release/tplc
+[ -x "$TPLCC" ] || TPLC=./compiler/target/release/tplcc
+[ -x "$TPLC" ] || { echo "SKIP no tplc"; exit 77; }
+[ -x "$TPLCC" ] || { echo "SKIP no tplcc"; exit 77; }
+BUILD=${BUILD:-build}
+for bin in tether-plc tether-plc-bridge tplc-image; do
+    [ -x "$BUILD/$bin" ] || { echo "SKIP no $BUILD/$bin"; exit 77; }
+done
+command -v python3 >/dev/null || { echo "SKIP no python3"; exit 77; }
+TPLC=$(realpath "$TPLC")
+TPLCC=$(realpath "$TPLCC")
+
+W=$(mktemp -d)
+SRV_PID=
+SRV_NUM=
+IMG_NAME="svcsvc$$"
+IMG="/tplc-$IMG_NAME"
+PROJ=$W/proj
+SIM=$W/sim
+CTL=$W/ctl.sock
+
+cleanup() {
+    [ -n "$SRV_PID" ] && kill "$SRV_PID" 2>/dev/null
+    # Give serve's own shutdown path a moment before the fallback sweep.
+    sleep 0.5
+    pkill -f "$W" 2>/dev/null || true
+    rm -rf "$W"
+}
+trap cleanup EXIT
+
+mkdir -p "$PROJ/.tplc" "$SIM" "$W/noproj" "$W/xdg"
+cat > "$PROJ/.tplc/project.json" <<EOF
+{"version":1,"name":"$IMG_NAME","sources":[],"imageIn":64,"imageOut":64}
+EOF
+
+PORT=$(python3 - <<'PY'
+import socket
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+print(s.getsockname()[1])
+s.close()
+PY
+)
+
+(cd "$W/noproj" && exec env XDG_CACHE_HOME="$W/xdg" "$TPLC" serve \
+    --project "$PROJ" --port "$PORT" --ctl "$CTL" --auto-rt \
+    --simdir "$SIM" --no-webui \
+    --tplcc "$TPLCC" --tplccd "" \
+    >"$W/serve.log" 2>&1) &
+SRV_PID=$!
+SRV_NUM=$SRV_PID
+
+for _ in $(seq 1 50); do
+    curl -s -m 1 -o /dev/null "http://127.0.0.1:$PORT/health" && break
+    kill -0 "$SRV_PID" 2>/dev/null || { echo "FAIL: tplc serve died"; cat "$W/serve.log"; exit 1; }
+    sleep 0.1
+done
+curl -s -m 1 -o /dev/null "http://127.0.0.1:$PORT/health" \
+    || { echo "FAIL: tplc serve not healthy"; cat "$W/serve.log"; exit 1; }
+echo "PASS tplc serve --auto-rt listening"
+
+# Compile a package through the normal meta-op path, then inject a
+# minimal DEPLOY_MAP.  pkgmap updates last_pkg, which is what makes the
+# auto-rt supervisor choose tether-plc-bridge over plain tether-plc.
+python3 - "$PORT" <<'PY'
+import base64, sys
+sys.path.insert(0, "tests/serve")
+from ws_client import WS
+
+ws = WS(int(sys.argv[1]))
+src = "PROGRAM Main\nEND_PROGRAM\n"
+d = ws.meta("compile", {"build": True, "files": [{"name": "main.st", "content": src}]})
+assert d["compile"]["ok"] is True, d["compile"]
+assert d.get("exit") == 0, d
+pkg = base64.b64decode(d["package"])
+map_text = (
+    "image in 1 out 1\n"
+    "in off=0 size=1 key=sim_in\n"
+    "out off=0 size=1 key=sim_out safe=zero\n"
+)
+d = ws.meta("pkgmap", {"package": base64.b64encode(pkg).decode(), "map": map_text})
+assert d.get("package"), d
+print("PASS compile + DEPLOY_MAP package accepted")
+PY
+[ $? -eq 0 ] || { echo "FAIL: package/meta phase"; cat "$W/serve.log"; exit 1; }
+
+BRIDGE_PID=
+for _ in $(seq 1 100); do
+    BRIDGE_PID=$(pgrep -f "tether-plc-bridge .*--map $SIM/deploy.map" | head -n1 || true)
+    [ -n "$BRIDGE_PID" ] && break
+    kill -0 "$SRV_PID" 2>/dev/null || { echo "FAIL: serve died before bridge spawn"; cat "$W/serve.log"; exit 1; }
+    sleep 0.1
+done
+[ -n "$BRIDGE_PID" ] || { echo "FAIL: deploy-map bridge never spawned"; cat "$W/serve.log"; exit 1; }
+echo "PASS deploy-map bridge spawned (pid $BRIDGE_PID)"
+
+PLC_PID=$(pgrep -P "$BRIDGE_PID" -f "tether-plc --image" | head -n1 || true)
+[ -n "$PLC_PID" ] || { echo "FAIL: bridge has no tether-plc child"; cat "$W/serve.log"; exit 1; }
+echo "PASS bridge plc child running (pid $PLC_PID)"
+
+for _ in $(seq 1 100); do
+    [ -f "$SIM/sim_out" ] && break
+    sleep 0.1
+done
+[ -f "$SIM/sim_out" ] || { echo "FAIL: deploy map did not pump sim_out"; cat "$W/serve.log"; exit 1; }
+echo "PASS deploy.map file transport is live"
+
+HELPER_PIDS=$(pgrep -P "$PLC_PID" | tr '\n' ' ' || true)
+[ -n "$HELPER_PIDS" ] && echo "PASS runtime helpers present: $HELPER_PIDS"
+
+kill -TERM "$SRV_PID"
+for _ in $(seq 1 100); do
+    kill -0 "$SRV_PID" 2>/dev/null || break
+    sleep 0.1
+done
+if kill -0 "$SRV_PID" 2>/dev/null; then
+    echo "FAIL: tplc serve ignored SIGTERM"
+    cat "$W/serve.log"
+    exit 1
+fi
+SRV_PID=
+echo "PASS tplc serve exited"
+sleep 0.5
+
+for pid in "$BRIDGE_PID" "$PLC_PID" $HELPER_PIDS; do
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        echo "FAIL: runtime pid $pid survived serve shutdown"
+        ps -fp "$pid" || true
+        exit 1
+    fi
+done
+echo "PASS bridge/plc/helper processes reaped"
+
+if pgrep -f "tether-plc.*$CTL" >/dev/null 2>&1 \
+   || pgrep -f "tether-plc-bridge.*$SIM/deploy.map" >/dev/null 2>&1; then
+    echo "FAIL: runtime process survived serve shutdown"
+    ps -eo pid,ppid,pgid,cmd | rg "tether-plc.*($CTL|$SIM/deploy.map)" | rg -v rg || true
+    exit 1
+fi
+echo "PASS no ctl/deploy.map runtime processes remain"
+
+if [ -e "/dev/shm/${IMG#/}" ]; then
+    echo "FAIL: process image shm ${IMG} survived shutdown"
+    ls -l "/dev/shm/${IMG#/}" || true
+    exit 1
+fi
+echo "PASS process image shm released"
+
+if [ -e "$CTL" ]; then
+    echo "FAIL: ctl socket survived shutdown"
+    ls -l "$CTL" || true
+    exit 1
+fi
+TMP=${TMPDIR:-/tmp}
+if [ -e "$TMP/tplc-serve-$SRV_NUM.tplc" ]; then
+    echo "FAIL: staged boot package survived shutdown"
+    ls -l "$TMP/tplc-serve-$SRV_NUM.tplc" || true
+    exit 1
+fi
+echo "PASS ctl socket and staged package cleaned"
+
+echo "== serve auto-rt shutdown cleanup passed"

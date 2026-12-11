@@ -871,6 +871,13 @@ if(NOT CMAKE_CROSSCOMPILING)
   set_tests_properties(serve_ws PROPERTIES
     SKIP_RETURN_CODE 77 TIMEOUT 300)
 
+  # tplc serve --auto-rt: SIGTERM must reap the deploy-map bridge, its
+  # plc child/helpers, and the process-image shm — not just the pumps.
+  add_test(NAME serve_auto_rt_shutdown
+    COMMAND bash ${CMAKE_SOURCE_DIR}/tests/serve/auto_rt_shutdown.sh)
+  set_tests_properties(serve_auto_rt_shutdown PROPERTIES
+    SKIP_RETURN_CODE 77 TIMEOUT 120)
+
   # bus_scan stale-pump recovery: resolved binary predating --scan must
   # be retried (same path included — the file may be rebuilt mid-scan)
   # and reported as a stale build, not a bare arg-parse error

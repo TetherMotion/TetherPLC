@@ -368,6 +368,7 @@ pub fn serve(tools: &Tools, cfg: &ServeCfg) -> i32 {
         }
     }
     STOP.store(true, Ordering::Relaxed);
+    rt::stop_runtime(cfg);
     stop_all_buses(cfg);
     if let Some(mut c) = cc_child.lock().unwrap().take() {
         let _ = c.kill();
