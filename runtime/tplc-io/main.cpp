@@ -273,12 +273,24 @@ int main(int argc, char** argv) {
        registry (dynamic plc.* fields track the new program), and
        rebind the listener so no session ever observes a half-built
        catalog. Clients see a brief disconnect, then CatalogChanged. */
+    uint64_t last_reconnect_log_us = 0;
     while (!g_stop) {
         /* ctl link watchdog: reconnect keeps the surface live
            across runtime restarts                                   */
         if (!g_ctl.connected()) {
-            if (!g_ctl.connectSock(ctl_path, 2000))
-                fprintf(stderr, "tplc-io: ctl reconnect failed\n");
+            if (!g_ctl.connectSock(ctl_path, 2000)) {
+                const uint64_t now = nowUs();
+                if (!last_reconnect_log_us ||
+                    now - last_reconnect_log_us > 5000000) {
+                    fprintf(stderr,
+                            "tplc-io: ctl not ready at %s — retrying\n",
+                            ctl_path.c_str());
+                    last_reconnect_log_us = now;
+                }
+            } else if (last_reconnect_log_us) {
+                fprintf(stderr, "tplc-io: ctl reconnected\n");
+                last_reconnect_log_us = 0;
+            }
         } else {
             TplcCtlProgStatus ps{};
             std::vector<uint8_t> raw;
