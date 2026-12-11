@@ -8,20 +8,22 @@
 #define TPLC_OCPP_SERVICE_HPP
 
 #include <tplc/tplc_ocpp.h>
+#include <tplc/tplc_ws.h>
 #include <memory>
 
 namespace tplc {
 
 class OcppService {
 public:
-    OcppService();
+    explicit OcppService(const TplcWsService* ws = nullptr);
     ~OcppService();
 
     OcppService(const OcppService&) = delete;
     OcppService& operator=(const OcppService&) = delete;
 
     const TplcOcppService& table() const { return svc_; }
-    bool active() const { return true; }
+    void setWs(const TplcWsService* ws) { ws_ = ws; }
+    bool active() const { return ws_ != nullptr; }
 
 private:
     static OcppService* self(void* s) {
@@ -44,6 +46,7 @@ private:
                       const uint8_t* details, uint32_t len);
     int32_t receive(void*, uint32_t h, TplcOcppRx* rx);
 
+    const TplcWsService* ws_ = nullptr;
     struct Impl;
     std::unique_ptr<Impl> impl_;
     TplcOcppService svc_{};

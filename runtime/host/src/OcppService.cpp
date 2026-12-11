@@ -1,100 +1,25 @@
-/* OcppService.cpp — tplc-ocpp OCPP-J client: RFC6455 WebSocket
- * transport + OCPP JSON-RPC framing ([2,msgId,action,payload] call,
- * [3,msgId,payload] result, [4,msgId,errcode,desc,details] error).
+/* OcppService.cpp — tplc-ocpp OCPP-J client.
  *
- * The PLC is the charge-point client; the service owns the TCP + HTTP
- * Upgrade + WS frame codec + JSON-RPC array framing.  All socket IO
- * is nonblocking + poll-bounded under the scan-stall watchdog.
+ * WebSocket transport and TLS now live in tplc-netd; this service is
+ * the OCPP JSON-RPC framing layer over the in-process TplcWsService
+ * shim.  The PLC remains the charge-point client.
  * SPDX-License-Identifier: Apache-2.0 OR MPL-2.0 */
 
 #include <tplc/host/OcppService.hpp>
+
 #include "tether/automation/ocpp/OcppJ.hpp"
-#include "tether/automation/ocpp/WsFrame.hpp"
 
 namespace oc = tether::automation::ocpp;
-namespace ws = tether::automation::ws;
 
-#include <arpa/inet.h>
-#include <cerrno>
+#include <cstdio>
 #include <cstring>
-#include <fcntl.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <poll.h>
 #include <string>
-#include <sys/socket.h>
-#include <unistd.h>
 #include <vector>
 
 namespace tplc {
 
 namespace {
 
-/* ---- bounded socket IO (poll, under the scan-stall watchdog) ---- */
-constexpr int kPollMs = 1500;
-
-bool waitFd(int fd, short ev, int ms) {
-    pollfd p{fd, ev, 0};
-    return poll(&p, 1, ms) > 0 && (p.revents & (ev | POLLERR | POLLHUP));
-}
-
-bool sendAll(int fd, const uint8_t* p, size_t n) {
-    size_t off = 0;
-    while (off < n) {
-        ssize_t w = send(fd, p + off, n - off, MSG_NOSIGNAL);
-        if (w > 0) { off += size_t(w); continue; }
-        if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            if (!waitFd(fd, POLLOUT, kPollMs)) return false;
-            continue;
-        }
-        return false;
-    }
-    return true;
-}
-
-bool recvN(int fd, uint8_t* p, size_t n) {
-    size_t off = 0;
-    while (off < n) {
-        ssize_t r = recv(fd, p + off, n - off, 0);
-        if (r > 0) { off += size_t(r); continue; }
-        if (r == 0) return false;
-        if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            if (!waitFd(fd, POLLIN, kPollMs)) return false;
-            continue;
-        }
-        return false;
-    }
-    return true;
-}
-
-/* read until "\r\n\r\n" — the HTTP response header terminator */
-bool recvHeaders(int fd, std::string& out, size_t max) {
-    out.clear();
-    while (out.size() < max) {
-        uint8_t b;
-        ssize_t r = recv(fd, &b, 1, 0);
-        if (r == 1) {
-            out.push_back(char(b));
-            if (out.size() >= 4 &&
-                out.compare(out.size() - 4, 4, "\r\n\r\n") == 0)
-                return true;
-            continue;
-        }
-        if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            if (!waitFd(fd, POLLIN, kPollMs)) return false;
-            continue;
-        }
-        return false;
-    }
-    return false;
-}
-
-/* a fixed 16-byte key nonce — the server echoes its hash back in
-   Sec-WebSocket-Accept; a static value is fine for this surface */
-const char* wsNonce() { return "dGhlIHNhbXBsZSBub25jZQ=="; }
-
-/* ---- OCPP-J framing ---- */
 std::string frameCall(const char* id, const char* action,
                       const uint8_t* payload, uint32_t len) {
     return oc::frameCall(id, action, payload, len);
@@ -108,43 +33,22 @@ std::string frameCallErr(const char* id, const char* code,
     return oc::frameCallError(id, code, desc, details, len);
 }
 
-/* ---- WS frame write (masked, client->server) ---- */
-bool wsSend(int fd, const std::string& text) {
-    const uint8_t mask[4] = {0x12, 0x34, 0x56, 0x78};
-    const std::vector<uint8_t> f = ws::encodeTextFrame(
-        text.data(), text.size(), mask);
-    return sendAll(fd, f.data(), f.size());
-}
-
-/* ---- WS frame read (unmasked, server->client) ---- */
-/* returns opcode (1 text, 9 ping, 8 close) or -1; payload in `out` */
-int wsRecv(int fd, std::string& out) {
-    uint8_t hbuf[14];
-    if (!recvN(fd, hbuf, 2)) return -1;
-    size_t hn = 2;
-    uint64_t n = hbuf[1] & 0x7F;
-    size_t ext = n == 126 ? 2 : n == 127 ? 8 : 0;
-    if (ext && !recvN(fd, hbuf + hn, ext)) return -1;
-    hn += ext;
-    if (hbuf[1] & 0x80) {
-        if (!recvN(fd, hbuf + hn, 4)) return -1;
-        hn += 4;
+int32_t mapWs(int32_t rc) {
+    switch (rc) {
+    case TPLC_WS_OK:      return TPLC_OCPP_OK;
+    case TPLC_WS_E_NONE:  return TPLC_OCPP_E_NOMSG;
+    case TPLC_WS_E_PARAM: return TPLC_OCPP_E_PARAM;
+    case TPLC_WS_E_STATE: return TPLC_OCPP_E_CONN;
+    case TPLC_WS_E_FULL:  return TPLC_OCPP_E_NOBUF;
+    default:              return TPLC_OCPP_E_PROTO;
     }
-    ws::FrameHeader hdr{};
-    if (!ws::parseFrameHeader(hbuf, hn, hdr)) return -1;
-    out.assign(hdr.payloadLen, 0);
-    if (!recvN(fd, (uint8_t*)out.data(), hdr.payloadLen)) return -1;
-    if (hdr.masked)
-        ws::applyMask((uint8_t*)out.data(), hdr.payloadLen,
-                      hbuf + hdr.headerLen - 4);
-    return hdr.opcode;
 }
 
 } // namespace
 
 struct OcppService::Impl {
     struct Conn {
-        int fd = -1;
+        TplcWsHandle wh = 0;
         int32_t state = 0;
         uint32_t rx_total = 0, tx_total = 0;
         int32_t last_error = 0;
@@ -152,8 +56,7 @@ struct OcppService::Impl {
     Conn conns[TPLC_OCPP_HDL_MAX]{};
 };
 
-
-OcppService::OcppService() {
+OcppService::OcppService(const TplcWsService* ws) : ws_(ws) {
     impl_ = std::make_unique<Impl>();
     svc_.struct_size = sizeof(TplcOcppService);
     svc_.abi_version = TPLC_OCPP_ABI_VERSION;
@@ -180,76 +83,74 @@ OcppService::OcppService() {
 }
 
 OcppService::~OcppService() {
+    if (!ws_) return;
     for (auto& c : impl_->conns)
-        if (c.fd >= 0) close(c.fd);
+        if (c.wh) ws_->ws_abort((void*)ws_, c.wh);
 }
 
 int32_t OcppService::connect(void*, const char* host, uint32_t port,
                              const char* path, const char* ocpp_id,
                              uint32_t* out_handle) {
-    if (!host || !*host || !out_handle) return TPLC_OCPP_E_PARAM;
+    if (!ws_ || !host || !*host || !out_handle) return TPLC_OCPP_E_PARAM;
+    (void)ocpp_id;
     for (uint32_t i = 0; i < TPLC_OCPP_HDL_MAX; ++i) {
-        if (impl_->conns[i].fd < 0) {
-            int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
-            if (fd < 0) return TPLC_OCPP_E_CONN;
-            sockaddr_in a{};
-            a.sin_family = AF_INET;
-            a.sin_port = htons(uint16_t(port ? port : 80));
-            if (inet_pton(AF_INET, host, &a.sin_addr) != 1) {
-                hostent* he = gethostbyname(host);
-                if (!he) { close(fd); return TPLC_OCPP_E_CONN; }
-                memcpy(&a.sin_addr, he->h_addr, 4);
-            }
-            if (::connect(fd, (sockaddr*)&a, sizeof(a)) < 0 &&
-                errno != EINPROGRESS) { close(fd); return TPLC_OCPP_E_CONN; }
-            if (!waitFd(fd, POLLOUT, kPollMs)) { close(fd); return TPLC_OCPP_E_CONN; }
-            int err = 0; socklen_t l = sizeof(err);
-            getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &l);
-            if (err) { close(fd); return TPLC_OCPP_E_CONN; }
-            /* WS handshake: GET path Upgrade:websocket */
-            char req[512];
-            int rl = std::snprintf(req, sizeof(req),
-                "GET %s HTTP/1.1\r\nHost: %s:%u\r\n"
-                "Upgrade: websocket\r\nConnection: Upgrade\r\n"
-                "Sec-WebSocket-Key: %s\r\n"
-                "Sec-WebSocket-Protocol: ocpp1.6\r\n"
-                "Sec-WebSocket-Version: 13\r\n\r\n",
-                path && *path ? path : "/ocpp",
-                host, port ? port : 80, wsNonce());
-            std::string resp;
-            if (!sendAll(fd, (const uint8_t*)req, size_t(rl)) ||
-                !recvHeaders(fd, resp, 4096)) {
-                close(fd); return TPLC_OCPP_E_CONN;
-            }
-            /* accept any 101 Switching Protocols response */
-            if (resp.find(" 101") == std::string::npos) {
-                close(fd); return TPLC_OCPP_E_CONN;
-            }
-            auto& c = impl_->conns[i];
-            c.fd = fd; c.state = 2;
-            *out_handle = i + 1;
-            return TPLC_OCPP_OK;
+        if (impl_->conns[i].wh) continue;
+        std::string url = "ws://";
+        url += host;
+        url += ":";
+        url += std::to_string(port ? port : 80);
+        if (path && *path) {
+            if (*path != '/') url += "/";
+            url += path;
+        } else {
+            url += "/ocpp";
         }
+        TplcWsHandle wh = 0;
+        int32_t rc = ws_->ws_connect((void*)ws_, url.c_str(),
+                                     "Sec-WebSocket-Protocol: ocpp1.6\r\n",
+                                     5000, &wh);
+        if (rc != TPLC_WS_OK) return TPLC_OCPP_E_CONN;
+        auto& c = impl_->conns[i];
+        c.wh = wh;
+        c.state = 1;
+        c.rx_total = c.tx_total = 0;
+        c.last_error = 0;
+        *out_handle = i + 1;
+        return TPLC_OCPP_OK;
     }
     return TPLC_OCPP_E_HANDLE;
 }
 
 int32_t OcppService::disconnect(void*, uint32_t h) {
-    if (h == 0 || h > TPLC_OCPP_HDL_MAX || impl_->conns[h - 1].fd < 0)
+    if (h == 0 || h > TPLC_OCPP_HDL_MAX || !impl_->conns[h - 1].wh)
         return TPLC_OCPP_E_HANDLE;
     auto& c = impl_->conns[h - 1];
-    close(c.fd); c.fd = -1; c.state = 0;
+    if (ws_) {
+        int32_t rc = ws_->ws_close((void*)ws_, c.wh);
+        if (rc != TPLC_WS_OK) ws_->ws_abort((void*)ws_, c.wh);
+    }
+    c.wh = 0;
+    c.state = 0;
     return TPLC_OCPP_OK;
 }
 
 int32_t OcppService::status(void*, uint32_t h, TplcOcppStatus* out) {
     if (!out) return TPLC_OCPP_E_PARAM;
     std::memset(out, 0, sizeof(*out));
-    if (h == 0 || h > TPLC_OCPP_HDL_MAX || impl_->conns[h - 1].fd < 0) {
+    if (h == 0 || h > TPLC_OCPP_HDL_MAX || !impl_->conns[h - 1].wh) {
         out->state = 0;
         return TPLC_OCPP_OK;
     }
-    const auto& c = impl_->conns[h - 1];
+    auto& c = impl_->conns[h - 1];
+    if (ws_) {
+        TplcWsInfo info{};
+        int32_t rc = ws_->ws_info((void*)ws_, c.wh, &info);
+        if (rc == TPLC_WS_OK) {
+            if (info.state == TPLC_WS_ST_READY) c.state = 2;
+            else if (info.state == TPLC_WS_ST_CONNECTING) c.state = 1;
+            else { c.state = 0; c.last_error = info.error; }
+        }
+    }
     out->state = c.state;
     out->rx_total = c.rx_total;
     out->tx_total = c.tx_total;
@@ -260,25 +161,29 @@ int32_t OcppService::status(void*, uint32_t h, TplcOcppStatus* out) {
 int32_t OcppService::call(void*, uint32_t h, const char* msg_id,
                           const char* action, const uint8_t* payload,
                           uint32_t len) {
-    if (h == 0 || h > TPLC_OCPP_HDL_MAX || impl_->conns[h - 1].fd < 0)
+    if (h == 0 || h > TPLC_OCPP_HDL_MAX || !impl_->conns[h - 1].wh)
         return TPLC_OCPP_E_HANDLE;
     if (!msg_id || !action || !*action) return TPLC_OCPP_E_PARAM;
     auto& c = impl_->conns[h - 1];
-    if (!wsSend(c.fd, frameCall(msg_id, action, payload, len))) {
-        c.last_error = errno; return TPLC_OCPP_E_PROTO;
-    }
+    const std::string frame = frameCall(msg_id, action, payload, len);
+    int32_t rc = ws_->ws_send((void*)ws_, c.wh, TPLC_WS_OP_TEXT,
+                              (const uint8_t*)frame.data(),
+                              (uint32_t)frame.size());
+    if (rc != TPLC_WS_OK) { c.last_error = rc; return mapWs(rc); }
     c.tx_total++;
     return TPLC_OCPP_OK;
 }
 
 int32_t OcppService::result(void*, uint32_t h, const char* msg_id,
                             const uint8_t* payload, uint32_t len) {
-    if (h == 0 || h > TPLC_OCPP_HDL_MAX || impl_->conns[h - 1].fd < 0)
+    if (h == 0 || h > TPLC_OCPP_HDL_MAX || !impl_->conns[h - 1].wh)
         return TPLC_OCPP_E_HANDLE;
     auto& c = impl_->conns[h - 1];
-    if (!wsSend(c.fd, frameResult(msg_id, payload, len))) {
-        c.last_error = errno; return TPLC_OCPP_E_PROTO;
-    }
+    const std::string frame = frameResult(msg_id, payload, len);
+    int32_t rc = ws_->ws_send((void*)ws_, c.wh, TPLC_WS_OP_TEXT,
+                              (const uint8_t*)frame.data(),
+                              (uint32_t)frame.size());
+    if (rc != TPLC_WS_OK) { c.last_error = rc; return mapWs(rc); }
     c.tx_total++;
     return TPLC_OCPP_OK;
 }
@@ -286,48 +191,49 @@ int32_t OcppService::result(void*, uint32_t h, const char* msg_id,
 int32_t OcppService::callerror(void*, uint32_t h, const char* msg_id,
                                const char* code, const char* desc,
                                const uint8_t* details, uint32_t len) {
-    if (h == 0 || h > TPLC_OCPP_HDL_MAX || impl_->conns[h - 1].fd < 0)
+    if (h == 0 || h > TPLC_OCPP_HDL_MAX || !impl_->conns[h - 1].wh)
         return TPLC_OCPP_E_HANDLE;
     auto& c = impl_->conns[h - 1];
-    if (!wsSend(c.fd, frameCallErr(msg_id, code, desc, details, len))) {
-        c.last_error = errno; return TPLC_OCPP_E_PROTO;
-    }
+    const std::string frame = frameCallErr(msg_id, code, desc, details, len);
+    int32_t rc = ws_->ws_send((void*)ws_, c.wh, TPLC_WS_OP_TEXT,
+                              (const uint8_t*)frame.data(),
+                              (uint32_t)frame.size());
+    if (rc != TPLC_WS_OK) { c.last_error = rc; return mapWs(rc); }
     c.tx_total++;
     return TPLC_OCPP_OK;
 }
 
 int32_t OcppService::receive(void*, uint32_t h, TplcOcppRx* rx) {
-    if (h == 0 || h > TPLC_OCPP_HDL_MAX || impl_->conns[h - 1].fd < 0)
+    if (h == 0 || h > TPLC_OCPP_HDL_MAX || !impl_->conns[h - 1].wh)
         return TPLC_OCPP_E_HANDLE;
     if (!rx || !rx->action || !rx->payload) return TPLC_OCPP_E_PARAM;
     auto& c = impl_->conns[h - 1];
-    /* nonblocking — poll 0ms for a WS text frame */
-    if (!waitFd(c.fd, POLLIN, 0)) return TPLC_OCPP_E_NOMSG;
-    std::string frame;
-    int op = wsRecv(c.fd, frame);
-    if (op < 0) { c.last_error = errno; return TPLC_OCPP_E_PROTO; }
-    if (op == 8) { c.state = 0; return TPLC_OCPP_E_CONN; }
-    if (op == 9) return TPLC_OCPP_E_NOMSG;   /* ping — answered inline */
-    if (op != 1) return TPLC_OCPP_E_NOMSG;
+    std::vector<uint8_t> buf((size_t)rx->action_cap + rx->payload_cap + 256);
+    uint32_t opcode = 0, lenout = 0;
+    int32_t rc = ws_->ws_recv((void*)ws_, c.wh, &opcode, buf.data(),
+                              (uint32_t)buf.size(), &lenout);
+    if (rc == TPLC_WS_E_NONE) return TPLC_OCPP_E_NOMSG;
+    if (rc != TPLC_WS_OK) { c.last_error = rc; return mapWs(rc); }
+    if (opcode != TPLC_WS_OP_TEXT) return TPLC_OCPP_E_NOMSG;
     c.rx_total++;
-    /* OCPP-J: [type, msgId, ...] — extract msg type + action/payload */
+    std::string frame((const char*)buf.data(),
+                      lenout < buf.size() ? lenout : buf.size());
     const char* p = frame.data();
-    /* crude parse: find the msgtype digit and the first quoted field */
     while (*p && (*p == '[' || *p == ' ')) ++p;
     rx->msg_type = uint32_t(*p - '0');
-    const char* a = strchr(p, '"');
+    const char* a = std::strchr(p, '"');
     if (!a) return TPLC_OCPP_E_PROTO;
     ++a;
-    const char* aend = strchr(a, '"');
+    const char* aend = std::strchr(a, '"');
     if (!aend) return TPLC_OCPP_E_PROTO;
     uint32_t alen = uint32_t(aend - a);
     if (alen >= rx->action_cap) alen = rx->action_cap - 1;
-    std::memcpy(rx->action, a, alen); rx->action[alen] = 0;
+    std::memcpy(rx->action, a, alen);
+    rx->action[alen] = 0;
     rx->action_len = alen;
-    /* payload = everything after the next quoted field (or last elem) */
-    const char* pend = strchr(aend + 1, ',');
+    const char* pend = std::strchr(aend + 1, ',');
     const char* pl = pend ? pend + 1 : aend + 1;
-    const char* end = strrchr(frame.data() + frame.size(), ']');
+    const char* end = std::strrchr(frame.data(), ']');
     uint32_t plen = end && end > pl ? uint32_t(end - pl) : 0;
     if (plen > rx->payload_cap) plen = rx->payload_cap;
     std::memcpy(rx->payload, pl, plen);
@@ -335,4 +241,4 @@ int32_t OcppService::receive(void*, uint32_t h, TplcOcppRx* rx) {
     return TPLC_OCPP_OK;
 }
 
-} // namespace tplc
+} /* namespace tplc */

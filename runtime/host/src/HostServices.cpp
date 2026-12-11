@@ -68,6 +68,7 @@ HostServices::HostServices(uint32_t caps, int netd_fd, int mqttd_fd,
         net_shim_ = std::make_unique<NetShimService>(sockd_fd);
     }
     ads_.setNet(net_shim_ ? &net_shim_->table() : &net_.table());
+    ocpp_.setWs(http_.active() ? &http_.wsTable() : nullptr);
 }
 
 void HostServices::log(uint8_t level, uint32_t code, const void* args,
