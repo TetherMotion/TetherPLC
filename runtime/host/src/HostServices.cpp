@@ -21,7 +21,7 @@ static uint64_t host_steady_ns(void* p) {
 }
 
 HostServices::HostServices(uint32_t caps, int netd_fd, int mqttd_fd,
-                           int modbusd_fd, int sockd_fd)
+                           int modbusd_fd, int sockd_fd, int uaad_fd)
     : rtmon_(&host_steady_ns, this), modbus_(&host_steady_ns, this),
       sacn_(&host_steady_ns, this), bacnet_(&host_steady_ns, this),
       pjlink_(&host_steady_ns, this), s7_(&host_steady_ns, this),
@@ -66,6 +66,10 @@ HostServices::HostServices(uint32_t caps, int netd_fd, int mqttd_fd,
     if (sockd_fd >= 0) {
         /* out-of-sandbox generic sockets: the shim owns the fd. */
         net_shim_ = std::make_unique<NetShimService>(sockd_fd);
+    }
+    if (uaad_fd >= 0) {
+        /* out-of-sandbox OPC UA: the shim owns the fd. */
+        opcua_shim_ = std::make_unique<OpcUaShimService>(uaad_fd);
     }
     ads_.setNet(net_shim_ ? &net_shim_->table() : &net_.table());
     ocpp_.setWs(http_.active() ? &http_.wsTable() : nullptr);
@@ -214,6 +218,8 @@ void* HostServices::getService(const char* name, uint32_t len) {
     }
     if (len == 10 && memcmp(name, "tplc-opcua", 10) == 0) {
         /* OPC UA client: only when built with libopen62541. */
+        if (opcua_shim_)
+            return const_cast<TplcOpcUaService*>(&opcua_shim_->table());
         if (opcua_.active())
             return const_cast<TplcOpcUaService*>(&opcua_.table());
         return nullptr;

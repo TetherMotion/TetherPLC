@@ -73,6 +73,7 @@ add_library(tplc_host STATIC
   runtime/host/src/ProfinetService.cpp
   runtime/host/src/SoeService.cpp
   runtime/host/src/OpcUaService.cpp
+  runtime/host/src/OpcUaShimService.cpp
   runtime/host/src/EipService.cpp
   runtime/host/src/Iec61850Service.cpp
   runtime/host/src/MqttService.cpp
@@ -395,9 +396,24 @@ target_include_directories(tplc-sockd PRIVATE
   ${CMAKE_SOURCE_DIR}/include)
 target_compile_features(tplc-sockd PRIVATE cxx_std_20)
 
+# tplc-uaad — out-of-sandbox OPC UA helper (open62541).
+if(TPLC_ENABLE_OPCUA AND TPLC_OPEN62541_INCLUDE_DIR AND TPLC_OPEN62541_LIBRARY)
+  add_executable(tplc-uaad runtime/uaad/uaad_main.cpp
+    runtime/host/src/OpcUaService.cpp)
+  target_include_directories(tplc-uaad PRIVATE
+    ${CMAKE_SOURCE_DIR}/runtime/uaad
+    ${CMAKE_SOURCE_DIR}/runtime/host/include
+    ${CMAKE_SOURCE_DIR}/include
+    ${TPLC_OPEN62541_INCLUDE_DIR})
+  target_compile_definitions(tplc-uaad PRIVATE TPLC_HAVE_OPCUA)
+  target_compile_features(tplc-uaad PRIVATE cxx_std_20)
+  target_link_libraries(tplc-uaad PRIVATE ${TPLC_OPEN62541_LIBRARY})
+endif()
+
 add_executable(tether-plc runtime/tether-plc/main.cpp runtime/tether-plc/support.cpp
   runtime/netd/netd_spawn.cpp runtime/mqttd/mqttd_spawn.cpp
-  runtime/modbusd/modbusd_spawn.cpp runtime/sockd/sockd_spawn.cpp)
+  runtime/modbusd/modbusd_spawn.cpp runtime/sockd/sockd_spawn.cpp
+  runtime/uaad/uaad_spawn.cpp)
 target_link_libraries(tether-plc PRIVATE tplc_host tplc_image tplc_pkg)
 # In-process EtherCAT master (scan-aligned pump thread).  The whole
 # Tether-facing surface is confined to runtime/ecmaster — main.cpp only

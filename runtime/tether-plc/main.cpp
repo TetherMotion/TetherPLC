@@ -49,6 +49,7 @@
 #include "../mqttd/mqttd_spawn.hpp"
 #include "../modbusd/modbusd_spawn.hpp"
 #include "../sockd/sockd_spawn.hpp"
+#include "../uaad/uaad_spawn.hpp"
 
 #ifdef TPLC_ENABLE_ECMASTER
 #include "ecpump_thread.hpp"
@@ -207,6 +208,7 @@ int main(int argc, char** argv) {
     int mqttd_fd = tplc::spawnMqttd();
     int modbusd_fd = tplc::spawnModbusd();
     int sockd_fd = tplc::spawnSockd();
+    int uaad_fd = tplc::spawnUaad();
 
     /* process sandbox (doc 15 §3): default-on, --no-sandbox is the
        journaled escape. Install before any module bytes are touched;
@@ -360,6 +362,7 @@ int main(int argc, char** argv) {
     pcfg.mqttd_fd = mqttd_fd;
     pcfg.modbusd_fd = modbusd_fd;
     pcfg.sockd_fd = sockd_fd;
+    pcfg.uaad_fd = uaad_fd;
     pcfg.ctx_flags = ctx_flags;
     pcfg.wcet_hard_ns = wcet_hard_ns;
     pcfg.fault_policy = fault_policy;

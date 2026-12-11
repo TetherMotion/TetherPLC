@@ -45,6 +45,7 @@
 #include <tplc/host/NetShimService.hpp>
 #include <tplc/host/OcppService.hpp>
 #include <tplc/host/OpcUaService.hpp>
+#include <tplc/host/OpcUaShimService.hpp>
 #include <tplc/host/PjlinkService.hpp>
 #include <tplc/host/RtmonService.hpp>
 #include <tplc/host/SacnService.hpp>
@@ -70,7 +71,7 @@ public:
                                      const void* args, uint32_t len)>;
 
     explicit HostServices(uint32_t caps, int netd_fd = -1,
-                          int mqttd_fd = -1, int modbusd_fd = -1, int sockd_fd = -1);
+                          int mqttd_fd = -1, int modbusd_fd = -1, int sockd_fd = -1, int uaad_fd = -1);
 
     TplcServices& table() { return svc_; }
     /* by-name symbol access: the loaded program attaches its
@@ -160,6 +161,7 @@ private:
     PathService  path_;
     /* OPC UA client; active() only when built with libopen62541. */
     OpcUaService  opcua_;
+    std::unique_ptr<OpcUaShimService> opcua_shim_;
     /* EtherNet/IP explicit-messaging client; always available. */
     EipService    eip_;
     /* IEC 61850 MMS client; inert when built without libiec61850. */

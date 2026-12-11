@@ -42,7 +42,7 @@ Result<Program> Program::create(const Module& mod,
 
     p.cfg_ = cfg;
     p.services_ = std::make_unique<HostServices>(cfg.host_caps, cfg.netd_fd,
-                                              cfg.mqttd_fd, cfg.modbusd_fd, cfg.sockd_fd);
+                                              cfg.mqttd_fd, cfg.modbusd_fd, cfg.sockd_fd, cfg.uaad_fd);
 
     TplcCtx& c = p.ctx_;
     memset(&c, 0, sizeof c);
