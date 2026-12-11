@@ -114,7 +114,7 @@ default until the monolith reaches parity.
 | process-restart state handoff + rollback for monolithic updates | `monolith_restart_handoff` (freeze/resume byte-copy + MIGD continuity, one-shot semantics, strict/lenient refusal — 14 checks), `monolith_update_orchestration` (`tplc update` success + automatic rollback — 12 checks) | green |
 | monolith as serve/run/dev/sim default artifact | — | **open** — serve currently spawns dynamic `tether-plc --package`; monolith wiring is a later phase |
 | sandbox/security posture for direct in-process networking | `docs/plc/monolith-security.md` (threat-model re-signoff); all `monolith_*` tests run without `--no-sandbox` so the sandboxed posture is the tested one | green at rlimits level here; seccomp-profile validation on libseccomp hosts open (fail-safe direction) |
-| shadow-run semantics for monoliths | — | **open** — in-process shadow/quarantine does not transfer to process-replacement updates |
+| hot-swap + shadow-run inside monoliths | `monolith_hotswap_inprocess` — ctl swap across a layout change with migration continuity, new logic live in the same process, zero children; shadow-load/cycles/diff stream | green — the earlier premise "cannot hot-swap in-process" was wrong: the executable is dynamically linked, dlopen works, generation 0 being embedded is irrelevant to the swap machinery. Process replacement (freeze/resume + `tplc update`) is only for runtime/engine upgrades |
 | artifact size gate | `monolith_compile_time_gate` artifact assertions: trivial monolith ≤ 10 MiB and stripped (measured ~7.4 MB) | green — stripped is the default since the `-s` link change; `--monolith-unstripped` is the fault-analysis escape hatch |
 
 ## Pending chapters (not yet implemented — spec exists)
