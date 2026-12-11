@@ -21,7 +21,7 @@ static uint64_t host_steady_ns(void* p) {
 }
 
 HostServices::HostServices(uint32_t caps, int netd_fd, int mqttd_fd,
-                           int modbusd_fd)
+                           int modbusd_fd, int sockd_fd)
     : rtmon_(&host_steady_ns, this), modbus_(&host_steady_ns, this),
       sacn_(&host_steady_ns, this), bacnet_(&host_steady_ns, this),
       pjlink_(&host_steady_ns, this), s7_(&host_steady_ns, this),
@@ -63,6 +63,11 @@ HostServices::HostServices(uint32_t caps, int netd_fd, int mqttd_fd,
         /* out-of-sandbox Modbus: the shim takes ownership of the fd. */
         modbus_shim_ = std::make_unique<ModbusShimService>(modbusd_fd);
     }
+    if (sockd_fd >= 0) {
+        /* out-of-sandbox generic sockets: the shim owns the fd. */
+        net_shim_ = std::make_unique<NetShimService>(sockd_fd);
+    }
+    ads_.setNet(net_shim_ ? &net_shim_->table() : &net_.table());
 }
 
 void HostServices::log(uint8_t level, uint32_t code, const void* args,
@@ -96,8 +101,11 @@ int32_t HostServices::raiseEvent(uint32_t) {
 }
 
 void* HostServices::getService(const char* name, uint32_t len) {
-    if (len == 8 && memcmp(name, "tplc-net", 8) == 0)
+    if (len == 8 && memcmp(name, "tplc-net", 8) == 0) {
+        if (net_shim_)
+            return const_cast<TplcNetService*>(&net_shim_->table());
         return const_cast<TplcNetService*>(&net_.table());
+    }
     if (len == 11 && memcmp(name, "tplc-serial", 11) == 0)
         return const_cast<TplcSerialService*>(&serial_.table());
     if (len == 8 && memcmp(name, "tplc-ads", 8) == 0)

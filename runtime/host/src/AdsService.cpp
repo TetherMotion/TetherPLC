@@ -5,14 +5,8 @@
 
 #include <tplc/host/AdsService.hpp>
 
-#include <arpa/inet.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <string.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include <cerrno>
+#include <cstring>
 
 namespace tplc {
 
@@ -30,7 +24,7 @@ constexpr uint16_t SRC_PORT = 0;
 
 static AdsService* self(void* p) { return static_cast<AdsService*>(p); }
 
-AdsService::AdsService() {
+AdsService::AdsService(const TplcNetService* net) : net_(net) {
     svc_.struct_size        = sizeof(TplcAdsService);
     svc_.abi_version        = TPLC_ADS_ABI_VERSION;
     svc_.host               = this;
@@ -103,6 +97,18 @@ int32_t AdsService::mapErr(int e) {
     }
 }
 
+int32_t AdsService::mapNetErr(int32_t rc) {
+    switch (rc) {
+    case TPLC_NET_OK:        return TPLC_ADS_OK;
+    case TPLC_NET_E_AGAIN:   return TPLC_ADS_E_AGAIN;
+    case TPLC_NET_E_PARAM:   return TPLC_ADS_E_PARAM;
+    case TPLC_NET_E_CONNECT: return TPLC_ADS_E_CONNECT;
+    case TPLC_NET_E_CLOSED:  return TPLC_ADS_E_CLOSED;
+    case TPLC_NET_E_TIMEOUT: return TPLC_ADS_E_IO;
+    default:                 return TPLC_ADS_E_IO;
+    }
+}
+
 AdsService::Conn* AdsService::find(TplcAdsHandle h) {
     auto it = conns_.find(h);
     return it == conns_.end() ? nullptr : &it->second;
@@ -111,24 +117,22 @@ AdsService::Conn* AdsService::find(TplcAdsHandle h) {
 void AdsService::drop(TplcAdsHandle h) {
     auto it = conns_.find(h);
     if (it != conns_.end()) {
-        if (it->second.fd >= 0) ::close(it->second.fd);
+        if (net_ && it->second.nh != TPLC_NET_HANDLE_INVALID)
+            net_->tcp_close((void*)net_, it->second.nh);
         conns_.erase(it);
     }
 }
 
 int32_t AdsService::ensureConnected(Conn& c) {
     if (c.cstate != 0) return TPLC_ADS_OK;
-    int err = 0;
-    socklen_t l = sizeof(err);
-    if (getsockopt(c.fd, SOL_SOCKET, SO_ERROR, &err, &l) < 0)
-        return mapErr(errno);
-    if (err == 0) {
+    if (!net_) return TPLC_ADS_E_NOSERVICE;
+    int32_t rc = net_->tcp_connect_poll((void*)net_, c.nh);
+    if (rc == TPLC_NET_OK) {
         c.cstate = 1;
         return TPLC_ADS_OK;
     }
-    if (err == EINPROGRESS || err == EALREADY)
-        return TPLC_ADS_E_AGAIN;
-    return TPLC_ADS_E_CONNECT;
+    if (rc == TPLC_NET_E_AGAIN) return TPLC_ADS_E_AGAIN;
+    return mapNetErr(rc);
 }
 
 /* drive one request/response exchange on conn c. req_payload is the
@@ -166,14 +170,15 @@ int32_t AdsService::exchange(Conn& c, uint16_t cmd,
 
     /* finish sending */
     while (c.sent < c.pending.size()) {
-        ssize_t n = ::send(c.fd, c.pending.data() + c.sent,
-                           c.pending.size() - c.sent, MSG_NOSIGNAL);
-        if (n < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK)
-                return TPLC_ADS_E_AGAIN;
-            return mapErr(errno);
-        }
-        c.sent += (size_t)n;
+        uint32_t done = 0;
+        int32_t rc2 = net_->tcp_send((void*)net_, c.nh,
+                                     c.pending.data() + c.sent,
+                                     (uint32_t)(c.pending.size() - c.sent),
+                                     &done);
+        if (rc2 == TPLC_NET_E_AGAIN) return TPLC_ADS_E_AGAIN;
+        if (rc2 != TPLC_NET_OK) return mapNetErr(rc2);
+        if (done == 0) return TPLC_ADS_E_AGAIN;
+        c.sent += done;
     }
 
     /* receive until a complete frame or EAGAIN */
@@ -204,14 +209,13 @@ int32_t AdsService::exchange(Conn& c, uint16_t cmd,
         }
         if (c.rx.size() >= MAX_FRAME) return TPLC_ADS_E_PROTO;
         uint8_t buf[512];
-        ssize_t n = ::recv(c.fd, buf, sizeof(buf), 0);
-        if (n < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK)
-                return TPLC_ADS_E_AGAIN;
-            return mapErr(errno);
-        }
-        if (n == 0) return TPLC_ADS_E_CLOSED;
-        c.rx.insert(c.rx.end(), buf, buf + n);
+        uint32_t done = 0;
+        int32_t rc2 = net_->tcp_recv((void*)net_, c.nh, buf, sizeof(buf),
+                                     &done);
+        if (rc2 == TPLC_NET_E_AGAIN) return TPLC_ADS_E_AGAIN;
+        if (rc2 != TPLC_NET_OK) return mapNetErr(rc2);
+        if (done == 0) return TPLC_ADS_E_CLOSED;
+        c.rx.insert(c.rx.end(), buf, buf + done);
     }
 }
 
@@ -219,27 +223,14 @@ int32_t AdsService::adsOpen(void* s, const char* host, uint16_t port,
                             TplcAdsHandle* out) {
     (void)s;
     if (!out || !host || !*host || port == 0) return TPLC_ADS_E_PARAM;
-    struct in_addr a4{};
-    if (inet_pton(AF_INET, host, &a4) != 1) return TPLC_ADS_E_PARAM;
-
-    int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
-    if (fd < 0) return TPLC_ADS_E_IO;
-    int one = 1;
-    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-    struct sockaddr_in sa{};
-    sa.sin_family = AF_INET;
-    sa.sin_port = htons(port);
-    sa.sin_addr = a4;
-    if (::connect(fd, (struct sockaddr*)&sa, sizeof(sa)) < 0 &&
-        errno != EINPROGRESS) {
-        int e = errno;
-        ::close(fd);
-        return mapErr(e);
-    }
+    if (!net_) return TPLC_ADS_E_NOSERVICE;
+    TplcNetHandle nh = TPLC_NET_HANDLE_INVALID;
+    int32_t rc = net_->tcp_connect((void*)net_, host, port, &nh);
+    if (rc != TPLC_NET_OK) return mapNetErr(rc);
     TplcAdsHandle h = next_handle_++;
     if (h == TPLC_ADS_HANDLE_INVALID) h = next_handle_++;
     Conn c;
-    c.fd = fd;
+    c.nh = nh;
     c.tport = port;
     /* Beckhoff convention: a device at IPv4 a.b.c.d usually has AMS
        NetID a.b.c.d.1.1 */

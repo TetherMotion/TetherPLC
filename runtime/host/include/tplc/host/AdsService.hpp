@@ -7,6 +7,7 @@
 #define TPLC_HOST_ADSSERVICE_HPP
 
 #include <tplc/tplc_ads.h>
+#include <tplc/tplc_net.h>
 
 #include <string>
 #include <unordered_map>
@@ -16,13 +17,14 @@ namespace tplc {
 
 class AdsService {
 public:
-    AdsService();
+    explicit AdsService(const TplcNetService* net = nullptr);
 
     const TplcAdsService& table() const { return svc_; }
+    void setNet(const TplcNetService* net) { net_ = net; }
 
 private:
     struct Conn {
-        int         fd = -1;
+        TplcNetHandle nh = TPLC_NET_HANDLE_INVALID;
         uint32_t    cstate = 0;   /* 0 connecting, 1 ready, 2 awaiting */
         uint16_t    cmd = 0;      /* pending ADS command id */
         uint32_t    invoke = 0;
@@ -57,6 +59,7 @@ private:
                          const uint8_t** data, uint32_t* dlen,
                          std::vector<uint8_t>& respbuf);
     static int32_t mapErr(int e);
+    static int32_t mapNetErr(int32_t rc);
     static void  put16(std::vector<uint8_t>& v, uint16_t x);
     static void  put32(std::vector<uint8_t>& v, uint32_t x);
     static uint16_t get16(const uint8_t* p);
@@ -64,6 +67,7 @@ private:
     static void  putNetId(std::vector<uint8_t>& v, const char* netid);
 
     TplcAdsService                    svc_{};
+    const TplcNetService*             net_ = nullptr;
     std::unordered_map<uint32_t, Conn> conns_;
     uint32_t                          next_handle_ = 1;
 };

@@ -41,6 +41,7 @@ add_library(tplc_host STATIC
   runtime/host/src/RetainStore.cpp
   runtime/host/src/HostServices.cpp
   runtime/host/src/NetService.cpp
+  runtime/host/src/NetShimService.cpp
   runtime/host/src/SerialService.cpp
   runtime/host/src/AdsService.cpp
   runtime/host/src/RtmonService.cpp
@@ -385,9 +386,18 @@ if(TETHER_DIR AND EXISTS "${TETHER_BUILD_DIR}/lib/libtether_modbus_shared.so")
     INSTALL_RPATH "${TETHER_BUILD_DIR}/lib")
 endif()
 
+# tplc-sockd — out-of-sandbox generic AF_INET sockets (FB_Socket/ADS).
+add_executable(tplc-sockd runtime/sockd/sockd_main.cpp
+  runtime/host/src/NetService.cpp)
+target_include_directories(tplc-sockd PRIVATE
+  ${CMAKE_SOURCE_DIR}/runtime/sockd
+  ${CMAKE_SOURCE_DIR}/runtime/host/include
+  ${CMAKE_SOURCE_DIR}/include)
+target_compile_features(tplc-sockd PRIVATE cxx_std_20)
+
 add_executable(tether-plc runtime/tether-plc/main.cpp runtime/tether-plc/support.cpp
   runtime/netd/netd_spawn.cpp runtime/mqttd/mqttd_spawn.cpp
-  runtime/modbusd/modbusd_spawn.cpp)
+  runtime/modbusd/modbusd_spawn.cpp runtime/sockd/sockd_spawn.cpp)
 target_link_libraries(tether-plc PRIVATE tplc_host tplc_image tplc_pkg)
 # In-process EtherCAT master (scan-aligned pump thread).  The whole
 # Tether-facing surface is confined to runtime/ecmaster — main.cpp only

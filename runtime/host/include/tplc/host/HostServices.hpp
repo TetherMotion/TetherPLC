@@ -42,6 +42,7 @@
 #include <tplc/host/MotionService.hpp>
 #include <tplc/host/NciIoService.hpp>
 #include <tplc/host/NetService.hpp>
+#include <tplc/host/NetShimService.hpp>
 #include <tplc/host/OcppService.hpp>
 #include <tplc/host/OpcUaService.hpp>
 #include <tplc/host/PjlinkService.hpp>
@@ -69,7 +70,7 @@ public:
                                      const void* args, uint32_t len)>;
 
     explicit HostServices(uint32_t caps, int netd_fd = -1,
-                          int mqttd_fd = -1, int modbusd_fd = -1);
+                          int mqttd_fd = -1, int modbusd_fd = -1, int sockd_fd = -1);
 
     TplcServices& table() { return svc_; }
     /* by-name symbol access: the loaded program attaches its
@@ -113,6 +114,9 @@ private:
     uint64_t     sim_now_ = 0;
     bool         sim_on_ = false;
     NetService   net_;
+    /* Out-of-sandbox generic sockets (FB_Socket/ADS); preferred when
+       the helper is live. */
+    std::unique_ptr<NetShimService> net_shim_;
     SerialService serial_;
     AdsService   ads_;
     RtmonService rtmon_;
