@@ -315,7 +315,9 @@ fn ladder_positional_fb_executes_power_flow() {
     let layout = layout_program(&out.module, pou);
     let mut blob = vec![0u8; layout.total_size as usize + 64];
     let ctx = program_ctx(&layout);
-    let Body::Stmts(stmts) = &pou.body else { panic!() };
+    let Body::Stmts(stmts) = &pou.body else {
+        panic!()
+    };
     let mut rt = Rt::new(&mut blob, &layout, &out.module, 0);
     let run = |rt: &mut Rt, t: u64| {
         rt.now_ns = t;
@@ -356,7 +358,9 @@ fn ladder_positional_series_continuation_through_fb() {
     let layout = layout_program(&out.module, pou);
     let mut blob = vec![0u8; layout.total_size as usize + 64];
     let ctx = program_ctx(&layout);
-    let Body::Stmts(stmts) = &pou.body else { panic!() };
+    let Body::Stmts(stmts) = &pou.body else {
+        panic!()
+    };
     let mut rt = Rt::new(&mut blob, &layout, &out.module, 0);
     let run = |rt: &mut Rt, t: u64| {
         rt.now_ns = t;
@@ -403,7 +407,9 @@ fn ladder_positional_matches_series_wired() {
         let layout = layout_program(&out.module, pou);
         let mut blob = vec![0u8; layout.total_size as usize + 64];
         let ctx = program_ctx(&layout);
-        let Body::Stmts(stmts) = &pou.body else { panic!() };
+        let Body::Stmts(stmts) = &pou.body else {
+            panic!()
+        };
         let mut rt = Rt::new(&mut blob, &layout, &out.module, 0);
         let mut trace = Vec::new();
         rt.write_field("c1", &Value::Bool(true));
@@ -548,10 +554,20 @@ fn feedback_through_var_store_is_legal() {
             &[(2, PortSel::Index(0)), (4, PortSel::Index(1))],
             false,
         ),
-        wire(40, (7, PortSel::Name("OUT".into())), &[(3, PortSel::Index(0))], false),
+        wire(
+            40,
+            (7, PortSel::Name("OUT".into())),
+            &[(3, PortSel::Index(0))],
+            false,
+        ),
         wire(41, (6, PortSel::Index(0)), &[(4, PortSel::Index(0))], false),
         wire(42, (1, PortSel::Index(0)), &[(7, PortSel::Index(0))], false),
-        wire(43, (4, PortSel::Name("OUT".into())), &[(7, PortSel::Index(1))], false),
+        wire(
+            43,
+            (4, PortSel::Name("OUT".into())),
+            &[(7, PortSel::Index(1))],
+            false,
+        ),
         wire(44, (5, PortSel::Index(0)), &[(7, PortSel::Index(2))], false),
     ];
     let out = lower(&p);
@@ -657,10 +673,20 @@ fn ladder_feedback_through_var_store_is_legal() {
             &[(2, PortSel::Index(0)), (4, PortSel::Index(1))],
             false,
         ),
-        wire(31, (7, PortSel::Name("OUT".into())), &[(3, PortSel::Index(0))], false),
+        wire(
+            31,
+            (7, PortSel::Name("OUT".into())),
+            &[(3, PortSel::Index(0))],
+            false,
+        ),
         wire(32, (6, PortSel::Index(0)), &[(4, PortSel::Index(0))], false),
         wire(33, (9, PortSel::Index(0)), &[(7, PortSel::Index(0))], false),
-        wire(34, (4, PortSel::Name("OUT".into())), &[(7, PortSel::Index(1))], false),
+        wire(
+            34,
+            (4, PortSel::Name("OUT".into())),
+            &[(7, PortSel::Index(1))],
+            false,
+        ),
         wire(35, (5, PortSel::Index(0)), &[(7, PortSel::Index(2))], false),
     ];
     let out = lower(&p);
@@ -968,7 +994,9 @@ fn bare_duration_param_accepted_as_time_literal() {
     let layout = layout_program(&out.module, pou);
     let mut blob = vec![0u8; layout.total_size as usize + 64];
     let ctx = program_ctx(&layout);
-    let Body::Stmts(stmts) = &pou.body else { panic!() };
+    let Body::Stmts(stmts) = &pou.body else {
+        panic!()
+    };
     let mut rt = Rt::new(&mut blob, &layout, &out.module, 0);
     let run = |rt: &mut Rt, t: u64| {
         rt.now_ns = t;
@@ -1003,7 +1031,10 @@ fn composite_and_fractional_bare_durations() {
     /* numeric forms unchanged — durations must not swallow them */
     assert!(matches!(fbd_lower::parse_lit("42"), Ok(Lit::Int(42))));
     assert!(matches!(fbd_lower::parse_lit("3.14"), Ok(Lit::Real(v)) if v == 3.14));
-    assert!(fbd_lower::parse_lit("3x").is_err(), "unknown unit still errors");
+    assert!(
+        fbd_lower::parse_lit("3x").is_err(),
+        "unknown unit still errors"
+    );
 }
 
 #[test]
@@ -1018,9 +1049,21 @@ fn malformed_duration_param_reports_once_with_format_hint() {
         .filter(|d| d.code == codes::PARSE)
         .collect();
     assert_eq!(parse_errors.len(), 1, "{:?}", out.diags);
-    assert!(parse_errors[0].message.contains("param PT"), "{:?}", parse_errors[0]);
-    assert!(parse_errors[0].message.contains("3s"), "{:?}", parse_errors[0]);
-    assert!(parse_errors[0].message.contains("500ms"), "{:?}", parse_errors[0]);
+    assert!(
+        parse_errors[0].message.contains("param PT"),
+        "{:?}",
+        parse_errors[0]
+    );
+    assert!(
+        parse_errors[0].message.contains("3s"),
+        "{:?}",
+        parse_errors[0]
+    );
+    assert!(
+        parse_errors[0].message.contains("500ms"),
+        "{:?}",
+        parse_errors[0]
+    );
 }
 
 /* ---------------- additional builtin timers ---------------- */
@@ -1038,7 +1081,9 @@ fn t_retrig_ladder_restarts_pulse() {
     let layout = layout_program(&out.module, pou);
     let mut blob = vec![0u8; layout.total_size as usize + 64];
     let ctx = program_ctx(&layout);
-    let Body::Stmts(stmts) = &pou.body else { panic!() };
+    let Body::Stmts(stmts) = &pou.body else {
+        panic!()
+    };
     let mut rt = Rt::new(&mut blob, &layout, &out.module, 0);
     let run = |rt: &mut Rt, t: u64| {
         rt.now_ns = t;
@@ -1050,15 +1095,27 @@ fn t_retrig_ladder_restarts_pulse() {
     assert_eq!(rt.read_field("q1"), Value::Bool(true));
     rt.write_field("c1", &Value::Bool(false));
     run(&mut rt, 200_000_000);
-    assert_eq!(rt.read_field("q1"), Value::Bool(true), "pulse survives IN low");
+    assert_eq!(
+        rt.read_field("q1"),
+        Value::Bool(true),
+        "pulse survives IN low"
+    );
     // retrigger at t=250ms — without it the pulse would die at t=500ms
     rt.write_field("c1", &Value::Bool(true));
     run(&mut rt, 250_000_000);
     rt.write_field("c1", &Value::Bool(false));
     run(&mut rt, 700_000_000);
-    assert_eq!(rt.read_field("q1"), Value::Bool(true), "retrigger extended the pulse");
+    assert_eq!(
+        rt.read_field("q1"),
+        Value::Bool(true),
+        "retrigger extended the pulse"
+    );
     run(&mut rt, 760_000_000);
-    assert_eq!(rt.read_field("q1"), Value::Bool(false), "ends PT after last trigger");
+    assert_eq!(
+        rt.read_field("q1"),
+        Value::Bool(false),
+        "ends PT after last trigger"
+    );
 }
 
 #[test]
@@ -1074,7 +1131,9 @@ fn t_blink_ladder_oscillates() {
     let layout = layout_program(&out.module, pou);
     let mut blob = vec![0u8; layout.total_size as usize + 64];
     let ctx = program_ctx(&layout);
-    let Body::Stmts(stmts) = &pou.body else { panic!() };
+    let Body::Stmts(stmts) = &pou.body else {
+        panic!()
+    };
     let mut rt = Rt::new(&mut blob, &layout, &out.module, 0);
     let run = |rt: &mut Rt, t: u64| {
         rt.now_ns = t;
@@ -1089,10 +1148,18 @@ fn t_blink_ladder_oscillates() {
     assert_eq!(rt.read_field("q1"), Value::Bool(true), "toggle at 2×PT");
     rt.write_field("c1", &Value::Bool(false));
     run(&mut rt, 250_000_000);
-    assert_eq!(rt.read_field("q1"), Value::Bool(false), "IN low forces Q low");
+    assert_eq!(
+        rt.read_field("q1"),
+        Value::Bool(false),
+        "IN low forces Q low"
+    );
     rt.write_field("c1", &Value::Bool(true));
     run(&mut rt, 300_000_000);
-    assert_eq!(rt.read_field("q1"), Value::Bool(true), "restart on next IN↑");
+    assert_eq!(
+        rt.read_field("q1"),
+        Value::Bool(true),
+        "restart on next IN↑"
+    );
     run(&mut rt, 400_000_000);
     assert_eq!(rt.read_field("q1"), Value::Bool(false), "toggle resumes");
 }
@@ -1110,7 +1177,9 @@ fn t_watchdog_ladder_times_out_without_kick() {
     let layout = layout_program(&out.module, pou);
     let mut blob = vec![0u8; layout.total_size as usize + 64];
     let ctx = program_ctx(&layout);
-    let Body::Stmts(stmts) = &pou.body else { panic!() };
+    let Body::Stmts(stmts) = &pou.body else {
+        panic!()
+    };
     let mut rt = Rt::new(&mut blob, &layout, &out.module, 0);
     let run = |rt: &mut Rt, t: u64| {
         rt.now_ns = t;
@@ -1120,7 +1189,11 @@ fn t_watchdog_ladder_times_out_without_kick() {
     run(&mut rt, 499_000_000);
     assert_eq!(rt.read_field("q1"), Value::Bool(false));
     run(&mut rt, 500_000_000);
-    assert_eq!(rt.read_field("q1"), Value::Bool(true), "timeout without kick");
+    assert_eq!(
+        rt.read_field("q1"),
+        Value::Bool(true),
+        "timeout without kick"
+    );
     // kick: IN rising edge clears Q and restarts the window
     rt.write_field("c1", &Value::Bool(true));
     run(&mut rt, 600_000_000);
@@ -1198,8 +1271,18 @@ fn accum_fbd_project() -> FbdProject {
                 wires: vec![
                     wire(10, (1, PortSel::Index(0)), &[(2, PortSel::Index(0))], false),
                     wire(11, (3, PortSel::Index(0)), &[(2, PortSel::Index(1))], false),
-                    wire(12, (2, PortSel::Name("Q".into())), &[(4, PortSel::Index(0))], false),
-                    wire(13, (2, PortSel::Name("ET".into())), &[(5, PortSel::Index(0))], false),
+                    wire(
+                        12,
+                        (2, PortSel::Name("Q".into())),
+                        &[(4, PortSel::Index(0))],
+                        false,
+                    ),
+                    wire(
+                        13,
+                        (2, PortSel::Name("ET".into())),
+                        &[(5, PortSel::Index(0))],
+                        false,
+                    ),
                 ],
             }],
         }],
@@ -1223,7 +1306,9 @@ fn t_accum_fbd_accumulates_and_resets() {
     let layout = layout_program(&out.module, pou);
     let mut blob = vec![0u8; layout.total_size as usize + 64];
     let ctx = program_ctx(&layout);
-    let Body::Stmts(stmts) = &pou.body else { panic!() };
+    let Body::Stmts(stmts) = &pou.body else {
+        panic!()
+    };
     let mut rt = Rt::new(&mut blob, &layout, &out.module, 0);
     let run = |rt: &mut Rt, t: u64| {
         rt.now_ns = t;

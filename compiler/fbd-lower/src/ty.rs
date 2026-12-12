@@ -202,10 +202,10 @@ pub fn parse_lit(s: &str) -> Result<Lit, String> {
     }
     let clean: String = t.chars().filter(|c| *c != '_').collect();
     /* bare durations (`3s`, `200ms`, `1.5s`, `1h30m`) are unambiguous —
-       no integer/real literal carries trailing unit letters — so the
-       `T#` prefix is optional in param fields. Exact numeric forms keep
-       their existing meaning first; digit-led non-numerics parse as a
-       duration and malformed ones error with the accepted forms. */
+    no integer/real literal carries trailing unit letters — so the
+    `T#` prefix is optional in param fields. Exact numeric forms keep
+    their existing meaning first; digit-led non-numerics parse as a
+    duration and malformed ones error with the accepted forms. */
     if clean.contains('.') || clean.contains('e') || clean.contains('E') {
         if let Ok(v) = clean.parse::<f64>() {
             return Ok(Lit::Real(if neg { -v } else { v }));
