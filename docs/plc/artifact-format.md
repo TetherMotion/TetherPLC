@@ -96,6 +96,14 @@ Wire constants + error codes shared by both implementations:
   `DBG_WRITE`/`DBG_FORCE` on safety-backed blob ranges (doc 15 §2).
   Distinct from `IO_MAP` (0x30), which is the compiler-emitted JSON
   binding table.
+- `SOURCE_MANIFEST` (0x40) is emitted by `tplcc build --source-bundle
+  FILE`: the complete authoring document (`tplc.sources.v1` — project
+  metadata plus `manifest.ui`: FBD JSON, ST sources, HMI screens,
+  curves, tunes, alarms, watch expressions, deploy-map override).
+  `StSources` (0x42) remains the compile-input bundle; 0x40 is
+  provenance for diff/audit/re-open. `tplc run/dev/serve` and
+  project-aware `tplc build` write `build/source-bundle.json` from
+  `.tplc/project.json` automatically. Size limit 8 MiB.
 - `TOOLCHAIN` (0x70) is emitted by `tplcc build`: JSON
   `{tplcc, rustc, llvm, host}` baked at compiler build time — supply-
   chain provenance per doc 15 §6.

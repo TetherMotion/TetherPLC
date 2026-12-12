@@ -195,6 +195,24 @@ $TPLCC build oven.st -o /tmp/q.tplc
   still merge for sema/layout either way; foreign-target,
   missing-object, or sourceless packages fall back to the
   bitcode/plain-source inclusion path.
+- **Source fidelity (design goal):** every program `.tplc` built from
+  a project carries a `SourceManifest` section (0x0040, payload
+  `tplc.sources.v1`) with the project manifest metadata plus the
+  *complete* authoring document when one exists — `manifest.ui` (FBD
+  project JSON, ST sources, HMI screens, curves, tunes, alarms, watch
+  expressions, deploy-map override). Plain-source projects carry the
+  metadata and `StSources`; UI projects additionally carry `ui`.
+  `StSources` stays the compile-input bundle; `SourceManifest` is
+  provenance, so a package can always be
+  compared against what generated it (diff, audit, re-open in the
+  IDE, regenerate a screen from the deployed artifact). Producers:
+  `tplc run/dev/serve` and a project-aware `tplc build` pass
+  `--source-bundle`; `tplcc build` accepts it directly. The package
+  cache keys the bundle bytes, so a screens-only change invalidates
+  the artifact. Never strip it from a normal build; libraries may
+  carry their own source manifest but program packages are the
+  contract. When adding a new source-level document to `PlcProject`,
+  extend `SourceManifest` in the same change.
 - **Process image:** POSIX shm, `%I`/`%Q`/`%M`/`%MW` areas. `tplc-image
   create <shm-name> <in-bytes> <out-bytes>`; the shm *name* (not a
   path) is the handle — `tplc-image create /tmp/x` fails with -106.

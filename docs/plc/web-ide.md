@@ -365,6 +365,35 @@ network and a **configure** jump to this tab.
 `ha_discover` is a read-only meta-op; it never mutates project or
 runtime state.
 
+## 4e. HMI screens (WYSIWYG designer)
+
+**HMI** is a first-class shell activity; the same workspace is also
+embedded in **Configure → Screens**. It is the freeform screen editor
+(`<hmi-screen-designer>`). It authors `hmi.screen.v1` documents
+(absolute widget positions on a fixed design surface) with three
+widget families: display (gauge/bar/digital/lamp/text), data
+(trend/alarm board/alarm banner) and control (button/toggle/numeric/
+selector/navigation).
+
+Editor surface: grouped palette, drag/8-handle resize with grid snap
+and edge guides, marquee/shift multi-select, align/distribute,
+z-order, copy/paste/duplicate, keyboard nudge, undo/redo, zoom/grid,
+and an inspector with a searchable signal picker, live value,
+writability badge and stale-binding warning. **Preview** renders the
+composited screen and operates control widgets through the audited
+`setParameter` path. **From catalog** generates an editable screen
+from the live `plc.*` catalog (same rules as Auto (PLC) and the native
+`hmi_remote`); **export/import** round-trip the document.
+
+Screens are project data: `PlcProject.screens` + `activeScreen` are
+persisted in `manifest.ui` (so they travel with `.tplc/project.json`,
+git and the package's `SourceManifest` provenance section). The legacy
+`localStorage` copy is migrated on first load and remains an offline
+fallback. The `HMI screen` board tile (`tile-hmi-screen`) is the
+runtime viewer; the `HMI screen` board template gives a full-surface
+operator view. See `hmi.md` for the document contract and native
+parity.
+
 ## 5. Compile + diagnostics
 
 Edits autosave the project; the same save hook schedules a debounced

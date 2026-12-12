@@ -181,6 +181,37 @@ pub(crate) fn compile_files(
                 args.push("prev.tplc".into());
             }
         }
+        /* SourceManifest provenance: when compiling a project, embed
+           its complete authoring document (manifest.ui: FBD, ST, HMI
+           screens, curves, …) so the package can be compared against
+           what generated it. */
+        if let Ok(root) = cfg.project_root.lock() {
+            if let Some(root) = root.as_ref() {
+                let manifest_path = root.join(".tplc").join("project.json");
+                if let Ok(text) = std::fs::read(&manifest_path) {
+                    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&text) {
+                        let mut meta = v.clone();
+                        if let Some(o) = meta.as_object_mut() {
+                            o.remove("ui");
+                        }
+                        let bundle = serde_json::json!({
+                            "schema": "tplc.sources.v1",
+                            "project": meta,
+                            "ui": v.get("ui").cloned(),
+                        });
+                        if std::fs::write(
+                            dir.join("source-bundle.json"),
+                            serde_json::to_vec_pretty(&bundle).unwrap_or_default(),
+                        )
+                        .is_ok()
+                        {
+                            args.push("--source-bundle".into());
+                            args.push("source-bundle.json".into());
+                        }
+                    }
+                }
+            }
+        }
     }
     /* auto-resolve library refs from the configured libdirs — same
     automagic the WebUI's projectLibRefs does client-side */

@@ -162,6 +162,7 @@ events. `management.md`.
 | `tplc` umbrella (ctl client, `/ws` backend, orchestration) | Rust | `compiler/tplc/` | `toolchain.md` |
 | Oracle adapters | C/C++/py | `tools/` | `testing.md` |
 | Web IDE | TS/Lit | TetherWebUI repo | `web-ide.md` |
+| HMI screens (WYSIWYG designer, runtime viewer, native parity) | TS/Lit + C++ | TetherWebUI `src/hmi/`, `Tether/examples/{hmi_remote,hmi_vulkan}.cpp` | `hmi.md` |
 
 ## 6. Wire & ABI surfaces
 
@@ -191,7 +192,7 @@ As-built specs (the normative layer): `artifact-format.md`,
 `runtime-abi.md`, `process-image.md`, `plc-runtime.md`,
 `st-frontend.md`, `fbd-model.md`, `ir-codegen.md`,
 `online-change.md`, `io-mapping.md`, `toolchain.md`, `web-ide.md`,
-`remote-deployment.md`,
+`hmi.md`, `remote-deployment.md`,
 `debugging.md`, `management.md`, `safety.md`, `security.md`,
 `crypto-auth.md`, `mcu-path.md`, `simulation.md`, `testing.md`,
 `shadow-run.md`, `tether-io-attach.md`, `error-codes.md`,

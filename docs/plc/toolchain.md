@@ -77,6 +77,12 @@ that leaves the type's range or signed `INT_MIN / -1` a
 instead of the default saturating/wrapping/truncating; the choice
 is baked into the generated code and recorded as
 `"checked_arith":true` in the package manifest.
+`build` accepts `--source-bundle FILE` to embed the complete authoring
+document (`tplc.sources.v1`: project metadata + `manifest.ui` — FBD,
+ST sources, HMI screens, curves, tunes, alarms) in the
+`SOURCE_MANIFEST` section (0x40). `tplc run/dev/serve` and a
+project-aware `tplc build` generate `build/source-bundle.json` from
+`.tplc/project.json` automatically; `--library` builds skip it.
 For incremental application workflows, `build` also accepts
 `--cache-dir <dir>` and `--no-cache`. The cache key covers the effective
 source bytes after library resolution, library package bytes, semantic

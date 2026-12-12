@@ -24,6 +24,8 @@ pub const MAX_IR: u64 = 32 << 20;
 pub const MAX_TARGET_OBJ: u64 = 32 << 20;
 pub const MAX_SYMMAP_CAT: u64 = 8 << 20;
 pub const MAX_MANIFEST: u64 = 256 << 10;
+/// Authoring-source provenance bundle (FBD + HMI screens + ST sources).
+pub const MAX_SOURCE_BUNDLE: u64 = 8 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u32)]
@@ -72,6 +74,7 @@ impl SectionType {
     pub fn size_limit(self) -> Option<u64> {
         match self {
             Self::Manifest => Some(MAX_MANIFEST),
+            Self::SourceManifest => Some(MAX_SOURCE_BUNDLE),
             Self::IrBitcode => Some(MAX_IR),
             Self::TargetObj => Some(MAX_TARGET_OBJ),
             Self::Symmap | Self::TypeCatalog => Some(MAX_SYMMAP_CAT),

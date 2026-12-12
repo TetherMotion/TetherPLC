@@ -26,6 +26,9 @@ pub struct RunOpts {
     pub compile_cache_dir: Option<PathBuf>,
     pub libs: Vec<String>,
     pub tplcc_args: Vec<String>, // extra tplcc build flags (--task-period-ns…)
+    /// Authoring-source provenance bundle written from `manifest.ui`
+    /// and passed to tplcc as `--source-bundle`.
+    pub source_bundle: Option<PathBuf>,
     pub plc_args: Vec<String>,   // verbatim tether-plc args after `--`
     pub steps: Option<String>,   // sim only
     pub shadow: Vec<String>,     // sim only
@@ -55,6 +58,7 @@ fn parse_common(args: &[String]) -> (RunOpts, Vec<String>, Vec<String>) {
         compile_cache_dir: None,
         libs: vec![],
         tplcc_args: vec![],
+        source_bundle: None,
         plc_args: vec![],
         steps: None,
         shadow: vec![],
@@ -146,6 +150,13 @@ fn apply_project(o: &mut RunOpts, pos: &mut Vec<String>) -> Option<crate::projec
     let root = proj.root.clone();
     let m = proj.manifest.clone();
 
+    /* SourceManifest provenance: embed the complete authoring document
+       (manifest.ui + project metadata) in every package built from this
+       project. */
+    if let Some(p) = write_source_bundle(&proj) {
+        o.source_bundle = Some(p);
+    }
+
     if pos.is_empty() {
         /* manifest.ui — the WebUI document — is the program truth once
         the project was opened in the IDE: materialize it
@@ -211,6 +222,27 @@ fn apply_project(o: &mut RunOpts, pos: &mut Vec<String>) -> Option<crate::projec
     }
     crate::project::record_recent(&root);
     Some(proj)
+}
+
+/// Write the complete authoring document (`manifest.ui`, when present,
+/// + project metadata) as `build/source-bundle.json` for
+/// `tplcc --source-bundle`. Returns None only when the manifest cannot
+/// be serialized or written.
+pub fn write_source_bundle(proj: &crate::project::Project) -> Option<PathBuf> {
+    let mut meta = serde_json::to_value(&proj.manifest).ok()?;
+    if let Some(o) = meta.as_object_mut() {
+        o.remove("ui");
+    }
+    let bundle = serde_json::json!({
+        "schema": "tplc.sources.v1",
+        "project": meta,
+        "ui": proj.manifest.ui.clone(),
+    });
+    let dir = proj.build_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let p = dir.join("source-bundle.json");
+    std::fs::write(&p, serde_json::to_vec_pretty(&bundle).ok()?).ok()?;
+    Some(p)
 }
 
 /// Materialize the IDE document (`manifest.ui`) into tplcc inputs:
@@ -366,6 +398,9 @@ fn ensure_package(tools: &Tools, o: &RunOpts, pos: &[String]) -> Result<PathBuf,
     // refs and pull what satisfies them — no manual attach needed
     for d in crate::default_libdirs() {
         cmd.arg("--libdir").arg(d);
+    }
+    if let Some(sb) = &o.source_bundle {
+        cmd.arg("--source-bundle").arg(sb);
     }
     cmd.args(&o.tplcc_args);
     let st = cmd.status().map_err(|e| format!("tplcc spawn: {e}"))?;
@@ -737,6 +772,7 @@ impl RunOpts {
             compile_cache_dir: None,
             libs: vec![],
             tplcc_args: vec![],
+            source_bundle: None,
             plc_args: vec![],
             steps: None,
             shadow: vec![],

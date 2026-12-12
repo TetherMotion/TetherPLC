@@ -137,6 +137,18 @@ serve/run/dev boot packages into the same universal runtime.
 | heterogeneous host field trial (non-local network, non-systemd init, raw EtherCAT privilege model, architecture matrix) | not yet covered | open — localhost e2e is transport/orchestration evidence, not field evidence |
 | safe cross-instance garbage collection of immutable remote artifact/library caches | not implemented; manual pruning only | open — caches are correct-by-immutability but can grow |
 
+## HMI screens (`hmi.md`)
+
+| criterion | covering test | status |
+|---|---|---|
+| WYSIWYG designer is a first-class shell activity (HMI rail) and also embedded in Configure → Screens (palette, drag/resize, multi-select, align/z-order, undo/redo, zoom/grid, inspector) | `screen.test.ts` (model, palette, delete, control widgets); `plc-ide.test.ts` (embedded composition); `app.test.ts` (HMI activity + one-click Operate); `hmi.spec.ts`/`hash-routing.spec.ts` e2e | green — Playwright e2e written, not run in this environment |
+| Screen document is project data (`PlcProject.screens` + `activeScreen` in `manifest.ui`), with localStorage migration fallback | `screen.test.ts` project-document round-trip; `plc-ide.test.ts` loadProject | green |
+| Control widgets (button/toggle/numeric/selector/nav) render through the scene IR and write through the audited `setParameter` path | `screen.test.ts` control scenes/hit-test; `plc-live.spec.ts` faceplate write path (shared helper) | partial — dedicated screen-write e2e open |
+| Runtime viewer (`tile-hmi-screen`) renders authored screens, trend history, alarms and nav | `screen.test.ts` scene/hit-test; `plc-live.spec.ts` HMI widgets | partial — screen-tile e2e open |
+| Auto catalog → editable screen conversion matches the native rules | `screen.test.ts` `autoSpecToScreen`; `autoscreen.test.ts`; native `HmiAuto.cpp` | green |
+| Native `hmi_remote --screen FILE` accepts authored `hmi.screen.v1` (absolute layout, control widgets as readouts) | `hmi_parse_test` (parser/round-trip); `hmi_remote` build | green — live-endpoint render is manual |
+| Program `.tplc` embeds complete authoring provenance in `SourceManifest` (0x0040) via `--source-bundle`; `tplc run/dev/serve` and project-aware `tplc build` produce it; screens-only changes invalidate the package cache | `source_bundle.rs` (build → parse → payload equality; cache invalidation on bundle change) | green |
+
 ## Pending chapters (not yet implemented — spec exists)
 
 None — all plan chapters are retired; `docs/plc/mcu-path.md` records

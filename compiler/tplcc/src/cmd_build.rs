@@ -607,6 +607,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     let mut monolith = false;
     let mut monolith_unstripped = false;
     let mut deploy_map_arg: Option<String> = None;
+    let mut source_bundle_arg: Option<String> = None;
     let mut runtime_core_arg: Option<String> = None;
     let mut package_out: Option<PathBuf> = None;
     let mut cache_dir: Option<PathBuf> = None;
@@ -658,6 +659,10 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
             "--monolith-unstripped" => monolith_unstripped = true,
             "--deploy-map" => {
                 deploy_map_arg = Some(args[i + 1].clone());
+                i += 1;
+            }
+            "--source-bundle" => {
+                source_bundle_arg = Some(args[i + 1].clone());
                 i += 1;
             }
             "--emit" => {
@@ -900,6 +905,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         renames: &renames,
         change_against: change_against.as_deref(),
         deploy_map: deploy_map_arg.as_deref().map(std::path::Path::new),
+        source_bundle: source_bundle_arg.as_deref().map(std::path::Path::new),
         allow_retain_loss,
     };
     match crate::compile_cache::fingerprint(&key_inputs) {
@@ -1611,6 +1617,22 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     .unwrap();
     w.add_section(SectionType::StSources, src_bundle.into_bytes(), false, 1, 0)
         .unwrap();
+    /* SourceManifest (0x0040): the complete authoring document the
+       build came from (FBD JSON, ST sources, HMI screens, curves,
+       tunes, alarms, watch exprs). `StSources` is the compile input;
+       this is provenance for diff/audit/re-open. */
+    if let Some(sb_path) = &source_bundle_arg {
+        match std::fs::read(sb_path) {
+            Ok(bytes) => {
+                w.add_section(SectionType::SourceManifest, bytes, false, 1, 0)
+                    .unwrap();
+            }
+            Err(e) => {
+                eprintln!("tplcc build: cannot read --source-bundle {sb_path}: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    }
     let pkg = w.build().unwrap();
     if let Some(pp) = &package_out {
         std::fs::write(pp, &pkg).unwrap();

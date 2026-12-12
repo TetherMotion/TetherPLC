@@ -25,6 +25,10 @@ pub(crate) struct KeyInputs<'a> {
     /// Explicit DEPLOY_MAP override file. Without this the map is
     /// generated from the hashed sources, so None needs no extra input.
     pub deploy_map: Option<&'a Path>,
+    /// Authoring-source provenance bundle. It does not affect codegen,
+    /// but it is embedded in the package — the cached artifact must not
+    /// carry a stale document when only screens/FBD metadata changed.
+    pub source_bundle: Option<&'a Path>,
     pub allow_retain_loss: bool,
 }
 
@@ -123,6 +127,11 @@ pub(crate) fn fingerprint(inputs: &KeyInputs<'_>) -> Result<String, String> {
         part_file(&mut h, p)?;
     } else {
         h.update([0xfe]);
+    }
+    if let Some(p) = inputs.source_bundle {
+        part_file(&mut h, p)?;
+    } else {
+        h.update([0xfd]);
     }
     for (name, text) in inputs.sources {
         part_str(&mut h, name);

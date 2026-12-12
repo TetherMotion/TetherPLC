@@ -135,9 +135,26 @@ fn dispatch(args: &[String]) -> i32 {
         "pump" | "ec-pump" => tools::run_tool(&tools, "tplc-ec-pump", rest),
         "cc" => tools::run_tool(&tools, "tplcc", rest),
         // tplcc subcommand passthrough
-        "check" | "build" | "info" | "vectors" | "sign" | "blocks" | "src" => {
+        "check" | "info" | "vectors" | "sign" | "blocks" | "src" => {
             let mut a = vec![cmd.clone()];
             a.extend_from_slice(rest);
+            tools::run_tool(&tools, "tplcc", &a)
+        }
+        "build" => {
+            /* `tplc build` from inside a project embeds the same
+               SourceManifest provenance `run/dev/serve` do, unless the
+               caller supplied one or is packaging a library. */
+            let mut a = vec![cmd.clone()];
+            a.extend_from_slice(rest);
+            let library = a.iter().any(|x| x == "--library");
+            if !library && !a.iter().any(|x| x == "--source-bundle") {
+                if let Ok(proj) = crate::project::open(None) {
+                    if let Some(p) = run::write_source_bundle(&proj) {
+                        a.push("--source-bundle".into());
+                        a.push(p.display().to_string());
+                    }
+                }
+            }
             tools::run_tool(&tools, "tplcc", &a)
         }
         other => {
