@@ -104,6 +104,11 @@ grep -q "bootgen lineage" "$WORK/rt2.log" \
     && ok "bootgen lineage boot logged" \
     || bad "bootgen lineage boot logged"
 sleep 1.2
+# Stop before comparing the two output words: separate dd reads otherwise
+# race the 10 ms scan and can straddle several increments even though the
+# logic itself is correct.  The later unload path already stops idempotently.
+"$TPLC" ctl $CTL stop >/dev/null 2>&1 || true
+sleep 0.1
 c2=$((16#$(readw 0)))
 d2=$((16#$(readw 2)))
 [ "$c2" -gt 10 ] && [ "$d2" -gt 0 ] \

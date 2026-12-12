@@ -1470,10 +1470,10 @@ pub(crate) fn do_remote_deploy(
         .map(str::to_string)
         .filter(|s| !s.trim().is_empty());
 
-    let (target, mut probe) = {
+    let target = {
         let g = cfg.remote.lock().unwrap();
-        match (&g.target, &g.probe) {
-            (Some(t), Some(p)) => (t.clone(), p.clone()),
+        match &g.target {
+            Some(t) if g.probe.is_some() => t.clone(),
             _ => return Err("no SSH target connected — use remote_connect first".into()),
         }
     };
@@ -1490,8 +1490,11 @@ pub(crate) fn do_remote_deploy(
         local_core.fingerprint, core_inputs, compiler_version
     ));
 
-    /* Always refresh probe after uploads/operations. */
-    probe = probe_remote(&target).unwrap_or(probe);
+    /* Deployment decisions are only as safe as the probe they are based on.
+    A stale probe could make a stopped manually-changed remote look current,
+    so refresh failure is fatal here rather than a hidden fallback. */
+    let mut probe =
+        probe_remote(&target).map_err(|e| format!("refresh remote probe before deploy: {e}"))?;
     let runtime_update = probe.runtime_core != local_core.fingerprint;
     let compiler_update = if compiler_sha.is_empty() {
         probe.tplcc_version != compiler_version
@@ -1625,8 +1628,8 @@ pub(crate) fn do_remote_deploy(
             ctl_freeze(&local_ctl, &probe.freeze_path)?;
             log.push(format!("froze state → {}", probe.freeze_path));
             /* Keep an immutable rollback copy. The successor is entitled to
-               rewrite/consume its own resume file while starting; rollback must
-               never depend on bytes the failing successor may have touched. */
+            rewrite/consume its own resume file while starting; rollback must
+            never depend on bytes the failing successor may have touched. */
             let rollback_freeze = format!("{}.rollback", probe.freeze_path);
             copy_remote(&target, &probe.freeze_path, &rollback_freeze)
                 .map_err(|e| format!("preserve rollback freeze snapshot: {e}"))?;

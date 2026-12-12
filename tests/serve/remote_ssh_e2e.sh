@@ -56,6 +56,14 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$W/proj/.tplc" "$W/sim" "$W/xdg"
+# Building the Rust runtime-support archive dominates this otherwise small
+# localhost test. Seed the immutable per-user rt cache when present; the
+# content fingerprint directory name makes a mismatched seed harmless (tplcc
+# simply rebuilds the correct entry).
+if [ -d "$HOME/.cache/tplc/rt" ]; then
+    mkdir -p "$W/xdg/tplc"
+    cp -a "$HOME/.cache/tplc/rt" "$W/xdg/tplc/" 2>/dev/null || true
+fi
 cat > "$W/proj/.tplc/project.json" <<EOF
 {"version":1,"name":"$INSTANCE","sources":[],"imageIn":64,"imageOut":64}
 EOF
@@ -138,6 +146,26 @@ UUID=$(printf '%s\n' "$DEPLOY_OUT" | sed -n 's/.*uuid \([0-9a-f]\{32\}\).*/\1/p'
 "$TPLC" ctl "$CTL" prog | grep -q 'Main' || { echo "FAIL remote program not visible through tunnel"; "$TPLC" ctl "$CTL" prog; exit 1; }
 echo "PASS ordinary ctl deploy/prepare/start traverses SSH tunnel"
 
+# Resolve/read the internal program variable through the forwarded ctl tunnel.
+# This is the state-continuity oracle: %I/%Q image bytes alone would not prove
+# freeze/resume of the program blob because the same POSIX shm image is reused.
+read_cnt() {
+    local res off size hex
+    res=$("$TPLC" ctl "$CTL" resolve cnt 2>/dev/null) || return 1
+    off=$(printf '%s\n' "$res" | sed -n 's/.* off \([0-9][0-9]*\).*/\1/p' | head -1)
+    size=$(printf '%s\n' "$res" | sed -n 's/.* size \([0-9][0-9]*\).*/\1/p' | head -1)
+    case "$off" in ''|*[!0-9]*) return 1 ;; esac
+    case "$size" in ''|*[!0-9]*) return 1 ;; esac
+    hex=$("$TPLC" ctl "$CTL" dbg-read "$off" "$size" 2>/dev/null \
+        | awk -v n="$size" 'NR==1 { for (i = 2; i <= n + 1 && i <= NF; i++) printf $i }')
+    [ -n "$hex" ] || return 1
+    python3 -c 'import sys; b=bytes.fromhex(sys.argv[1]); print(int.from_bytes(b, "little", signed=True))' "$hex"
+}
+
+sleep 1
+read_cnt > "$W/cnt.before" || { echo "FAIL cannot read cnt before replacement"; exit 1; }
+[ "$(cat "$W/cnt.before")" -gt 0 ] || { echo "FAIL cnt is not scanning before replacement"; exit 1; }
+
 # Force only the metadata fingerprint stale; the byte-identical artifact/lib
 # bundle are already cached.  The update must still freeze, stop, replace and
 # health-check the process because runtime identity is metadata-driven.
@@ -167,6 +195,10 @@ print("PASS freeze/resume runtime replacement")
 ws.s.close()
 PY
 [ $? -eq 0 ] || { echo "FAIL runtime replacement phase"; cat "$W/serve.log"; [ -f "$W/deploy2.json" ] && cat "$W/deploy2.json"; exit 1; }
+read_cnt > "$W/cnt.after" || { echo "FAIL cannot read cnt after replacement"; exit 1; }
+[ "$(cat "$W/cnt.after")" -ge "$(cat "$W/cnt.before")" ] \
+    || { echo "FAIL freeze/resume state regressed (before=$(cat "$W/cnt.before") after=$(cat "$W/cnt.after"))"; exit 1; }
+echo "PASS freeze/resume preserved internal program state"
 
 # Negative replacement proof: make the NEXT artifact distinct (and unique to
 # this test process), corrupt only that newly uploaded immutable artifact in
@@ -174,7 +206,7 @@ PY
 # the predecessor.  The corruption is a test-controlled fault injection into a
 # file this test caused to be created; cleanup removes only that file.
 ARTOLD=$(cat "$W/artifact2")
-LCACHE="$W/xdg/tplc/remote/artifacts"
+LCACHE="$W/proj/.tplc/cache/remote/artifacts"
 ls "$LCACHE"/*.tplx 2>/dev/null | sed 's|.*/||' | sort -u > "$W/localartifacts.before" || true
 sed -i 's/^runtime_core=.*/runtime_core=test-stale-core-2/' "$STATE"
 (
@@ -208,6 +240,10 @@ sed -i 's/^runtime_core=.*/runtime_core=test-stale-core-2/' "$STATE"
                 if [ "$n" -eq 0 ]; then
                     printf '%s' "$rf" > "$W/corrupted.path"
                     printf '%s %s\n' "$(date +%s%N)" "$target" >> "$W/corrupt.events"
+                    # The orchestrator may roll back long before the watcher's
+                    # timeout expires; publish proof of injection immediately,
+                    # not only in the final count write after the loop.
+                    printf '1' > "$W/corrupt.count"
                 fi
                 n=$((n + 1))
             fi
@@ -217,16 +253,17 @@ sed -i 's/^runtime_core=.*/runtime_core=test-stale-core-2/' "$STATE"
     printf '%s' "$n" > "$W/corrupt.count"
 ) &
 WATCHPID=$!
-python3 - "$PORT" "$W" "$INSTANCE" <<'PYINNER'
+INCSALT=$(( ($(date +%s%N 2>/dev/null || echo 0) + $$) % 2000000000 ))
+python3 - "$PORT" "$W" "$INCSALT" <<'PYINNER'
 import sys
 sys.path.insert(0, "tests/serve")
 from ws_client import WS
-port, w, instance = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+port, w, inc = int(sys.argv[1]), sys.argv[2], int(sys.argv[3])
 # Source identity changes the embedded generation and therefore produces a
-# new artifact distinct from the predecessor; the instance-derived constant
-# makes it unique across repeated test runs so the corrupt-injection watcher
+# new artifact distinct from the predecessor; the per-run salt makes it
+# unique across repeated test runs so the corrupt-injection watcher
 # cannot hit a pre-existing cache entry.
-inc = 17 + (sum(instance.encode()) % 83)
+inc = max(2, inc)
 src = f"PROGRAM Main\nVAR\n  cnt : INT;\nEND_VAR\ncnt := cnt + {inc};\nEND_PROGRAM\n"
 files = [{"name": "main.st", "content": src}]
 ws = WS(port)
@@ -249,8 +286,12 @@ wait "$WATCHPID" 2>/dev/null || true
 [ "$PYRC" -eq 0 ] || { echo "FAIL rollback injection phase"; cat "$W/serve.log"; [ -f "$W/rollback.err" ] && cat "$W/rollback.err"; exit 1; }
 [ -f "$W/corrupted.path" ] || { echo "FAIL test fault injection did not corrupt the successor artifact"; exit 1; }
 [ "$(cat "$W/corrupt.count" 2>/dev/null || echo 0)" -gt 0 ] || { echo "FAIL successor artifact corruption count is zero"; exit 1; }
+read_cnt > "$W/cnt.rollback" || { echo "FAIL cannot read cnt after rollback"; exit 1; }
+[ "$(cat "$W/cnt.rollback")" -ge "$(cat "$W/cnt.after")" ] \
+    || { echo "FAIL rollback did not resume predecessor state (after=$(cat "$W/cnt.after") rollback=$(cat "$W/cnt.rollback"))"; exit 1; }
 rm -f "$(cat "$W/corrupted.path")"
 echo "PASS successor artifact fault injection was applied"
+echo "PASS rollback resumed predecessor program state"
 
 if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1 && [ -f "$UNIT" ]; then
     ACTIVE=$(systemctl --user is-active "tplc-$INSTANCE.service" 2>/dev/null || true)
@@ -289,4 +330,4 @@ fi
 [ -z "$LEAKED" ] || { echo "FAIL ssh tunnel leaked after serve shutdown"; echo "$LEAKED"; exit 1; }
 echo "PASS ssh tunnel exits with serve"
 
-echo "== 9 pass, 0 fail"
+echo "== 11 pass, 0 fail"

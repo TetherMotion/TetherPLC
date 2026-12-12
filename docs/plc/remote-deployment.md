@@ -157,8 +157,9 @@ When a runtime/compiler/image/artifact update is required:
    bundle including the dynamic loader, and upload only missing immutable
    artifacts/bundles;
 4. install/refresh the user service when systemd is available;
-5. freeze live program state through the forwarded ctl socket;
-6. stage the freeze path in `run/<name>.resume`;
+5. freeze live program state through the forwarded ctl socket and copy that
+   freeze to an immutable rollback snapshot the successor cannot rewrite;
+6. stage the original freeze path in `run/<name>.resume`;
 7. atomically switch the desired metadata — artifact, matching library
    closure, compiler/runtime identity, image sizing — stop the predecessor,
    and start the successor;
@@ -166,8 +167,8 @@ When a runtime/compiler/image/artifact update is required:
    with `--resume-required`;
 9. wait for ctl health. If the successor never becomes healthy, the orchestrator
    attempts to restore the previous immutable artifact with its recorded
-   library closure using the same freeze point and reports the rollback result
-   explicitly.
+   library closure using the preserved rollback snapshot and reports the
+   rollback result explicitly.
 
 The exact-once file is important: after the successor has resumed and advanced
 state, a later crash restart must boot the current boot generation rather than
@@ -252,6 +253,10 @@ remains `tplc ctl` against the forwarded socket.
 - Connect/disconnect/runtime-update operations are serialized inside one
   `tplc serve` process. Independent serve processes or operators can still
   race the same remote instance and must be avoided by site practice.
+- Immutable artifact/library caches are not garbage-collected automatically
+  yet: shared content addressing makes deletion unsafe without cross-instance
+  reference tracking. Operators can prune unreferenced hashes manually after
+  confirming no instance metadata still names them.
 - Cross-architecture deployment, password authentication, privileged raw-NIC
   provisioning, and remote package signing policy configuration are outside
   the current automatic scope.
@@ -264,8 +269,11 @@ Focused automated coverage:
   shell-script syntax, systemd-unit invariants;
 - `tests/serve/remote_ssh_e2e.sh`: passwordless localhost SSH install,
   fingerprinted no-op deploy, ctl package deploy through the tunnel,
-  freeze/resume process replacement, and systemd crash restart. The test exits
-  77 when localhost SSH or the toolchain is unavailable;
+  freeze/resume process replacement with internal program-state continuity
+  proven through the tunneled debug channel, induced successor-artifact
+  failure with predecessor rollback from the preserved freeze snapshot,
+  systemd crash restart, and ssh tunnel cleanup on serve shutdown. The test
+  exits 77 when localhost SSH or the toolchain is unavailable;
 - WebUI `remote-deploy.test.ts`: connect → compile → runtime update → ctl
   deploy ordering, and reuse of an already-active backend target.
 

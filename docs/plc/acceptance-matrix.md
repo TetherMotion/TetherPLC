@@ -133,8 +133,9 @@ serve/run/dev boot packages into the same universal runtime.
 | crash supervision when `systemd --user` exists; explicit `nohup` fallback reporting otherwise | `serve_remote_ssh_e2e` SIGKILL → service restart assertion; agent probe exposes `supervisor`/`linger` | green on systemd localhost; non-systemd path manual/fallback-only |
 | WebUI automatic ordering: connect before build, remote runtime update before program deploy, active manual target reuse | `TetherWebUI/src/plc/ide/remote-deploy.test.ts` | green |
 | input validation and shell/agent invariants | `serve::remote` cargo unit tests (`ldd`, probe, target validation, `sh -n`, systemd keys) | green |
-| successor-failure rollback to predecessor freeze point | implementation reports rollback outcome; no automated induced-successor-failure proof yet | **partial — open evidence gap** |
+| successor-failure rollback to predecessor freeze point | `serve_remote_ssh_e2e` corrupts only the newly uploaded successor artifact before exec; replacement must fail, restore the predecessor, keep ctl healthy, and resume internal program state from the freeze point | green on localhost Linux/systemd host |
 | heterogeneous host field trial (non-local network, non-systemd init, raw EtherCAT privilege model, architecture matrix) | not yet covered | open — localhost e2e is transport/orchestration evidence, not field evidence |
+| safe cross-instance garbage collection of immutable remote artifact/library caches | not implemented; manual pruning only | open — caches are correct-by-immutability but can grow |
 
 ## Pending chapters (not yet implemented — spec exists)
 
@@ -155,6 +156,7 @@ the no-`dlopen` target state and its open items.
    reservations documented in `error-code-coverage.md`.
 4. Multi-tenant/cross-instance interference not load-tested
    (threat signoff marks it partial — v1 non-goal).
-5. Remote SSH successor-failure rollback and heterogeneous-host
-   behavior are not yet proven by automated negative/field tests;
-   localhost systemd evidence is green (see Remote SSH deployment).
+5. Remote SSH heterogeneous-host behavior is not yet proven by field
+   tests (non-local network, non-systemd init, raw EtherCAT privilege
+   model); localhost negative rollback and systemd evidence are green
+   (see Remote SSH deployment).

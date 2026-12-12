@@ -26,7 +26,6 @@ pub(crate) fn encode_src_frame(files: &[(String, Vec<u8>)]) -> Vec<u8> {
 /// browser.
 pub(crate) struct CompileArtifacts {
     pub envelope: serde_json::Value,
-    pub package: Option<Vec<u8>>,
     pub monolith: Option<Vec<u8>>,
 }
 
@@ -106,7 +105,6 @@ pub(crate) fn compile_files(
                             if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out) {
                                 return CompileArtifacts {
                                     envelope: serde_json::json!({"compile": v, "exit": 0}),
-                                    package: None,
                                     monolith: None,
                                 };
                             }
@@ -126,14 +124,12 @@ pub(crate) fn compile_files(
     if files.is_empty() || files.len() > 64 {
         return CompileArtifacts {
             envelope: err_env("bad src frame"),
-            package: None,
             monolith: None,
         };
     }
     let Some(tplcc) = &cfg.tplcc else {
         return CompileArtifacts {
             envelope: err_env("tplcc not found"),
-            package: None,
             monolith: None,
         };
     };
@@ -142,7 +138,6 @@ pub(crate) fn compile_files(
     if std::fs::create_dir_all(&dir).is_err() {
         return CompileArtifacts {
             envelope: err_env("mkdtemp failed"),
-            package: None,
             monolith: None,
         };
     }
@@ -244,10 +239,9 @@ pub(crate) fn compile_files(
         env["compile"] = serde_json::json!({"ok": false, "errors": 1});
     }
     env["exit"] = serde_json::json!(exit_code);
-    let mut package = None;
     let mut monolith = None;
     if build && okv {
-        package = std::fs::read(dir.join("out.tplc")).ok();
+        let package = std::fs::read(dir.join("out.tplc")).ok();
         if opts.monolith {
             monolith = std::fs::read(dir.join("out.tplx")).ok();
         }
@@ -264,7 +258,6 @@ pub(crate) fn compile_files(
     let _ = std::fs::remove_dir_all(&dir);
     CompileArtifacts {
         envelope: env,
-        package,
         monolith,
     }
 }
