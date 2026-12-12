@@ -85,6 +85,27 @@ grep -q "mqtt configured: True" "$WORK/setup.log" \
     && ok "mqtt integration configured (ws config flow)" \
     || bad "mqtt integration configured (ws config flow)"
 
+# the config flow returns create_entry while HA still has the entry
+# only in memory — restarting before .storage flushes silently drops
+# it (seen as missing mqtt entry + dead discovery path).  Wait for
+# the entry to hit the .storage file, then give the save a beat
+# before bouncing.
+mqtt_entry=""
+for i in $(seq 1 30); do
+    sleep 2
+    # ground truth is the .storage file itself — the entries API
+    # reads in-memory state which can be ahead of the flush
+    docker exec ha-e2e-test sh -c \
+        'grep -q "\"domain\": *\"mqtt\"\|\"domain\":\"mqtt\"" /config/.storage/core.config_entries' \
+        2>/dev/null && { mqtt_entry=1; break; }
+done
+if [ -n "$mqtt_entry" ]; then
+    ok "mqtt config entry persisted"
+    sleep 5
+else
+    bad "mqtt config entry persisted"
+fi
+
 # restart so mqtt_statestream picks up the broker
 docker restart ha-e2e-test >/dev/null 2>&1
 for i in $(seq 1 30); do
@@ -94,6 +115,27 @@ for i in $(seq 1 30); do
     [ "$code" = "200" ] && break
 done
 [ "$code" = "200" ] && ok "ha back after restart" || bad "ha back after restart"
+
+# MQTT-discovery readiness gate: the mqtt integration connects and
+# processes retained configs on its own schedule after restart —
+# publish a probe config and wait for the entity before trusting any
+# discovery assertion below.
+docker exec mq-e2e-test mosquitto_pub -h 127.0.0.1 -p "$MQPORT" \
+    -t 'homeassistant/sensor/e2e_probe/config' -r -q 1 \
+    -m '{"name":"Probe","stat_t":"tether/e2e_probe/state","avty_t":"tether/e2e_probe/avail","pl_avail":"ON","pl_not_avail":"OFF","dev":{"ids":["tplc_probe"],"name":"tplc_probe"},"uniq_id":"tplc_probe-probe"}'
+docker exec mq-e2e-test mosquitto_pub -h 127.0.0.1 -p "$MQPORT" \
+    -t 'tether/e2e_probe/avail' -m 'ON' -r -q 1
+probe=""
+for i in $(seq 1 45); do
+    sleep 2
+    ALL=$(curl -s --max-time 5 -H "Authorization: Bearer $TOK" \
+        "http://127.0.0.1:$HAPORT/api/states" 2>/dev/null)
+    # modern HA names MQTT entities <device>_<object> — the probe's
+    # device is tplc_probe, its name Probe -> sensor.tplc_probe_probe
+    echo "$ALL" | grep -q 'tplc_probe' && { probe=1; break; }
+done
+[ -n "$probe" ] && ok "mqtt discovery path live in real HA" \
+    || bad "mqtt discovery path live in real HA"
 
 # ---- REST: discovery scan against the real instance ----
 # right after restart /api/states can return 200 with an empty list while
@@ -201,6 +243,151 @@ else
 fi
 
 echo "== phase 2: $pass pass, $fail fail"
+
+# =============== phase 2b: real-HA MQTT discovery, kinds 8-11 ===============
+# The fake-broker e2e proves OUR json is well-formed; this proves real HA
+# ACCEPTS the discovery configs and that commands published to the cmd
+# topics flow back through the bridge into entity state.  A realtime
+# tether-plc stays up while curl/mosquitto_pub do the poking.
+
+sed -e "s/@MQPORT@/$MQPORT/" \
+    tests/homeassistant/ha_hmi_real.st > "$WORK/ha_hmi_real.st"
+"$TPLCC" build "$WORK/ha_hmi_real.st" \
+    --lib "$WORK/ha_bridge.tplc" \
+    -o "$WORK/ha_hmi_real.tplc" >"$WORK/build_hmi.log" 2>&1 \
+    && ok "hmi-real consumer build" \
+    || { bad "hmi-real consumer build"; cat "$WORK/build_hmi.log"; echo "== $pass pass, $fail fail"; exit 1; }
+
+# realtime plc, not the sim: the bridge's CycleTime/timers need a live
+# clock and the checks below take minutes of wall time
+IMG=/tplc_hahmi_$$
+"$BUILD/tplc-image" create "$IMG" 64 64 >/dev/null 2>&1
+"$BUILD/tether-plc" --image "$IMG" \
+    --package "$WORK/ha_hmi_real.tplc" \
+    --ctl "$WORK/hmi.ctl" >"$WORK/plc_hmi.log" 2>&1 &
+PLC_HMI=$!
+cleanup_hmi() {
+    kill $PLC_HMI 2>/dev/null
+    "$BUILD/tplc-image" unlink "$IMG" >/dev/null 2>&1
+}
+trap 'cleanup_hmi; cleanup' EXIT
+
+ha_state() { curl -s --max-time 5 -H "Authorization: Bearer $TOK" \
+    "http://127.0.0.1:$HAPORT/api/states/$1" 2>/dev/null; }
+# find an entity whose id matches <domain>.*<substr> — modern HA names
+# MQTT entities <device>_<name>, not the bare discovery object_id.
+# prints the entity_id on success.
+find_entity() { # domain substr
+    for i in $(seq 1 45); do
+        ID=$(curl -s --max-time 5 -H "Authorization: Bearer $TOK" \
+            "http://127.0.0.1:$HAPORT/api/states" 2>/dev/null \
+            | grep -o "\"entity_id\":\"$1\.[^\"]*$2[^\"]*\"" \
+            | head -1 | cut -d'"' -f4)
+        [ -n "$ID" ] && { echo "$ID"; return 0; }
+        sleep 2
+    done
+    return 1
+}
+# poll until a jq-less substring match appears in the entity state
+wait_state() { # entity_id substr
+    for i in $(seq 1 20); do
+        B=$(ha_state "$1")
+        echo "$B" | grep -q "$2" && { echo "$B"; return 0; }
+        sleep 1
+    done
+    return 1
+}
+mqpub() { docker exec mq-e2e-test mosquitto_pub \
+    -h 127.0.0.1 -p "$MQPORT" -t "$1" -m "$2" -q 1; }
+
+# give the bridge a moment to connect + publish discovery configs
+sleep 8
+
+# ---- select (e2e_mode) ----
+if EID=$(find_entity select e2e_mode); then
+    ok "real HA: select entity discovered ($EID)"
+    if B=$(wait_state "$EID" '"state":"off"'); then
+        ok "select initial state off"
+    else
+        bad "select initial state off"; ha_state "$EID" | head -c 200
+    fi
+    mqpub 'tether/tplc_hmi/e2e_mode/set' 'manual'
+    if B=$(wait_state "$EID" '"state":"manual"'); then
+        ok "select command roundtrip (set -> state)"
+    else
+        bad "select command roundtrip (set -> state)"; ha_state "$EID" | head -c 200
+    fi
+else
+    bad "real HA: select entity discovered"
+fi
+
+# ---- light (e2e_lamp) ----
+if EID=$(find_entity light e2e_lamp); then
+    ok "real HA: light entity discovered ($EID)"
+    mqpub 'tether/tplc_hmi/e2e_lamp/set' 'ON'
+    if B=$(wait_state "$EID" '"state":"on"'); then
+        ok "light ON command roundtrip"
+    else
+        bad "light ON command roundtrip"; ha_state "$EID" | head -c 200
+    fi
+    mqpub 'tether/tplc_hmi/e2e_lamp/br/set' '65'
+    # bri_scl=100 → HA scales 65 to ~166/255; accept the 16x ballpark
+    if B=$(wait_state "$EID" '"brightness":16'); then
+        ok "light brightness command roundtrip (65% -> ~166)"
+    else
+        bad "light brightness command roundtrip"; ha_state "$EID" | head -c 300
+    fi
+else
+    bad "real HA: light entity discovered"
+fi
+
+# ---- cover (e2e_shutter) ----
+if EID=$(find_entity cover e2e_shutter); then
+    ok "real HA: cover entity discovered ($EID)"
+    mqpub 'tether/tplc_hmi/e2e_shutter/pos/set' '40'
+    if B=$(wait_state "$EID" '"current_position":40'); then
+        ok "cover position command roundtrip"
+    else
+        bad "cover position command roundtrip"; ha_state "$EID" | head -c 300
+    fi
+    mqpub 'tether/tplc_hmi/e2e_shutter/set' 'OPEN'
+    if B=$(wait_state "$EID" '"state":"open"'); then
+        ok "cover OPEN command roundtrip"
+    else
+        bad "cover OPEN command roundtrip"; ha_state "$EID" | head -c 200
+    fi
+else
+    bad "real HA: cover entity discovered"
+fi
+
+# ---- climate (e2e_thermo) ----
+if EID=$(find_entity climate e2e_thermo); then
+    ok "real HA: climate entity discovered ($EID)"
+    if B=$(wait_state "$EID" '"temperature":21'); then
+        ok "climate initial target temp"
+    else
+        bad "climate initial target temp"; ha_state "$EID" | head -c 300
+    fi
+    mqpub 'tether/tplc_hmi/e2e_thermo/tt/set' '22.5'
+    if B=$(wait_state "$EID" '"temperature":22.5'); then
+        ok "climate set_temperature roundtrip"
+    else
+        bad "climate set_temperature roundtrip"; ha_state "$EID" | head -c 300
+    fi
+    mqpub 'tether/tplc_hmi/e2e_thermo/m/set' 'heat'
+    # climate reports hvac mode as the entity state itself, not an
+    # hvac_mode attribute — "state":"heat" is the roundtrip proof
+    if B=$(wait_state "$EID" '"state":"heat"'); then
+        ok "climate hvac_mode roundtrip"
+    else
+        bad "climate hvac_mode roundtrip"; ha_state "$EID" | head -c 300
+    fi
+else
+    bad "real HA: climate entity discovered"
+fi
+
+cleanup_hmi
+echo "== phase 2b: $pass pass, $fail fail"
 
 # =============== phase 3: generated --link api/auto code, runtime ===============
 

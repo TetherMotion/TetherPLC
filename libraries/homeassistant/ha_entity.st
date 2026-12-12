@@ -86,6 +86,7 @@ VAR_INPUT
     MaxV : LREAL;            // number upper bound (kind 3); climate max_temp (kind 11)
     StepV : LREAL;           // number step granularity (kind 3); climate temp_step (kind 11)
     Opts : STRING[127];      // kind 8: select options / kind 11: hvac modes, comma-separated (climate empty -> off,heat,auto)
+    TempUnit : STRING[2];    // kind 11: 'C' or 'F' — HA temperature_unit; empty = system default
     AutoWr : BOOL;           // HA cmd latches into published value
     ForceWr : BOOL;          // TRUE this scan = copy pins unconditionally
     Value : LREAL;           // DESIRED analog value PLC->HA (kinds 0,3,9 bri,10 pos,11 curr temp) — copied on change only, so HA-side commands are not overwritten
@@ -154,6 +155,7 @@ END_VAR
     br.CHAN[1].MaxV := MaxV;
     br.CHAN[1].StepV := StepV;
     br.CHAN[1].Opts := Opts;
+    br.CHAN[1].TempUnit := TempUnit;
     br.CHAN[1].AutoWr := AutoWr;
     // ---- run the bridge ----
     br.Execute := Execute;

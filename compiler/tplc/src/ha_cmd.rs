@@ -37,6 +37,8 @@ COMMON OPTIONS (add):
                               default off,heat,auto)
   --var2 VAR                  kind 11 climate: secondary PLC input for the
                               current temperature (LREAL)
+  --temp-unit C|F             kind 11 climate: HA temperature_unit for the
+                              MQTT discovery payload (default: HA system unit)
 
 ENV:
   TPLC_HA_TOKEN / HA_TOKEN    used when --token is omitted
@@ -195,6 +197,7 @@ struct AddOpts {
     opts: Option<String>,
     modes: Option<String>,
     var2: Option<String>,
+    temp_unit: Option<String>,
 }
 
 fn add(args: &[String]) -> i32 {
@@ -226,6 +229,7 @@ fn add(args: &[String]) -> i32 {
         opts: None,
         modes: None,
         var2: None,
+        temp_unit: None,
     };
     let mut i = 0;
     while i < args.len() {
@@ -275,6 +279,7 @@ fn add(args: &[String]) -> i32 {
             "--opts" => o.opts = Some(val(&mut i)),
             "--modes" => o.modes = Some(val(&mut i)),
             "--var2" => o.var2 = Some(val(&mut i)),
+            "--temp-unit" => o.temp_unit = Some(val(&mut i)),
             "--out" => o.out = Some(val(&mut i)),
             "--json" => o.json = true,
             "--name-fb" => o.fb_name = val(&mut i),
@@ -463,6 +468,74 @@ fn add(args: &[String]) -> i32 {
                 b.var2 = crate::ha::pin_name(v);
                 b.ty2 = "LREAL".into();
             }
+        }
+        if let Some(v) = &o.temp_unit {
+            if b.kind == 11 {
+                let u = v.trim().to_ascii_uppercase();
+                if u == "C" || u == "F" {
+                    b.temp_unit = u;
+                } else {
+                    eprintln!("tplc ha add: --temp-unit must be C or F, got `{v}`");
+                    return 2;
+                }
+            }
+        }
+    }
+
+    // Reject configs HA would silently drop: a select with no options
+    // and climate modes that are not real HVACMode values.
+    const HVAC_MODES: [&str; 8] = [
+        "off",
+        "heat",
+        "cool",
+        "heat_cool",
+        "auto",
+        "fan_only",
+        "dry",
+        "emergency_heat",
+    ];
+    for b in bindings.iter_mut() {
+        if b.kind == 8 && b.opts.trim().is_empty() {
+            eprintln!(
+                "tplc ha add: kind 8 (select) binding `{}` needs --opts a,b,c",
+                b.obj_id
+            );
+            return 2;
+        }
+        if b.kind == 8 {
+            for opt in b.opts.split(',') {
+                if opt.trim().is_empty() {
+                    eprintln!(
+                        "tplc ha add: --opts for `{}` has an empty option",
+                        b.obj_id
+                    );
+                    return 2;
+                }
+            }
+        }
+        if b.kind == 11 && !b.opts.trim().is_empty() {
+            let mut modes = Vec::new();
+            for m in b.opts.split(',') {
+                let m = m.trim().to_ascii_lowercase();
+                if !HVAC_MODES.contains(&m.as_str()) {
+                    eprintln!(
+                        "tplc ha add: `{}` mode `{m}` is not a valid HVAC mode \
+                         (off, heat, cool, heat_cool, auto, fan_only, dry, \
+                         emergency_heat) — HA would reject the whole config",
+                        b.obj_id
+                    );
+                    return 2;
+                }
+                modes.push(m);
+            }
+            b.opts = modes.join(",");
+        }
+        if b.kind == 3 && !(b.max > b.min) {
+            eprintln!(
+                "tplc ha add: warning: number `{}` has no min/max — \
+                 HA will not clamp its range",
+                b.obj_id
+            );
         }
     }
 

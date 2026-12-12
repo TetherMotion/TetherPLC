@@ -480,7 +480,10 @@ The WebUI has a dedicated **Configure → Home Assistant** tab. It
 supports multiple named HA instances as top-level instance tabs; below
 the selected instance are **inputs**, **outputs**, and **connection**
 sub-tabs. Inputs can create a new HA-controlled entity definition —
-typically a **switch**, plus number/text/button/event — either straight
+**switch** (the default dashboard-switch case), **select** (dropdown,
+needs `--opts`/options), **light** (dimmer + on/off), **cover**
+(position), **climate** (target temp + hvac modes + optional
+`temperature_unit`), plus number/text/button/event — either straight
 into the target POU's FBD network or into an instance-scoped catalog
 for later **+ FBD** insertion. The same sub-tab scans HA and imports
 existing entities as PLC inputs. Outputs cover the two PLC→HA shapes:
@@ -495,11 +498,24 @@ as MQTT-over-WebSocket aliases, including an upgrade path such as
 for inserting entities into the current FBD network and links back to
 the HA tab for configuration.
 
-Import (HA → PLC) uses Home Assistant's `mqtt_statestream` integration
-(statestream topic `homeassistant/<domain>/<object>/state`); export
-(PLC → HA) is the existing MQTT discovery path. `https://` discovery
+Import (HA → PLC, channel kind 7) uses Home Assistant's
+`mqtt_statestream` integration — it is **not** enabled by default, so
+add this to the HA `configuration.yaml` and restart or imports receive
+nothing:
+
+```yaml
+mqtt_statestream:
+  base_topic: homeassistant
+```
+
+Export (PLC → HA) is the existing MQTT discovery path; disabling or
+renaming a channel retracts its retained discovery config so HA drops
+the entity. `https://` discovery
 URLs need `curl` on PATH; plain `http://` is built in (HA's default LAN
-setup).
+setup). Each `FB_HaBridge` carries at most 16 channels and the
+discovery JSON is capped near 500 bytes — over-long option/mode lists
+are truncated at a comma boundary rather than producing malformed
+config.
 
 **Transports.** MQTT is the default runtime path, but every binding can
 also run over HA's REST/WebSocket API instead — or both at once:

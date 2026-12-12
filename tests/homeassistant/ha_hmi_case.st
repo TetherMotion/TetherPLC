@@ -25,6 +25,8 @@ PROGRAM ha_hmi_case
 VAR
     br : FB_HaBridge;
     st : INT;
+    dcnt : UDINT;
+    disarm : BOOL;
     mask AT %QD0 : UDINT;
     l2, l3, l4, l5, l6, l7, l8, l9, l10, l11 : BOOL;
 END_VAR
@@ -56,7 +58,7 @@ END_VAR
         // ch1 select (both, AutoWr)
         br.CHAN[1].En := TRUE;  br.CHAN[1].Kind := 8;
         br.CHAN[1].ObjId := 'mode_sel';
-        br.CHAN[1].Name := 'Mode select';
+        br.CHAN[1].Name := 'Mode "sel" \ unit'; // exercises JSON escaping
         br.CHAN[1].Opts := 'off,auto,manual';
         br.CHAN[1].AutoWr := TRUE;
         br.CHAN[1].Txt := 'off';
@@ -87,6 +89,7 @@ END_VAR
         br.CHAN[5].MinV := 5.0; br.CHAN[5].MaxV := 35.0;
         br.CHAN[5].StepV := 0.5;
         br.CHAN[5].AutoWr := TRUE;
+        br.CHAN[5].TempUnit := 'C';
         br.CHAN[5].Value := 19.5;
         br.CHAN[5].Value2 := 21.0;
         br.CHAN[5].Txt := 'off';
@@ -94,6 +97,14 @@ END_VAR
     END_IF;
 
     br();
+
+    // disable the cover channel once its checks have latched — the
+    // bridge must retract its retained discovery config with an empty
+    // publish (broker log assertion in ha_hmi_io.sh)
+    IF l7 AND l8 AND NOT disarm THEN
+        disarm := TRUE;
+        br.CHAN[4].En := FALSE;
+    END_IF;
 
     IF st = 1 THEN
         IF br.Connected THEN

@@ -109,6 +109,11 @@ pub struct HaBinding {
     /// Kind 8 select options / kind 11 hvac modes, comma-separated.
     #[serde(default)]
     pub opts: String,
+    /// Kind 11 climate: HA `temperature_unit` — 'C' or 'F'; empty =
+    /// HA system default.  MQTT discovery only (REST entities adopt
+    /// the unit of the entity they address).
+    #[serde(default)]
+    pub temp_unit: String,
     /// Optional secondary PLC variable — kind 11 climate: the current
     /// temperature input (always plc_to_ha regardless of the primary
     /// direction; the target temperature is the primary `var`).
@@ -581,6 +586,7 @@ pub fn import_binding(e: &HaEntity, var: Option<&str>) -> HaBinding {
         precision: e.precision.unwrap_or(-1),
         direction: "ha_to_plc".into(),
         opts: String::new(),
+        temp_unit: String::new(),
         var2: String::new(),
         ty2: String::new(),
     }
@@ -618,6 +624,7 @@ pub fn export_binding(e: &HaEntity, var: Option<&str>) -> Result<HaBinding, Stri
         precision: e.precision.unwrap_or(-1),
         direction: direction_for_kind(e.kind).into(),
         opts: truncate(e.options.as_deref().unwrap_or(""), 127),
+        temp_unit: String::new(),
         var2: String::new(),
         ty2: String::new(),
     })
@@ -695,6 +702,7 @@ pub fn signal_binding(
         precision: precision.unwrap_or(-1),
         direction: direction_for_kind(kind).into(),
         opts: String::new(),
+        temp_unit: String::new(),
         var2: String::new(),
         ty2: String::new(),
     })
@@ -1015,6 +1023,14 @@ fn render_transport_st(fb_name: &str, bindings: &[HaBinding], broker: &HaBroker)
             if !b.opts.is_empty() {
                 o.push_str(&format!("{ind}{inst}.Opts := {};\n", st_str(&b.opts)));
             }
+            if b.kind == 11 && !b.temp_unit.is_empty() {
+                // FB_HaSync only — the api path adopts the existing
+                // entity's unit and has no temperature_unit concept
+                o.push_str(&format!(
+                    "{ind}{inst}.TempUnit := {};\n",
+                    st_str(&b.temp_unit)
+                ));
+            }
             if b.kind == 11 {
                 let modes = if b.opts.is_empty() {
                     "off,heat,auto"
@@ -1268,6 +1284,9 @@ pub fn render_st(fb_name: &str, bindings: &[HaBinding], broker: &HaBroker) -> St
         }
         if !b.opts.is_empty() {
             o.push_str(&format!("{p}.Opts := {};\n", st_str(&b.opts)));
+        }
+        if b.kind == 11 && !b.temp_unit.is_empty() {
+            o.push_str(&format!("{p}.TempUnit := {};\n", st_str(&b.temp_unit)));
         }
         if b.min != 0.0 || b.max != 0.0 {
             o.push_str(&format!("{p}.MinV := {};\n", fmt_real(b.min)));

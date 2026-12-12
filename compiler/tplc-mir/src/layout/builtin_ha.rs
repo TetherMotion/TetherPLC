@@ -96,6 +96,10 @@ pub(super) fn arm_fb_ha_api(off: u64, m: &mut Members) -> u64 {
     push(&mut off, "__wsid", dint());
     push(&mut off, "__consumed", udint());
     push(&mut off, "__frag", udint());
+    /* OUTVALUE2 (appended): climate target temperature parsed from
+    attributes.temperature — the state string itself is the hvac mode,
+    so OUTVALUE cannot carry it. */
+    push(&mut off, "OUTVALUE2", Type::Real { bits: 64 });
     off
 }
 
@@ -148,6 +152,7 @@ mod tests {
         assert_eq!(off("__wsid"), 5744);
         assert_eq!(off("__consumed"), 5748);
         assert_eq!(off("__frag"), 5752);
-        assert_eq!(end, 5756);
+        assert_eq!(off("OUTVALUE2"), 5760);
+        assert_eq!(end, 5768);
     }
 }

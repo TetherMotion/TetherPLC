@@ -54,6 +54,7 @@ const HA_WSSTATE: usize = 5740;
 const HA_WSID: usize = 5744;
 #[allow(dead_code)]
 const HA_FRAG: usize = 5752;
+const HA_OUTVALUE2: usize = 5760; // climate attributes.temperature
 
 const RESP_CAP: usize = 2048;
 const REQ_CAP: usize = 1024;
@@ -319,6 +320,26 @@ unsafe fn extract_state(this: *mut u8, start: usize, len: usize) {
         onoff = lower(valbuf[0]) == b'l'; // locked
     }
     wb(this.add(HA_OUTBVAL), onoff);
+    // climate target temperature: the state string is the hvac mode,
+    // so the number lives in attributes.temperature.  Scoped to the
+    // attributes object; absent -> 0 (pin unused for other kinds).
+    (this.add(HA_OUTVALUE2) as *mut f64).write_unaligned(0.0);
+    let apos = find_bytes(buf, len, b"\"attributes\"", 0);
+    if apos >= 0 {
+        let mut tbuf = [0u8; 32];
+        let tn = json_field_scoped(
+            buf,
+            len,
+            b"temperature",
+            tbuf.as_mut_ptr(),
+            31,
+            apos as usize,
+        );
+        if tn > 0 {
+            let f = parse_f64(tbuf.as_ptr(), tn as usize);
+            (this.add(HA_OUTVALUE2) as *mut f64).write_unaligned(f);
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -388,7 +409,20 @@ unsafe fn ha_body(this: *mut u8, op: i32, out: *mut u8, cap: usize) -> usize {
                 let slice = core::slice::from_raw_parts(t.as_ptr(), n);
                 cat(out, &mut len, cap, slice);
             }
-            cat(out, &mut len, cap, b"\"}");
+            cat(out, &mut len, cap, b"\"");
+            /* ATTRS doubles as the service-data fragment on op 2 —
+            control entities need parameters (select option, light
+            brightness_pct, cover position, climate temperature), and
+            the pin already carries a ready `"k":v,...` fragment. */
+            let an = slen(this, HA_ATTRS, 255);
+            if an > 0 {
+                cat(out, &mut len, cap, b",");
+                let mut t = [0u8; 256];
+                crate::sunits_to_bytes(this, HA_ATTRS + 2, t.as_mut_ptr(), an);
+                let slice = core::slice::from_raw_parts(t.as_ptr(), an);
+                cat(out, &mut len, cap, slice);
+            }
+            cat(out, &mut len, cap, b"}");
         }
         3 => {
             cat(out, &mut len, cap, b"{\"state\":");
@@ -810,6 +844,24 @@ unsafe fn ws_event(this: *mut u8, payload: *const u8, plen: usize) {
             onoff = lower(st[0]) == b'l';
         }
         wb(this.add(HA_OUTBVAL), onoff);
+        // same attributes.temperature mirror as the REST read path
+        (this.add(HA_OUTVALUE2) as *mut f64).write_unaligned(0.0);
+        let apos = find_bytes(payload, plen, b"\"attributes\"", ns);
+        if apos >= 0 {
+            let mut tbuf = [0u8; 32];
+            let tn = json_field_scoped(
+                payload,
+                plen,
+                b"temperature",
+                tbuf.as_mut_ptr(),
+                31,
+                apos as usize,
+            );
+            if tn > 0 {
+                let f = parse_f64(tbuf.as_ptr(), tn as usize);
+                (this.add(HA_OUTVALUE2) as *mut f64).write_unaligned(f);
+            }
+        }
     }
 }
 

@@ -60,6 +60,14 @@
 //                             empty -> off,heat,auto; MinV/MaxV ->
 //                             min/max_temp, StepV -> temp_step
 //
+// CONFIGURE ONCE: write Kind/ObjId/Opts/En etc. under an `IF NOT init`
+// guard (or VAR initial values).  The live fields — Txt, Value,
+// Value2, BVal — are OWNED by the bridge while it runs: AutoWr
+// command writes and user process writes both land there, and the
+// state publisher diffs them every scan.  Re-assigning them every
+// cycle silently stomps received commands (the generated ST from
+// `tplc ha add` / the WebUI wizard already does this correctly).
+//
 // Topics:  state  tether/<Dev>/<ObjId>/state
 //          cmd    tether/<Dev>/<ObjId>/set
 //          avail  tether/<Dev>/avail   (retained ON/OFF)
@@ -280,8 +288,36 @@ END_VAR
     F_HaTop := t;
 END_FUNCTION
 
+// escape a string for embedding in a JSON "..." literal — returns
+// the quoted, escaped form.  STRING[260] out for STRING[127] in covers
+// the all-quotes worst case (127*2+2 = 256).
+FUNCTION F_HaJsonStr : STRING[260]
+VAR_INPUT
+    s : STRING[127];
+END_VAR
+VAR
+    i : DINT;
+    c : STRING[1];
+    o : STRING[260];
+END_VAR
+    o := '"';
+    FOR i := 1 TO LEN(s) DO
+        c := MID(s, 1, i);
+        IF c = '"' THEN
+            o := CONCAT(o, '\"');
+        ELSIF c = '\' THEN
+            o := CONCAT(o, '\\');
+        ELSE
+            o := CONCAT(o, c);
+        END_IF;
+    END_FOR;
+    o := CONCAT(o, '"');
+    F_HaJsonStr := o;
+END_FUNCTION
+
 // comma-separated list -> JSON array literal: 'a, b,c' -> '["a","b","c"]'
-// (tokens are space-trimmed, empty tokens dropped)
+// (tokens are space-trimmed, empty tokens dropped, JSON-escaped;
+// options that would overflow the output cap are dropped whole)
 FUNCTION F_HaJsonList : STRING[255]
 VAR_INPUT
     csv : STRING[127]; // comma-separated tokens — 'off,heat,auto'
@@ -291,6 +327,7 @@ VAR
     n : DINT;
     c : STRING[1];
     tok : STRING[63];
+    etok : STRING[260];
     o : STRING[255];
     first : BOOL;
 END_VAR
@@ -312,11 +349,12 @@ END_VAR
                 tok := LEFT(tok, LEN(tok) - 1);
             END_WHILE;
             IF LEN(tok) > 0 THEN
-                IF NOT first THEN o := CONCAT(o, ','); END_IF;
-                o := CONCAT(o, '"');
-                o := CONCAT(o, tok);
-                o := CONCAT(o, '"');
-                first := FALSE;
+                etok := F_HaJsonStr(tok);
+                IF LEN(o) + LEN(etok) + 2 < 253 THEN
+                    IF NOT first THEN o := CONCAT(o, ','); END_IF;
+                    o := CONCAT(o, etok);
+                    first := FALSE;
+                END_IF;
             END_IF;
             tok := '';
         ELSE
@@ -397,6 +435,8 @@ TYPE ST_HaChan : STRUCT
     StepV : LREAL;
     Opts : STRING[127];  // kind 8: select options, kind 11: hvac modes
                          // (comma-separated; climate empty -> off,heat,auto)
+    TempUnit : STRING[2]; // kind 11: 'C' or 'F' — HA temperature_unit;
+                          // empty = HA system default
     AutoWr : BOOL;       // latch command value into published value
     Value : LREAL;       // published analog value (kinds 0,3,9 bri,10 pos,11 curr temp)
     Value2 : LREAL;      // kind 11: target temperature
@@ -478,6 +518,13 @@ VAR
     rs : STRING[24];
     subT : STRING[127];   // secondary subscribe topic (multi-topic kinds)
     optT : STRING[127];   // effective options (climate default applied)
+    compT : STRING[15];   // discovery component name (sensor/light/...)
+    wantT : STRING[127];  // would-be config topic this scan
+    optB : STRING[127];   // size-bounded option list for ops/modes JSON
+    uq : STRING[64];      // dev-object uniq_id payload
+    lp : DINT;            // last-comma scan for option truncation
+    pp : DINT;
+    skipDisc : BOOL;      // discovery JSON can't be made valid — give up
     asp : DINT;           // aspect index: matched topic / publish loop
     okA : BOOL;
     okB : BOOL;
@@ -487,6 +534,7 @@ VAR
     pubGo : ARRAY[1..3] OF BOOL;
     subOk : ARRAY[1..16] OF BOOL;
     discOk : ARRAY[1..16] OF BOOL;
+    cfgPub : ARRAY[1..16] OF STRING[127]; // last discovery config topic published
     lastInit : ARRAY[1..16] OF BOOL;
     lastV : ARRAY[1..16] OF LREAL;
     lastV2 : ARRAY[1..16] OF LREAL;
@@ -622,6 +670,49 @@ END_VAR
     END_IF;
     // ---- per-channel: topics, discovery, subscribe, publish ----
     FOR i := 1 TO 16 DO
+        // ---- discovery retraction ----
+        // A disabled channel or a moved config topic (ObjId/Kind/Dev
+        // rename) must publish an EMPTY retained payload on the old
+        // config topic — otherwise HA keeps the orphan entity
+        // forever (retained configs outlive the publisher).
+        wantT := '';
+        IF CHAN[i].En AND (LEN(CHAN[i].ObjId) > 0 OR LEN(CHAN[i].Topic) > 0)
+           AND (CHAN[i].Kind <= 5 OR CHAN[i].Kind >= 8) THEN
+            compT := '';
+            CASE CHAN[i].Kind OF
+                0: compT := 'sensor';
+                1: compT := 'binary_sensor';
+                2: compT := 'switch';
+                3: compT := 'number';
+                4: compT := 'button';
+                5: compT := 'text';
+                8: compT := 'select';
+                9: compT := 'light';
+                10: compT := 'cover';
+                11: compT := 'climate';
+            END_CASE;
+            IF LEN(compT) > 0 THEN
+                objT := CHAN[i].ObjId;
+                wantT := CONCAT('homeassistant/', compT);
+                wantT := CONCAT(wantT, '/');
+                wantT := CONCAT(wantT, devT);
+                wantT := CONCAT(wantT, '/');
+                wantT := CONCAT(wantT, objT);
+                wantT := CONCAT(wantT, '/config');
+            END_IF;
+        END_IF;
+        IF LEN(cfgPub[i]) > 0 AND wantT <> cfgPub[i] THEN
+            ch.OP := 4;
+            ch.HANDLE := Hdl;
+            ch.TOPIC := cfgPub[i];
+            ch.PAYLOAD := '';
+            ch.QOS := 0;
+            ch.FLG_RETAIN := 1;
+            ch();
+            cfgPub[i] := '';
+            discOk[i] := FALSE;
+            subOk[i] := FALSE;
+        END_IF;
         IF CHAN[i].En AND (LEN(CHAN[i].ObjId) > 0 OR LEN(CHAN[i].Topic) > 0) THEN
             objT := CHAN[i].ObjId;
             statT := F_HaTop(devT, objT, '/state');
@@ -689,55 +780,83 @@ END_VAR
                 nmT := CHAN[i].Name;
                 untT := CHAN[i].Unit;
                 clsT := CHAN[i].DevCls;
-                j := '{"name":"';
-                j := CONCAT(j, nmT);
-                j := CONCAT(j, '"');
+                skipDisc := FALSE;
+                j := '{"name":';
+                j := CONCAT(j, F_HaJsonStr(nmT));
                 CASE CHAN[i].Kind OF
                     0, 1, 2, 3, 5, 8, 9:
-                        j := CONCAT(j, ',"stat_t":"');
-                        j := CONCAT(j, statT);
-                        j := CONCAT(j, '"');
+                        j := CONCAT(j, ',"stat_t":');
+                        j := CONCAT(j, F_HaJsonStr(statT));
                     ELSE
                 END_CASE;
                 IF (CHAN[i].Kind >= 2 AND CHAN[i].Kind <= 5)
                    OR CHAN[i].Kind = 8 OR CHAN[i].Kind = 9
                    OR CHAN[i].Kind = 10 THEN
-                    j := CONCAT(j, ',"cmd_t":"');
-                    j := CONCAT(j, cmdT);
-                    j := CONCAT(j, '"');
+                    j := CONCAT(j, ',"cmd_t":');
+                    j := CONCAT(j, F_HaJsonStr(cmdT));
                 END_IF;
                 // ---- kind-specific topics/config ----
                 IF CHAN[i].Kind = 8 THEN
-                    j := CONCAT(j, ',"ops":');
-                    j := CONCAT(j, F_HaJsonList(optT));
+                    // bound the option list to the payload cap —
+                    // drop trailing options at a comma boundary rather
+                    // than lose the whole entity to the size skip; a
+                    // select with zero options is broken, so skip it
+                    optB := optT;
+                    WHILE LEN(optB) > 0
+                          AND LEN(j) + 2 * LEN(optB) + 16 >= 500 DO
+                        lp := 0;
+                        FOR pp := 1 TO LEN(optB) DO
+                            IF MID(optB, 1, pp) = ',' THEN lp := pp; END_IF;
+                        END_FOR;
+                        IF lp <= 1 THEN optB := '';
+                        ELSE optB := LEFT(optB, lp - 1); END_IF;
+                    END_WHILE;
+                    IF LEN(optB) = 0 THEN
+                        skipDisc := TRUE;
+                    ELSE
+                        j := CONCAT(j, ',"ops":');
+                        j := CONCAT(j, F_HaJsonList(optB));
+                    END_IF;
                 END_IF;
                 IF CHAN[i].Kind = 9 THEN
-                    j := CONCAT(j, ',"bri_stat_t":"');
-                    j := CONCAT(j, F_HaTop(devT, objT, '/br'));
-                    j := CONCAT(j, '","bri_cmd_t":"');
-                    j := CONCAT(j, F_HaTop(devT, objT, '/br/set'));
-                    j := CONCAT(j, '","bri_scl":100');
+                    j := CONCAT(j, ',"bri_stat_t":');
+                    j := CONCAT(j, F_HaJsonStr(F_HaTop(devT, objT, '/br')));
+                    j := CONCAT(j, ',"bri_cmd_t":');
+                    j := CONCAT(j, F_HaJsonStr(F_HaTop(devT, objT, '/br/set')));
+                    j := CONCAT(j, ',"bri_scl":100');
                 END_IF;
                 IF CHAN[i].Kind = 10 THEN
-                    j := CONCAT(j, ',"pos_t":"');
-                    j := CONCAT(j, F_HaTop(devT, objT, '/pos'));
-                    j := CONCAT(j, '","set_pos_t":"');
-                    j := CONCAT(j, F_HaTop(devT, objT, '/pos/set'));
-                    j := CONCAT(j, '"');
+                    j := CONCAT(j, ',"pos_t":');
+                    j := CONCAT(j, F_HaJsonStr(F_HaTop(devT, objT, '/pos')));
+                    j := CONCAT(j, ',"set_pos_t":');
+                    j := CONCAT(j, F_HaJsonStr(F_HaTop(devT, objT, '/pos/set')));
                 END_IF;
                 IF CHAN[i].Kind = 11 THEN
-                    j := CONCAT(j, ',"curr_temp_t":"');
-                    j := CONCAT(j, F_HaTop(devT, objT, '/ct'));
-                    j := CONCAT(j, '","temp_stat_t":"');
-                    j := CONCAT(j, F_HaTop(devT, objT, '/tt'));
-                    j := CONCAT(j, '","temp_cmd_t":"');
-                    j := CONCAT(j, F_HaTop(devT, objT, '/tt/set'));
-                    j := CONCAT(j, '","mode_stat_t":"');
-                    j := CONCAT(j, F_HaTop(devT, objT, '/m'));
-                    j := CONCAT(j, '","mode_cmd_t":"');
-                    j := CONCAT(j, F_HaTop(devT, objT, '/m/set'));
-                    j := CONCAT(j, '","modes":');
-                    j := CONCAT(j, F_HaJsonList(optT));
+                    j := CONCAT(j, ',"curr_temp_t":');
+                    j := CONCAT(j, F_HaJsonStr(F_HaTop(devT, objT, '/ct')));
+                    j := CONCAT(j, ',"temp_stat_t":');
+                    j := CONCAT(j, F_HaJsonStr(F_HaTop(devT, objT, '/tt')));
+                    j := CONCAT(j, ',"temp_cmd_t":');
+                    j := CONCAT(j, F_HaJsonStr(F_HaTop(devT, objT, '/tt/set')));
+                    j := CONCAT(j, ',"mode_stat_t":');
+                    j := CONCAT(j, F_HaJsonStr(F_HaTop(devT, objT, '/m')));
+                    j := CONCAT(j, ',"mode_cmd_t":');
+                    j := CONCAT(j, F_HaJsonStr(F_HaTop(devT, objT, '/m/set')));
+                    // modes get the same size bound — climate falls
+                    // back to its default mode list when nothing fits
+                    optB := optT;
+                    WHILE LEN(optB) > 0
+                          AND LEN(j) + 2 * LEN(optB) + 16 >= 500 DO
+                        lp := 0;
+                        FOR pp := 1 TO LEN(optB) DO
+                            IF MID(optB, 1, pp) = ',' THEN lp := pp; END_IF;
+                        END_FOR;
+                        IF lp <= 1 THEN optB := '';
+                        ELSE optB := LEFT(optB, lp - 1); END_IF;
+                    END_WHILE;
+                    IF LEN(optB) = 0 THEN optB := 'off,heat,auto'; END_IF;
+                    j := CONCAT(j, ',"modes":');
+                    j := CONCAT(j, F_HaJsonList(optB));
                     IF CHAN[i].MaxV > CHAN[i].MinV THEN
                         rs := F_HaRealStr(CHAN[i].MinV);
                         j := CONCAT(j, ',"min_temp":');
@@ -751,19 +870,21 @@ END_VAR
                         j := CONCAT(j, ',"temp_step":');
                         j := CONCAT(j, rs);
                     END_IF;
+                    IF LEN(CHAN[i].TempUnit) > 0 THEN
+                        j := CONCAT(j, ',"temp_unit":');
+                        j := CONCAT(j, F_HaJsonStr(CHAN[i].TempUnit));
+                    END_IF;
                 END_IF;
                 // ---- numeric decorations (sensor/number) ----
                 IF CHAN[i].Kind = 0 OR CHAN[i].Kind = 3 THEN
                     IF LEN(untT) > 0 THEN
-                        j := CONCAT(j, ',"unit_of_measurement":"');
-                        j := CONCAT(j, untT);
-                        j := CONCAT(j, '"');
+                        j := CONCAT(j, ',"unit_of_measurement":');
+                        j := CONCAT(j, F_HaJsonStr(untT));
                     END_IF;
                     IF LEN(CHAN[i].StatCls) > 0
-                       AND LEN(j) + LEN(CHAN[i].StatCls) + 15 < 500 THEN
-                        j := CONCAT(j, ',"stat_cla":"');
-                        j := CONCAT(j, CHAN[i].StatCls);
-                        j := CONCAT(j, '"');
+                       AND LEN(j) + 2 * LEN(CHAN[i].StatCls) + 20 < 500 THEN
+                        j := CONCAT(j, ',"stat_cla":');
+                        j := CONCAT(j, F_HaJsonStr(CHAN[i].StatCls));
                     END_IF;
                     IF CHAN[i].MaxV > CHAN[i].MinV THEN
                         rs := F_HaRealStr(CHAN[i].MinV);
@@ -779,48 +900,50 @@ END_VAR
                         j := CONCAT(j, rs);
                     END_IF;
                 END_IF;
-                // device_class: sensor/binary_sensor/number/cover
+                // device_class: sensor/binary_sensor/switch/number/cover
                 IF CHAN[i].Kind = 0 OR CHAN[i].Kind = 1
-                   OR CHAN[i].Kind = 3 OR CHAN[i].Kind = 10 THEN
+                   OR CHAN[i].Kind = 2 OR CHAN[i].Kind = 3
+                   OR CHAN[i].Kind = 10 THEN
                     IF LEN(clsT) > 0 THEN
-                        j := CONCAT(j, ',"dev_cla":"');
-                        j := CONCAT(j, clsT);
-                        j := CONCAT(j, '"');
+                        j := CONCAT(j, ',"dev_cla":');
+                        j := CONCAT(j, F_HaJsonStr(clsT));
                     END_IF;
                 END_IF;
                 // ---- generic decorations (all discovery kinds) ----
                 IF LEN(CHAN[i].Icon) > 0
-                   AND LEN(j) + LEN(CHAN[i].Icon) + 10 < 500 THEN
-                    j := CONCAT(j, ',"ic":"');
-                    j := CONCAT(j, CHAN[i].Icon);
-                    j := CONCAT(j, '"');
+                   AND LEN(j) + 2 * LEN(CHAN[i].Icon) + 14 < 500 THEN
+                    j := CONCAT(j, ',"ic":');
+                    j := CONCAT(j, F_HaJsonStr(CHAN[i].Icon));
                 END_IF;
                 IF LEN(CHAN[i].EntCat) > 0
-                   AND LEN(j) + LEN(CHAN[i].EntCat) + 14 < 500 THEN
-                    j := CONCAT(j, ',"ent_cat":"');
-                    j := CONCAT(j, CHAN[i].EntCat);
-                    j := CONCAT(j, '"');
+                   AND LEN(j) + 2 * LEN(CHAN[i].EntCat) + 18 < 500 THEN
+                    j := CONCAT(j, ',"ent_cat":');
+                    j := CONCAT(j, F_HaJsonStr(CHAN[i].EntCat));
                 END_IF;
-                IF CHAN[i].Prec >= 0 AND LEN(j) + 26 < 500 THEN
+                // suggested_display_precision is a sensor/number-only
+                // key — emitting it elsewhere wastes ~20 payload bytes
+                // (the STRING[511] cap is what pushes climate configs
+                // like tplc_hmi/e2e_thermo over the 500 guard)
+                IF (CHAN[i].Kind = 0 OR CHAN[i].Kind = 3)
+                   AND CHAN[i].Prec >= 0 AND LEN(j) + 26 < 500 THEN
                     j := CONCAT(j, ',"sug_dsp_prc":');
                     j := CONCAT(j, F_HaIntStr(CHAN[i].Prec));
                 END_IF;
-                j := CONCAT(j, ',"avty_t":"');
-                j := CONCAT(j, avT);
-                j := CONCAT(j, '"');
+                j := CONCAT(j, ',"avty_t":');
+                j := CONCAT(j, F_HaJsonStr(avT));
                 // HA defaults payload_available/not_available to
                 // online/offline — declare our ON/OFF explicitly or the
                 // entity renders unavailable and cannot be toggled.
                 j := CONCAT(j, ',"pl_avail":"ON","pl_not_avail":"OFF"');
-                j := CONCAT(j, ',"dev":{"ids":["');
-                j := CONCAT(j, devT);
-                j := CONCAT(j, '"],"name":"');
-                j := CONCAT(j, devT);
-                j := CONCAT(j, '"},"uniq_id":"');
-                j := CONCAT(j, devT);
-                j := CONCAT(j, '-');
-                j := CONCAT(j, objT);
-                j := CONCAT(j, '"}');
+                j := CONCAT(j, ',"dev":{"ids":[');
+                j := CONCAT(j, F_HaJsonStr(devT));
+                j := CONCAT(j, '],"name":');
+                j := CONCAT(j, F_HaJsonStr(devT));
+                j := CONCAT(j, '},"uniq_id":');
+                uq := CONCAT(devT, '-');
+                uq := CONCAT(uq, objT);
+                j := CONCAT(j, F_HaJsonStr(uq));
+                j := CONCAT(j, '}');
                 // topic: homeassistant/<comp>/<dev>/<obj>/config
                 topic := '';
                 CASE CHAN[i].Kind OF
@@ -835,7 +958,9 @@ END_VAR
                     10: topic := 'cover';
                     11: topic := 'climate';
                 END_CASE;
-                IF LEN(j) < 500 AND LEN(topic) > 0 THEN
+                // j/PAYLOAD are STRING[511] — LEN 511 means CONCAT
+                // truncated mid-JSON, so only publish strictly below
+                IF LEN(j) < 511 AND LEN(topic) > 0 AND NOT skipDisc THEN
                     cfgT := CONCAT('homeassistant/', topic);
                     cfgT := CONCAT(cfgT, '/');
                     cfgT := CONCAT(cfgT, devT);
@@ -851,6 +976,7 @@ END_VAR
                     ch();
                     IF ch.STATUS = 0 THEN
                         discOk[i] := TRUE;
+                        cfgPub[i] := cfgT;
                         TxCnt := TxCnt + 1;
                     END_IF;
                 ELSE
@@ -937,7 +1063,14 @@ END_VAR
                         ch.TOPIC := pubT[asp];
                         ch.PAYLOAD := pubP[asp];
                         ch.QOS := 0;
-                        ch.FLG_RETAIN := 0;
+                        // retained last-state: HA subscribes entity
+                        // topics asynchronously after processing the
+                        // discovery config — a one-shot non-retained
+                        // publish races that and leaves the entity
+                        // 'unknown' until the next value change.  The
+                        // retained avail OFF on disconnect still marks
+                        // liveness, so a stale state never shows live.
+                        ch.FLG_RETAIN := 1;
                         ch();
                         IF ch.STATUS = 0 THEN
                             lastInit[i] := TRUE;

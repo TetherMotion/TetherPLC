@@ -90,20 +90,22 @@ END_VAR
 END_FUNCTION
 
 // string -> JSON string literal (double quotes escaped)
-FUNCTION F_HaApiJsonStr : STRING[127]
+FUNCTION F_HaApiJsonStr : STRING[130]
 VAR_INPUT
     s : STRING[63]; // string to escape for embedding in JSON
 END_VAR
 VAR
     i : DINT;
     c : STRING[1];
-    o : STRING[127];
+    o : STRING[130];
 END_VAR
     o := '"';
     FOR i := 1 TO LEN(s) DO
         c := MID(s, 1, i);
         IF c = '"' THEN
             o := CONCAT(o, '\"');
+        ELSIF c = '\' THEN
+            o := CONCAT(o, '\\');
         ELSE
             o := CONCAT(o, c);
         END_IF;
@@ -121,6 +123,8 @@ VAR_INPUT
 END_VAR
 VAR
     o : STRING[255];
+    i : DINT;
+    c : STRING[1];
 END_VAR
     o := acc;
     IF LEN(val) = 0 THEN
@@ -131,7 +135,16 @@ END_VAR
     o := CONCAT(o, '"');
     o := CONCAT(o, key);
     o := CONCAT(o, '":"');
-    o := CONCAT(o, val);
+    FOR i := 1 TO LEN(val) DO
+        c := MID(val, 1, i);
+        IF c = '"' THEN
+            o := CONCAT(o, '\"');
+        ELSIF c = '\' THEN
+            o := CONCAT(o, '\\');
+        ELSE
+            o := CONCAT(o, c);
+        END_IF;
+    END_FOR;
     o := CONCAT(o, '"');
     F_HaApiAttrStr := o;
 END_FUNCTION
@@ -165,15 +178,21 @@ VAR_INPUT
     Execute : BOOL; // run enable — polls and commands only run while TRUE
     Cycle : TIME;            // read poll period (0 -> 1 s)
     Timeout : TIME;          // per-exchange deadline (0 -> 5 s)
-    Host : STRING[63]; // Home Assistant server host (http:// only)
+    Host : STRING[63]; // Home Assistant server host — http://host:port,
+                       // or carry a scheme (https://host) for TLS
     Port : UDINT;            // 0 -> 8123
     Token : STRING[255];     // long-lived access token
     Entity : STRING[63];     // domain.object_id
-    Kind : UDINT;            // 0..7, same vocabulary as FB_HaEntity
+    Kind : UDINT;            // 0..11, same vocabulary as FB_HaEntity —
+                             // kinds 8-11 issue real service calls with
+                             // data (option/brightness_pct/position/
+                             // temperature); their Write pulse is a
+                             // command, not a state write
     Domain : STRING[31];     // command domain override ('' = entity prefix)
     Service : STRING[31];    // command service override ('' = from Kind)
     // ---- desired values (PLC -> HA) ----
     Value : LREAL; // desired analog value — written by Write/Command
+    Value2 : LREAL;         // desired target temperature (kind 11 climate)
     BVal : BOOL; // desired bool state — written by Write/Command (TRUE = on)
     Txt : STRING[63]; // desired text/state string — written by Write/Command
     // ---- request pulses ----
@@ -196,6 +215,7 @@ VAR_OUTPUT
     ErrId : UDINT; // error code of the last failure — 0 = none
     HttpCode : DINT; // HTTP status of the last response (200/201 = ok)
     OutValue : LREAL; // numeric parse of the current HA state — wire this for HA->PLC inputs
+    OutValue2 : LREAL;        // climate target temperature from attributes.temperature (kind 11)
     OutBVal : BOOL; // bool parse of the current HA state (on/true -> TRUE) — wire this for HA->PLC inputs
     OutTxt : STRING[63]; // current HA state string (truncated to 63 chars)
     StateTxt : STRING[127];  // raw HA state string
@@ -210,6 +230,7 @@ VAR
     svc : STRING[31];
     vj : STRING[63];
     attrs : STRING[255];
+    sdata : STRING[255]; // service-call data fragment (kinds 8-11)
     pulse : BOOL;
     pCmd : BOOL;
     pWrite : BOOL;
@@ -262,7 +283,35 @@ END_VAR
             svc := 'press';
         ELSIF Kind = 5 THEN
             svc := 'set_value';
+        ELSIF Kind = 8 THEN
+            svc := 'select';
+        ELSIF Kind = 9 THEN
+            IF BVal THEN svc := 'turn_on'; ELSE svc := 'turn_off'; END_IF;
+        ELSIF Kind = 10 THEN
+            svc := 'set_cover_position';
+        ELSIF Kind = 11 THEN
+            svc := 'set_temperature';
         END_IF;
+    END_IF;
+
+    // ---- service-call data for the control kinds (kinds 8-11) ----
+    // HA services need parameters a bare entity_id cannot carry; the
+    // fragment lands in the request body next to entity_id.
+    sdata := '';
+    IF Kind = 8 THEN
+        sdata := '"option":';
+        sdata := CONCAT(sdata, F_HaApiJsonStr(Txt));
+    ELSIF Kind = 9 THEN
+        IF BVal THEN
+            sdata := '"brightness_pct":';
+            sdata := CONCAT(sdata, F_HaApiIntStr(LREAL_TO_DINT(Value + 0.5)));
+        END_IF;
+    ELSIF Kind = 10 THEN
+        sdata := '"position":';
+        sdata := CONCAT(sdata, F_HaApiIntStr(LREAL_TO_DINT(Value + 0.5)));
+    ELSIF Kind = 11 THEN
+        sdata := '"temperature":';
+        sdata := CONCAT(sdata, F_HaApiRealStr(Value2));
     END_IF;
 
     IF Kind = 0 OR Kind = 3 THEN
@@ -291,10 +340,22 @@ END_VAR
             api.DOMAIN := dom;
             api.SERVICE := svc;
             api.VALJSON := vj;
-            api.ATTRS := '';
+            api.ATTRS := sdata;
             api.EXEC := TRUE;
             pulse := TRUE;
             pCmd := FALSE;
+        ELSIF pWrite AND Kind >= 8 THEN
+            // control kinds: "write" means the HA service call — a
+            // state write cannot carry option/brightness/position/
+            // temperature and would not fire automations anyway
+            api.OP := 2;
+            api.DOMAIN := dom;
+            api.SERVICE := svc;
+            api.VALJSON := '';
+            api.ATTRS := sdata;
+            api.EXEC := TRUE;
+            pulse := TRUE;
+            pWrite := FALSE;
         ELSIF pWrite THEN
             api.OP := 3;
             api.DOMAIN := dom;
@@ -341,6 +402,7 @@ END_VAR
             EvtCnt := EvtCnt + 1;
             EvtPulse := TRUE;
             OutValue := evs.OUTVALUE;
+            OutValue2 := evs.OUTVALUE2;
             OutBVal := evs.OUTBVAL;
             OutTxt := evs.OUTTXT;
             StateTxt := evs.STATE;
@@ -356,6 +418,7 @@ END_VAR
     Connected := (api.ERRID = 0 AND api.HTTPCODE >= 200 AND api.HTTPCODE < 300) OR (Events AND evs.HTTPCODE = 101);
     IF NOT (Events AND evs.HTTPCODE = 101) THEN
         OutValue := api.OUTVALUE;
+        OutValue2 := api.OUTVALUE2;
         OutBVal := api.OUTBVAL;
         OutTxt := api.OUTTXT;
         StateTxt := api.STATE;

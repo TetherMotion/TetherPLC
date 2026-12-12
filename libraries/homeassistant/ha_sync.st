@@ -38,9 +38,10 @@ VAR_INPUT
     HaCycle : TIME;          // poll period (0 -> 1 s)
     // ---- entity ----
     En : BOOL; // enable the entity — FALSE = no discovery, no sync
-    Kind : UDINT;            // 0..11 (REST fallback commands are only
-                             // wired for the classic kinds; the new
-                             // HMI kinds sync fully over MQTT)
+    Kind : UDINT;            // 0..11 — the REST fallback maps every kind:
+                             // 8-11 become real service calls with data
+                             // (select/light/cover/climate); climate mode
+                             // writes stay MQTT-only (no pulse carries them)
     ObjId : STRING[31]; // entity object id for MQTT discovery/state topics
     EntityId : STRING[63];   // domain.object_id (REST path)
     Topic : STRING[127];     // kind 7 statestream topic (MQTT)
@@ -54,6 +55,7 @@ VAR_INPUT
     MaxV : LREAL; // number upper bound (kind 3); climate max_temp (kind 11)
     StepV : LREAL; // number step granularity (kind 3); climate temp_step (kind 11)
     Opts : STRING[127];      // kind 8 select options / kind 11 hvac modes (comma-separated)
+    TempUnit : STRING[2];    // kind 11: 'C' or 'F' — HA temperature_unit (MQTT discovery only; REST entities adopt the existing unit)
     AutoWr : BOOL;           // HA cmd latches into published value (MQTT path)
     // ---- values / requests ----
     Value : LREAL; // desired analog value PLC->HA — copied on change only
@@ -110,6 +112,7 @@ END_VAR
     mq.MaxV := MaxV;
     mq.StepV := StepV;
     mq.Opts := Opts;
+    mq.TempUnit := TempUnit;
     mq.Value := Value;
     mq.Value2 := Value2;
     mq.BVal := BVal;
@@ -130,6 +133,7 @@ END_VAR
     api.Icon := Icon;
     api.Prec := Prec;
     api.Value := Value;
+    api.Value2 := Value2;
     api.BVal := BVal;
     api.Txt := Txt;
 
@@ -184,7 +188,7 @@ END_VAR
         Err := api.Err;
         ErrId := api.ErrId;
         OutValue := api.OutValue;
-        OutValue2 := 0.0;
+        OutValue2 := api.OutValue2;
         OutBVal := api.OutBVal;
         OutTxt := api.OutTxt;
         StateTxt := api.StateTxt;

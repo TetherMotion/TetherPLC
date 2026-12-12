@@ -83,10 +83,12 @@ if grep -q '^PUB homeassistant/select/hmi1/mode_sel/config ' "$SRV_LOG" \
    && grep '^PUB homeassistant/select/hmi1/mode_sel/config ' "$SRV_LOG" \
       | grep -q '"ops":\["off","auto","manual"\]' \
    && grep '^PUB homeassistant/select/hmi1/mode_sel/config ' "$SRV_LOG" \
-      | grep -q '"cmd_t":"tether/hmi1/mode_sel/set"'; then
-    ok "select discovery: component + ops + cmd_t"
+      | grep -q '"cmd_t":"tether/hmi1/mode_sel/set"' \
+   && grep '^PUB homeassistant/select/hmi1/mode_sel/config ' "$SRV_LOG" \
+      | grep -qF '"name":"Mode \"sel\" \\ unit"'; then
+    ok "select discovery: component + ops + cmd_t + escaped name"
 else
-    bad "select discovery: component + ops + cmd_t"
+    bad "select discovery: component + ops + cmd_t + escaped name"
     grep 'select/hmi1' "$SRV_LOG" | tail -3
 fi
 
@@ -127,8 +129,10 @@ if grep '^PUB homeassistant/climate/hmi1/thermo/config ' "$SRV_LOG" \
    && grep '^PUB homeassistant/climate/hmi1/thermo/config ' "$SRV_LOG" \
       | grep -q '"min_temp":5' \
    && grep '^PUB homeassistant/climate/hmi1/thermo/config ' "$SRV_LOG" \
-      | grep -q '"temp_step":0.5'; then
-    ok "climate discovery: topics + modes + range"
+      | grep -q '"temp_step":0.5' \
+   && grep '^PUB homeassistant/climate/hmi1/thermo/config ' "$SRV_LOG" \
+      | grep -q '"temp_unit":"C"'; then
+    ok "climate discovery: topics + modes + range + temp_unit"
 else
     bad "climate discovery: topics + modes + range"
     grep 'climate/hmi1' "$SRV_LOG" | tail -3
@@ -143,6 +147,16 @@ if grep -q '^PUB tether/hmi1/lampa/br ' "$SRV_LOG" \
 else
     bad "state publishes: brightness + climate aspects"
     grep '^PUB tether/hmi1' "$SRV_LOG" | tail -8
+fi
+
+# discovery retraction: disabling ch4 (cover) must publish an EMPTY
+# retained payload on its config topic — HA deletes the entity
+if grep -q '^PUB homeassistant/cover/hmi1/shutter/config $' "$SRV_LOG" \
+   && grep -q '^PUB homeassistant/cover/hmi1/shutter/config {"name"' "$SRV_LOG"; then
+    ok "discovery retraction: empty retained config on disable"
+else
+    bad "discovery retraction: empty retained config on disable"
+    grep 'cover/hmi1/shutter/config' "$SRV_LOG" | tail -4
 fi
 
 # select AutoWr must republish the latched option as state; the

@@ -35,6 +35,16 @@ STATES = [
         "state": "off",
         "attributes": {"friendly_name": "Circulation pump"},
     },
+    {
+        "entity_id": "climate.thermostat",
+        "state": "heat",
+        "attributes": {
+            "friendly_name": "Thermostat",
+            "temperature": 21.0,
+            "current_temperature": 20.4,
+            "hvac_modes": ["off", "heat", "auto"],
+        },
+    },
 ]
 
 LOG = None

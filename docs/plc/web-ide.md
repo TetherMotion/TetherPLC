@@ -308,12 +308,30 @@ network and a **configure** jump to this tab.
   **+ import** / **import selected**. Import creates channel kind 7,
   which subscribes to Home Assistant's MQTT statestream topic
   (`homeassistant/<domain>/<object>/state`) and parses it into a PLC
-  variable. Existing entity ids are never re-published over MQTT. One
+  variable. **Prerequisite:** HA must run the `mqtt_statestream`
+  integration — add to `configuration.yaml` and restart:
+
+  ```yaml
+  mqtt_statestream:
+    base_topic: homeassistant
+  ```
+
+  Without it nothing is published on those topics and imports stay
+  silent (the REST/api link still works — it polls `/api/states`
+  instead). Existing entity ids are never re-published over MQTT. One
   entity → `FB_HaEntity`; several → one inline-ST block driving
   `FB_HaBridge` (one MQTT connection, fanning out over `br1..brN`
   beyond 16 channels). On api/auto links the generated blocks can also
   command the entity (`POST /api/services/<domain>/<service>`) and
   receive pushes over `/api/websocket`.
+- **Entity adoption (+ export)** — every scanned entity whose domain
+  maps to an export kind also gets a **+ export** button next to
+  **+ import**. On an `api` link the generated block commands the
+  *existing* entity (`POST /api/services/…` on its real entity_id);
+  on `mqtt`/`auto` it creates a discovered entity with the same
+  object id — a parallel MQTT twin, since HA discovery cannot retarget
+  an entity it did not create. Domains without an export mapping
+  (camera, weather, …) show import only.
 - **Outputs** — the two PLC→HA output shapes are explicit: numeric
   **sensor** and boolean **binary_sensor**. New outputs can be
   cataloged or inserted immediately; existing POU variables can be
