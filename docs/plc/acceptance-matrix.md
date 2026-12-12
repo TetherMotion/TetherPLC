@@ -122,6 +122,20 @@ serve/run/dev boot packages into the same universal runtime.
 | hot-swap + shadow-run inside monoliths | `monolith_hotswap_inprocess` — ctl swap across a layout change with migration continuity, new logic live in the same process, zero children; shadow-load/cycles/diff stream | green — the earlier premise "cannot hot-swap in-process" was wrong: the executable is dynamically linked, dlopen works, generation 0 being embedded is irrelevant to the swap machinery. Process replacement (freeze/resume + `tplc update`) is only for runtime/engine upgrades |
 | artifact size gate | `monolith_compile_time_gate` artifact assertions: trivial monolith ≤ 10 MiB and stripped (measured ~7.4 MB) | green — stripped is the default since the `-s` link change; `--monolith-unstripped` is the fault-analysis escape hatch |
 
+## Remote SSH deployment
+
+| criterion | covering test | status |
+|---|---|---|
+| rootless same-architecture install: shell agent, immutable monolith, library closure, `tplc-image`, ctl Unix-socket tunnel | `serve_remote_ssh_e2e` initial install phase (passwordless localhost OpenSSH; environment-skips otherwise) | green on localhost Linux/systemd host |
+| version/fingerprint determination: runtime-core, compiler executable SHA-256, artifact presence, image sizes; no-op when unchanged | `serve_remote_ssh_e2e` fingerprinted no-op + forced-runtime-update phases; `serve::remote` cargo unit tests | green |
+| ordinary logic deploy transparency through SSH ctl tunnel | `serve_remote_ssh_e2e` deploy/prepare/start + program visibility | green |
+| runtime process replacement: freeze, exact-once resume handoff, successor health check, new pid | `serve_remote_ssh_e2e` freeze/resume replacement phase | green |
+| crash supervision when `systemd --user` exists; explicit `nohup` fallback reporting otherwise | `serve_remote_ssh_e2e` SIGKILL → service restart assertion; agent probe exposes `supervisor`/`linger` | green on systemd localhost; non-systemd path manual/fallback-only |
+| WebUI automatic ordering: connect before build, remote runtime update before program deploy, active manual target reuse | `TetherWebUI/src/plc/ide/remote-deploy.test.ts` | green |
+| input validation and shell/agent invariants | `serve::remote` cargo unit tests (`ldd`, probe, target validation, `sh -n`, systemd keys) | green |
+| successor-failure rollback to predecessor freeze point | implementation reports rollback outcome; no automated induced-successor-failure proof yet | **partial — open evidence gap** |
+| heterogeneous host field trial (non-local network, non-systemd init, raw EtherCAT privilege model, architecture matrix) | not yet covered | open — localhost e2e is transport/orchestration evidence, not field evidence |
+
 ## Pending chapters (not yet implemented — spec exists)
 
 None — all plan chapters are retired; `docs/plc/mcu-path.md` records
@@ -141,3 +155,6 @@ the no-`dlopen` target state and its open items.
    reservations documented in `error-code-coverage.md`.
 4. Multi-tenant/cross-instance interference not load-tested
    (threat signoff marks it partial — v1 non-goal).
+5. Remote SSH successor-failure rollback and heterogeneous-host
+   behavior are not yet proven by automated negative/field tests;
+   localhost systemd evidence is green (see Remote SSH deployment).

@@ -121,6 +121,13 @@ sleep 0.3
 ls "$WORK/pkg"/bootgen-*.tplc >/dev/null 2>&1 \
     && bad "unload drops the bootgen mirror" \
     || ok "unload drops the bootgen mirror"
+# stop/prepare/start is the WebUI's normal activation path.  It must
+# mirror lineage exactly like a hot swap; regression coverage matters
+# because prepare extracts .tplc input to a temporary module internally.
+"$TPLC" ctl $CTL prepare "$WORK/v2.tplc" >/dev/null 2>&1     && ok "prepare v2 package accepted" || bad "prepare v2 package"
+ls "$WORK/pkg"/bootgen-*.tplc >/dev/null 2>&1     && ok "bootgen mirror written on prepare"     || { bad "bootgen mirror written on prepare"; ls "$WORK/pkg" 2>/dev/null; }
+"$TPLC" ctl $CTL unload >/dev/null 2>&1
+ls "$WORK/pkg"/bootgen-*.tplc >/dev/null 2>&1     && bad "second unload drops the bootgen mirror"     || ok "second unload drops the bootgen mirror"
 kill -9 "$PLC" 2>/dev/null; wait "$PLC" 2>/dev/null; PLC=
 rm -f "/dev/shm/tplc_bootgen_$$" $CTL
 

@@ -73,6 +73,12 @@ pub struct ServeCfg {
     pub deployed_pkg: Arc<Mutex<Option<Vec<u8>>>>,
     /// Auto-rt supervisor state (child handle, crash backoff).
     pub rt: Arc<Mutex<RtSup>>,
+    /// SSH remote target state. When a target is active its ssh-forwarded
+    /// ctl endpoint shadows ctl_sock and the local auto-rt supervisor pauses.
+    pub remote: Arc<Mutex<RemoteManager>>,
+    /// Serializes blocking connect/disconnect/runtime-update operations;
+    /// status reads remain lock-free apart from the state mutex itself.
+    pub remote_ops: Arc<Mutex<()>>,
 }
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -96,6 +102,7 @@ mod ctl;
 mod helpers;
 mod meta;
 mod project;
+mod remote;
 mod rt;
 mod staticf;
 mod tetherio;
@@ -110,6 +117,7 @@ pub(crate) use ctl::*;
 pub(crate) use helpers::*;
 pub(crate) use meta::*;
 pub(crate) use project::*;
+pub(crate) use remote::*;
 pub(crate) use rt::*;
 pub(crate) use staticf::*;
 pub(crate) use tetherio::*;
@@ -151,11 +159,16 @@ fn handle_conn(mut cfd: TcpStream, cfg: &ServeCfg, cache: &Arc<Mutex<(String, bo
         ("OPTIONS", _) => reply_str(&mut cfd, 204, "No Content", "", "text/plain"),
         ("GET", "/health") => {
             // liveness probe — always 200; body reports ctl reachability
-            let body = if Ctl::probe(&cfg.ctl_sock) {
-                "ok"
+            let ctl = effective_ctl_sock(cfg);
+            /* An SSH unix-forward accepts the local side even when the remote
+            runtime endpoint is gone; only a real PING proves end-to-end ctl
+            health for remote targets. */
+            let up = if remote_active(cfg) {
+                ctl_ping(&ctl, 700)
             } else {
-                "down"
+                Ctl::probe(&ctl)
             };
+            let body = if up { "ok" } else { "down" };
             reply_str(&mut cfd, 200, "OK", body, "text/plain");
         }
         ("GET", "/ws") => {
@@ -370,6 +383,8 @@ pub fn serve(tools: &Tools, cfg: &ServeCfg) -> i32 {
                     last_pkg: cfg.last_pkg.clone(),
                     deployed_pkg: cfg.deployed_pkg.clone(),
                     rt: cfg.rt.clone(),
+                    remote: cfg.remote.clone(),
+                    remote_ops: cfg.remote_ops.clone(),
                 };
                 let cache = cache.clone();
                 std::thread::spawn(move || handle_conn(s, &cfg2, &cache));
@@ -394,6 +409,7 @@ pub fn serve(tools: &Tools, cfg: &ServeCfg) -> i32 {
         }
     }
     STOP.store(true, Ordering::Relaxed);
+    shutdown_remote(cfg);
     rt::stop_runtime(cfg);
     stop_all_buses(cfg);
     if let Some(mut c) = cc_child.lock().unwrap().take() {

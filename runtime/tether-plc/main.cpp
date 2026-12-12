@@ -2607,10 +2607,13 @@ int main(int argc, char** argv) {
                           strnlen((const char*)d.name,
                                   TPLC_PROG_NAME_MAX)));
         /* bootgen mirrors packages only — a bare-module prepare has
-           no package artifact to recover */
-        if (mpath.size() >= 5 &&
-            mpath.compare(mpath.size() - 5, 5, ".tplc") == 0)
-            bootgen_mirror(mpath);
+           no package artifact to recover. Use the ctl-supplied package
+           path here, not mpath: .tplc input is extracted to a temporary
+           module before load_program, so testing mpath would never
+           mirror the stop/prepare/start deployment path. */
+        if (path.size() >= 5 &&
+            path.compare(path.size() - 5, 5, ".tplc") == 0)
+            bootgen_mirror(path);
         emit_transition(PS_EMPTY, PS_STOPPED, 0);
         tplc_image_set_plc_status(&img, TPLC_IMG_PLC_STOPPED);
         TplcCtlProgStateChange sc{PS_EMPTY, PS_STOPPED, 0};

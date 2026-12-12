@@ -395,6 +395,25 @@ boot — and then waits for the spawned runtime to come up running.
 `start` skips the redeploy entirely when the artifact is unchanged;
 `restart` always redeploys. Manual `.tplc` upload remains alongside.
 
+### SSH remote Linux targets
+
+Configure → Target can designate an SSH-deployed Linux host as the effective
+ctl backend. The project stores only non-secret settings (`enabled`,
+destination/alias, optional port and local identity-file path, `acceptNew`,
+instance name); authentication remains OpenSSH's job. **Connect** installs or
+refreshes the rootless remote agent and opens a Unix-socket-forwarded ctl
+tunnel, after which the IDE reopens `/ws` and uses the normal ctl implementation
+unchanged. The ordinary start/restart flow then performs three separate steps
+in order: ensure the configured SSH target, update the remote machine/runtime
+only when its runtime-core/compiler/image/artifact fingerprints require it,
+and deploy the logic package through the tunnel. Target switches reset the
+same-artifact deploy cache. Supervision mode (`systemd-user` with linger state,
+or honest `nohup` fallback), remote pid/artifact, compiler/runtime-core
+versions, effective ctl endpoint, and the last machine-layer deployment log are
+shown on the same card. Disconnecting closes the tunnel but deliberately leaves
+the remote PLC running. The machine-layer protocol and exact update semantics
+are specified in `remote-deployment.md`.
+
 ## 6. Monitor + force
 
 `hub.ts` binds all `plc.*` params + signals; `pollBoundValues` resolves

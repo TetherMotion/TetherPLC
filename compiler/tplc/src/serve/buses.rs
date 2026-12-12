@@ -1043,6 +1043,8 @@ mod tests {
             last_pkg: Arc::new(Mutex::new(None)),
             deployed_pkg: Arc::new(Mutex::new(None)),
             rt: Arc::new(Mutex::new(RtSup::default())),
+            remote: Arc::new(Mutex::new(RemoteManager::default())),
+            remote_ops: Arc::new(Mutex::new(())),
         };
         (cfg, dir)
     }

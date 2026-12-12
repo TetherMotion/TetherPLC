@@ -126,6 +126,16 @@ pub(crate) fn meta_dispatch(
             Ok(v) => serde_json::json!({"ok": true, "data": v}),
             Err(e) => fail(&e),
         },
+        "remote_connect" => match do_remote_connect(cfg, req) {
+            Ok(v) => serde_json::json!({"ok": true, "data": v}),
+            Err(e) => fail(&e),
+        },
+        "remote_status" => serde_json::json!({"ok": true, "data": remote_status_json(cfg)}),
+        "remote_disconnect" => serde_json::json!({"ok": true, "data": do_remote_disconnect(cfg)}),
+        "remote_deploy" => match do_remote_deploy(cfg, req) {
+            Ok(v) => serde_json::json!({"ok": true, "data": v}),
+            Err(e) => fail(&e),
+        },
         "sim_run" => match do_sim_run(cfg, req) {
             Ok(v) => serde_json::json!({"ok": true, "data": v}),
             Err(e) => fail(&e),

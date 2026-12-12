@@ -899,6 +899,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         lib_name: lib_name.as_deref(),
         renames: &renames,
         change_against: change_against.as_deref(),
+        deploy_map: deploy_map_arg.as_deref().map(std::path::Path::new),
         allow_retain_loss,
     };
     match crate::compile_cache::fingerprint(&key_inputs) {

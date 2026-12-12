@@ -447,6 +447,11 @@ fn tick(
     cwd: &Option<PathBuf>,
     pkg_file: &Path,
 ) {
+    if remote_active(cfg) {
+        /* SSH targets own the ctl endpoint through a tunnel. The local
+        auto-runtime is not part of that target and must not race it. */
+        return;
+    }
     let now = Instant::now();
     let up = Ctl::probe(&cfg.ctl_sock);
     {

@@ -119,7 +119,7 @@ pub(crate) fn handle_ws(
     let uds_slot = Arc::new(std::sync::OnceLock::<Mutex<Option<UnixStream>>>::new());
     {
         let slot = uds_slot.clone();
-        let sock = cfg.ctl_sock.clone();
+        let sock = effective_ctl_sock(cfg);
         let w = cfd_w.clone();
         let rt = cfg.rt.clone();
         std::thread::spawn(move || {
@@ -170,7 +170,7 @@ pub(crate) fn handle_ws(
                     {
                         let mut g = uds_slot.wait().lock().unwrap();
                         if g.is_none() {
-                            *g = ctl_link(&cfg.ctl_sock, &cfd_w, 300, &cfg.rt);
+                            *g = ctl_link(&effective_ctl_sock(cfg), &cfd_w, 300, &cfg.rt);
                         }
                         if let Some(u) = g.as_mut() {
                             wrote = u.write_all(&msg).is_ok();
@@ -186,6 +186,7 @@ pub(crate) fn handle_ws(
                     come up and the wait is pure latency). */
                     if !wrote
                         && cfg.auto_rt
+                        && !remote_active(cfg)
                         && cfg
                             .last_pkg
                             .lock()
@@ -197,7 +198,9 @@ pub(crate) fn handle_ws(
                             std::time::Instant::now() + std::time::Duration::from_secs(12);
                         while std::time::Instant::now() < deadline {
                             std::thread::sleep(std::time::Duration::from_millis(300));
-                            if let Some(mut u) = ctl_link(&cfg.ctl_sock, &cfd_w, 300, &cfg.rt) {
+                            if let Some(mut u) =
+                                ctl_link(&effective_ctl_sock(cfg), &cfd_w, 300, &cfg.rt)
+                            {
                                 wrote = u.write_all(&msg).is_ok();
                                 if wrote {
                                     *uds_slot.wait().lock().unwrap() = Some(u);

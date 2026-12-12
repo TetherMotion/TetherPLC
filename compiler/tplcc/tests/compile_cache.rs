@@ -123,3 +123,58 @@ fn rt_cache_is_populated_and_no_cache_bypasses_package_cache() {
     assert!(ok, "{v}");
     assert!(v.get("cache_hit").is_none(), "{v}");
 }
+
+#[test]
+fn deploy_map_is_part_of_the_cache_key() {
+    let dir = workdir("deploymap");
+    let cache = dir.join("compile-cache");
+    let src = write_src(
+        &dir,
+        "PROGRAM P\nVAR x AT %QB0 : BYTE; END_VAR\nx := 1;\nEND_PROGRAM\n",
+    );
+    let map = dir.join("deploy.map");
+    std::fs::write(
+        &map,
+        "image in 1 out 1\nout off=0 size=1 key=sim_out safe=zero\n",
+    )
+    .unwrap();
+    let out1 = dir.join("one.tplc");
+    let (v, ok) = build(
+        &dir,
+        &src,
+        &out1,
+        &cache,
+        &["--deploy-map", map.to_str().unwrap()],
+    );
+    assert!(ok, "{v}");
+    assert_eq!(v["cache_hit"], false);
+
+    let out2 = dir.join("two.tplc");
+    let (v, ok) = build(
+        &dir,
+        &src,
+        &out2,
+        &cache,
+        &["--deploy-map", map.to_str().unwrap()],
+    );
+    assert!(ok, "{v}");
+    assert_eq!(v["cache_hit"], true);
+    assert_eq!(std::fs::read(&out1).unwrap(), std::fs::read(&out2).unwrap());
+
+    std::fs::write(
+        &map,
+        "image in 1 out 1\nout off=0 size=1 key=other_out safe=zero\n",
+    )
+    .unwrap();
+    let out3 = dir.join("three.tplc");
+    let (v, ok) = build(
+        &dir,
+        &src,
+        &out3,
+        &cache,
+        &["--deploy-map", map.to_str().unwrap()],
+    );
+    assert!(ok, "{v}");
+    assert_eq!(v["cache_hit"], false);
+    assert_ne!(std::fs::read(&out1).unwrap(), std::fs::read(&out3).unwrap());
+}

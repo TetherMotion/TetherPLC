@@ -334,6 +334,21 @@ tplc serve --ctl /tmp/oven.ctl --port 8089 \
 Point TetherWebUI's dev proxy at this and the browser IDE gets
 compile + live monitor + deploy.
 
+### Remote Linux targets over SSH
+
+The WebUI's **Configure → Target** card can deploy to a remote Linux user
+account without installing a system service manually. OpenSSH performs
+authentication (keys/agent/config aliases only — no stored passwords), the
+backend uploads a content-addressed monolithic runtime plus its shared-library
+closure, and ctl is forwarded over an SSH Unix-socket tunnel. Runtime/toolchain
+updates are fingerprinted and use freeze/resume process replacement with
+rollback reporting; ordinary logic deploys then use the normal in-process ctl
+package path. On hosts with `systemd --user` the agent installs an enabled user
+service with automatic restart; otherwise the UI honestly reports the `nohup`
+fallback. Same-architecture Linux targets are supported today. See
+[`docs/plc/remote-deployment.md`](docs/plc/remote-deployment.md) for the exact
+security model, filesystem layout, prerequisites, and limitations.
+
 ---
 
 ## Projects & workspaces — reference
@@ -603,6 +618,7 @@ vectors), `tests/ec` (EtherCAT), `tests/runtime|debug|scan|fault`
 | [plc-runtime.md](docs/plc/plc-runtime.md) | tasks, scans, retain, services |
 | [debugging.md](docs/plc/debugging.md) | ctl protocol, break/force/trace/watch |
 | [management.md](docs/plc/management.md) | packages, deploy, rollback, signatures |
+| [remote-deployment.md](docs/plc/remote-deployment.md) | SSH remote Linux targets, runtime updates, supervision |
 | [atc-tempctrl.md](docs/plc/atc-tempctrl.md) | temperature-control library reference |
 | [online-change.md](docs/plc/online-change.md) | shadow/promotion/rollback |
 | [security.md](docs/plc/security.md) | sandbox, signing, ctl auth |

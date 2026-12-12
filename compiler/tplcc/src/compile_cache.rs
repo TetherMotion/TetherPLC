@@ -22,6 +22,9 @@ pub(crate) struct KeyInputs<'a> {
     pub lib_name: Option<&'a str>,
     pub renames: &'a [(String, String)],
     pub change_against: Option<&'a Path>,
+    /// Explicit DEPLOY_MAP override file. Without this the map is
+    /// generated from the hashed sources, so None needs no extra input.
+    pub deploy_map: Option<&'a Path>,
     pub allow_retain_loss: bool,
 }
 
@@ -115,6 +118,11 @@ pub(crate) fn fingerprint(inputs: &KeyInputs<'_>) -> Result<String, String> {
         part_file(&mut h, p)?;
     } else {
         h.update([0xff]);
+    }
+    if let Some(p) = inputs.deploy_map {
+        part_file(&mut h, p)?;
+    } else {
+        h.update([0xfe]);
     }
     for (name, text) in inputs.sources {
         part_str(&mut h, name);

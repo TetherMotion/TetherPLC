@@ -969,6 +969,10 @@ pub fn cmd_dev(tools: &Tools, args: &[String]) -> i32 {
             last_pkg: std::sync::Arc::new(std::sync::Mutex::new(None)),
             deployed_pkg: std::sync::Arc::new(std::sync::Mutex::new(None)),
             rt: std::sync::Arc::new(std::sync::Mutex::new(crate::serve::RtSup::default())),
+            remote: std::sync::Arc::new(std::sync::Mutex::new(
+                crate::serve::RemoteManager::default(),
+            )),
+            remote_ops: std::sync::Arc::new(std::sync::Mutex::new(())),
         },
     );
 

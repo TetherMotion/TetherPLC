@@ -994,6 +994,13 @@ if(NOT CMAKE_CROSSCOMPILING)
   set_tests_properties(serve_ws PROPERTIES
     SKIP_RETURN_CODE 77 TIMEOUT 300)
 
+  # SSH remote deployment: localhost-only, opt-in by existing passwordless
+  # OpenSSH access; install/no-op/freeze-replacement/systemd supervision.
+  add_test(NAME serve_remote_ssh_e2e
+    COMMAND bash ${CMAKE_SOURCE_DIR}/tests/serve/remote_ssh_e2e.sh)
+  set_tests_properties(serve_remote_ssh_e2e PROPERTIES
+    SKIP_RETURN_CODE 77 TIMEOUT 300)
+
   # tplc serve --auto-rt: SIGTERM must reap the deploy-map bridge, its
   # plc child/helpers, and the process-image shm — not just the pumps.
   add_test(NAME serve_auto_rt_shutdown

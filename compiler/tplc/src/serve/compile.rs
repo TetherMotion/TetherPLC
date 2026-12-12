@@ -20,6 +20,41 @@ pub(crate) fn encode_src_frame(files: &[(String, Vec<u8>)]) -> Vec<u8> {
     out
 }
 
+/// Compile artifacts kept server-side. The websocket envelope only ever
+/// carries the package base64; remote deployment additionally needs the
+/// monolithic executable bytes without round-tripping them through the
+/// browser.
+pub(crate) struct CompileArtifacts {
+    pub envelope: serde_json::Value,
+    pub package: Option<Vec<u8>>,
+    pub monolith: Option<Vec<u8>>,
+}
+
+pub(crate) struct CompileOptions<'a> {
+    pub build: bool,
+    pub time: bool,
+    /// Emit out.tplx (with the embedded package mirrored to out.tplc).
+    pub monolith: bool,
+    /// Explicit DEPLOY_MAP override text. Passing it at compile time is
+    /// essential for monoliths: the embedded boot package must carry the
+    /// same I/O bindings the later hot-swapped package carries.
+    pub deploy_map: Option<&'a str>,
+    /// Previous package bytes for online-change/migration analysis.
+    pub change_against: Option<&'a [u8]>,
+}
+
+impl<'a> CompileOptions<'a> {
+    pub fn check() -> Self {
+        Self {
+            build: false,
+            time: false,
+            monolith: false,
+            deploy_map: None,
+            change_against: None,
+        }
+    }
+}
+
 /// Compile `files` via `tplcc check|build --json`; returns the
 /// `{compile, exit, package?}` envelope as a JSON value. `check`
 /// prefers the tplccd daemon when configured.
@@ -29,9 +64,29 @@ pub(crate) fn do_compile(
     build: bool,
     time: bool,
 ) -> serde_json::Value {
-    // fast path: tplccd daemon for check — same binary src frame.
-    // Timing requests bypass it: the daemon protocol has no timing
-    // envelope yet, while the fallback `tplcc check --time` does.
+    compile_files(
+        cfg,
+        files,
+        &CompileOptions {
+            build,
+            time,
+            ..CompileOptions::check()
+        },
+    )
+    .envelope
+}
+
+/// Full compile driver shared by the browser compile meta-op and remote
+/// monolith deployment. The daemon fast path applies only to plain checks;
+/// builds always run the real driver so cache/package/monolith semantics are
+/// exactly tplcc's own.
+pub(crate) fn compile_files(
+    cfg: &ServeCfg,
+    files: &[(String, Vec<u8>)],
+    opts: &CompileOptions<'_>,
+) -> CompileArtifacts {
+    let build = opts.build;
+    let time = opts.time;
     if !build && !time {
         if let Some(ds) = &cfg.tplccd {
             if !ds.is_empty() {
@@ -49,7 +104,11 @@ pub(crate) fn do_compile(
                         }
                         if !out.is_empty() {
                             if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out) {
-                                return serde_json::json!({"compile": v, "exit": 0});
+                                return CompileArtifacts {
+                                    envelope: serde_json::json!({"compile": v, "exit": 0}),
+                                    package: None,
+                                    monolith: None,
+                                };
                             }
                         }
                     }
@@ -65,22 +124,39 @@ pub(crate) fn do_compile(
         })
     };
     if files.is_empty() || files.len() > 64 {
-        return err_env("bad src frame");
+        return CompileArtifacts {
+            envelope: err_env("bad src frame"),
+            package: None,
+            monolith: None,
+        };
     }
     let Some(tplcc) = &cfg.tplcc else {
-        return err_env("tplcc not found");
+        return CompileArtifacts {
+            envelope: err_env("tplcc not found"),
+            package: None,
+            monolith: None,
+        };
     };
     let dir =
         std::env::temp_dir().join(format!("tplc_compile_{}_{}", std::process::id(), unique()));
     if std::fs::create_dir_all(&dir).is_err() {
-        return err_env("mkdtemp failed");
+        return CompileArtifacts {
+            envelope: err_env("mkdtemp failed"),
+            package: None,
+            monolith: None,
+        };
     }
+    let out_name = if opts.monolith {
+        "out.tplx"
+    } else {
+        "out.tplc"
+    };
     let mut args: Vec<String> = if build {
         vec![
             "build".into(),
             "--json".into(),
             "-o".into(),
-            "out.tplc".into(),
+            out_name.into(),
         ]
     } else {
         vec!["check".into(), "--json".into()]
@@ -89,9 +165,26 @@ pub(crate) fn do_compile(
         args.push("--time".into());
     }
     if build {
+        if opts.monolith {
+            args.push("--monolith".into());
+            args.push("--package-out".into());
+            args.push("out.tplc".into());
+        }
         if let Some(cache) = compile_cache_dir(cfg) {
             args.push("--cache-dir".into());
             args.push(cache.display().to_string());
+        }
+        if let Some(map) = opts.deploy_map {
+            if std::fs::write(dir.join("deploy.map"), map).is_ok() {
+                args.push("--deploy-map".into());
+                args.push("deploy.map".into());
+            }
+        }
+        if let Some(prev) = opts.change_against {
+            if std::fs::write(dir.join("prev.tplc"), prev).is_ok() {
+                args.push("--change-against".into());
+                args.push("prev.tplc".into());
+            }
         }
     }
     /* auto-resolve library refs from the configured libdirs — same
@@ -151,20 +244,29 @@ pub(crate) fn do_compile(
         env["compile"] = serde_json::json!({"ok": false, "errors": 1});
     }
     env["exit"] = serde_json::json!(exit_code);
+    let mut package = None;
+    let mut monolith = None;
     if build && okv {
-        let pkg = dir.join("out.tplc");
-        if let Ok(data) = std::fs::read(&pkg) {
-            env["package"] = serde_json::json!(b64e(&data));
+        package = std::fs::read(dir.join("out.tplc")).ok();
+        if opts.monolith {
+            monolith = std::fs::read(dir.join("out.tplx")).ok();
+        }
+        if let Some(data) = &package {
+            env["package"] = serde_json::json!(b64e(data));
             /* keep the bytes for the auto-rt supervisor — it boots
             tether-plc from a file, and this is the only .tplc the
             serve side ever sees (the UI ships them over ctl). */
             if data.len() <= 64 * 1024 * 1024 {
-                *cfg.last_pkg.lock().unwrap() = Some(data);
+                *cfg.last_pkg.lock().unwrap() = Some(data.clone());
             }
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
-    env
+    CompileArtifacts {
+        envelope: env,
+        package,
+        monolith,
+    }
 }
 
 /// Persistent compile cache for browser builds. Project sessions keep
