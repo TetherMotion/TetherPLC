@@ -57,6 +57,10 @@ pub struct HaEntity {
     pub icon: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub precision: Option<i32>,
+    /// Select options (select/input_select `options` attribute) or
+    /// climate hvac modes (`hvac_modes`), comma-joined.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<String>,
     /// Library channel kind for an *export* (new HA entity), if the
     /// domain is supported.
     pub kind: u32,
@@ -102,6 +106,18 @@ pub struct HaBinding {
     pub precision: i32,
     /// `plc_to_ha` | `ha_to_plc` | `both`.
     pub direction: String,
+    /// Kind 8 select options / kind 11 hvac modes, comma-separated.
+    #[serde(default)]
+    pub opts: String,
+    /// Optional secondary PLC variable — kind 11 climate: the current
+    /// temperature input (always plc_to_ha regardless of the primary
+    /// direction; the target temperature is the primary `var`).
+    /// Empty = unused.
+    #[serde(default)]
+    pub var2: String,
+    /// IEC type of `var2`.
+    #[serde(default)]
+    pub ty2: String,
 }
 
 /// MQTT broker/device settings shared by every generated channel.
@@ -434,19 +450,37 @@ fn entity_from_value(v: &Value) -> Option<HaEntity> {
         Some((k, d)) => (k, d, true),
         None => (0, "plc_to_ha", false),
     };
-    let writable = matches!(kind, 2 | 3 | 4 | 5);
+    let writable = matches!(kind, 2 | 3 | 4 | 5 | 8 | 9 | 10 | 11);
     let precision = a_num("suggested_display_precision").map(|v| v as i32);
+    // select/input_select carry `options`, climate `hvac_modes` —
+    // both are string arrays in the REST attributes.
+    let options = attrs
+        .and_then(|a| a.get("options").or_else(|| a.get("hvac_modes")))
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .filter(|s| !s.is_empty());
     Some(HaEntity {
         import_topic: format!("homeassistant/{domain}/{object_id}/state"),
         name: a_str("friendly_name").unwrap_or_else(|| humanize(&object_id)),
         unit: a_str("unit_of_measurement"),
         device_class: a_str("device_class"),
-        min: a_num("min"),
-        max: a_num("max"),
-        step: a_num("step"),
+        // number uses min/max/step; climate carries the same range as
+        // min_temp/max_temp/target_temp_step — either feeds the
+        // discovery bounds on re-export
+        min: a_num("min").or_else(|| a_num("min_temp")),
+        max: a_num("max").or_else(|| a_num("max_temp")),
+        step: a_num("step")
+            .or_else(|| a_num("target_temp_step"))
+            .or_else(|| a_num("temp_step")),
         state_class: a_str("state_class"),
         icon: a_str("icon"),
         precision,
+        options,
         kind,
         direction: direction.to_string(),
         supported,
@@ -464,13 +498,15 @@ pub fn kind_for_domain(domain: &str) -> Option<(u32, &'static str)> {
     match domain {
         "sensor" => Some((0, "plc_to_ha")),
         "binary_sensor" => Some((1, "plc_to_ha")),
-        "switch" | "light" | "input_boolean" | "fan" | "cover" | "siren" | "humidifier" => {
-            Some((2, "both"))
-        }
+        "switch" | "input_boolean" | "fan" | "siren" | "humidifier" => Some((2, "both")),
         "number" | "input_number" => Some((3, "both")),
         "button" | "input_button" => Some((4, "ha_to_plc")),
-        "text" | "input_text" | "select" | "input_select" => Some((5, "both")),
+        "text" | "input_text" => Some((5, "both")),
         "event" => Some((6, "ha_to_plc")),
+        "select" | "input_select" => Some((8, "both")),
+        "light" => Some((9, "both")),
+        "cover" => Some((10, "both")),
+        "climate" => Some((11, "both")),
         _ => None,
     }
 }
@@ -493,6 +529,10 @@ pub fn domain_for_kind(kind: u32) -> &'static str {
         4 => "button",
         5 => "text",
         6 => "event",
+        8 => "select",
+        9 => "light",
+        10 => "cover",
+        11 => "climate",
         _ => "sensor",
     }
 }
@@ -501,7 +541,7 @@ pub fn domain_for_kind(kind: u32) -> &'static str {
 pub fn ty_for(kind: u32, domain: &str) -> &'static str {
     match kind {
         1 | 2 | 4 => "BOOL",
-        5 => "STRING[63]",
+        5 | 8 => "STRING[63]",
         7 => match domain {
             "binary_sensor" | "switch" | "light" | "input_boolean" | "fan" | "cover" | "event"
             | "button" | "input_button" => "BOOL",
@@ -540,6 +580,9 @@ pub fn import_binding(e: &HaEntity, var: Option<&str>) -> HaBinding {
         entity_category: String::new(),
         precision: e.precision.unwrap_or(-1),
         direction: "ha_to_plc".into(),
+        opts: String::new(),
+        var2: String::new(),
+        ty2: String::new(),
     }
 }
 
@@ -548,7 +591,7 @@ pub fn export_binding(e: &HaEntity, var: Option<&str>) -> Result<HaBinding, Stri
     if !e.supported {
         return Err(format!(
             "domain `{}` has no export channel kind (supported: sensor, binary_sensor, \
-             switch/light, number, button, text/select, event)",
+             switch, number, button, text, event, select, light, cover, climate)",
             e.domain
         ));
     }
@@ -561,7 +604,7 @@ pub fn export_binding(e: &HaEntity, var: Option<&str>) -> Result<HaBinding, Stri
         min: e.min.unwrap_or(0.0),
         max: e.max.unwrap_or(0.0),
         step: e.step.unwrap_or(0.0),
-        auto_wr: matches!(e.kind, 2 | 3 | 5),
+        auto_wr: matches!(e.kind, 2 | 3 | 5 | 8 | 9 | 10 | 11),
         topic: String::new(),
         var: var
             .map(pin_name)
@@ -574,6 +617,9 @@ pub fn export_binding(e: &HaEntity, var: Option<&str>) -> Result<HaBinding, Stri
         entity_category: String::new(),
         precision: e.precision.unwrap_or(-1),
         direction: direction_for_kind(e.kind).into(),
+        opts: truncate(e.options.as_deref().unwrap_or(""), 127),
+        var2: String::new(),
+        ty2: String::new(),
     })
 }
 
@@ -611,8 +657,8 @@ pub fn signal_binding(
             0
         }
     });
-    if kind > 6 {
-        return Err(format!("kind {kind} is not an export kind (0..6)"));
+    if kind > 11 || kind == 7 {
+        return Err(format!("kind {kind} is not an export kind (0..6, 8..11)"));
     }
     let stem = var.as_str();
     let obj = obj_id
@@ -634,7 +680,7 @@ pub fn signal_binding(
         min: min.unwrap_or(0.0),
         max: max.unwrap_or(0.0),
         step: step.unwrap_or(0.0),
-        auto_wr: matches!(kind, 2 | 3 | 5),
+        auto_wr: matches!(kind, 2 | 3 | 5 | 8 | 9 | 10 | 11),
         topic: String::new(),
         var: var.to_string(),
         ty: if ty.is_empty() {
@@ -648,7 +694,77 @@ pub fn signal_binding(
         entity_category: truncate(entity_category.unwrap_or(""), 15),
         precision: precision.unwrap_or(-1),
         direction: direction_for_kind(kind).into(),
+        opts: String::new(),
+        var2: String::new(),
+        ty2: String::new(),
     })
+}
+
+/// PLC-side struct field carrying a binding's primary signal in the
+/// PLC→HA direction: select text, light brightness/cover position,
+/// climate target temperature (the current temperature is the
+/// secondary `var2` input on `Value`).
+fn in_field(kind: u32) -> &'static str {
+    match kind {
+        1 | 2 => "BVal",
+        5 | 8 => "Txt",
+        11 => "Value2",
+        _ => "Value",
+    }
+}
+
+/// Readback field for the primary signal — `Out*` on the entity/sync
+/// blocks, plain on the bridge CHAN struct.
+fn out_field(kind: u32, ty: &str, entity: bool) -> &'static str {
+    match kind {
+        1 | 2 | 4 => {
+            if entity {
+                "OutBVal"
+            } else {
+                "BVal"
+            }
+        }
+        5 | 6 | 8 => {
+            if entity {
+                "OutTxt"
+            } else {
+                "Txt"
+            }
+        }
+        11 => {
+            if entity {
+                "OutValue2"
+            } else {
+                "Value2"
+            }
+        }
+        7 => {
+            if ty == "BOOL" {
+                if entity {
+                    "OutBVal"
+                } else {
+                    "BVal"
+                }
+            } else if ty.to_ascii_uppercase().starts_with("STRING") {
+                if entity {
+                    "OutTxt"
+                } else {
+                    "Txt"
+                }
+            } else if entity {
+                "OutValue"
+            } else {
+                "Value"
+            }
+        }
+        _ => {
+            if entity {
+                "OutValue"
+            } else {
+                "Value"
+            }
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -747,6 +863,24 @@ fn render_transport_st(fb_name: &str, bindings: &[HaBinding], broker: &HaBroker)
         o.push_str("VAR_INPUT\n");
         for b in &inputs {
             o.push_str(&format!("    {} : {};\n", b.var, b.ty));
+        }
+        o.push_str("END_VAR\n");
+    }
+    // climate's secondary current-temperature input exists whenever
+    // set — it is plc_to_ha even for a ha_to_plc primary.  IEC allows
+    // repeated VAR_INPUT blocks, so no merge gymnastics are needed.
+    let var2s: Vec<&HaBinding> = bindings
+        .iter()
+        .filter(|b| b.kind == 11 && !b.var2.is_empty())
+        .collect();
+    if !var2s.is_empty() {
+        o.push_str("VAR_INPUT\n");
+        for b in &var2s {
+            o.push_str(&format!(
+                "    {} : {};\n",
+                b.var2,
+                if b.ty2.is_empty() { "LREAL" } else { &b.ty2 }
+            ));
         }
         o.push_str("END_VAR\n");
     }
@@ -878,6 +1012,18 @@ fn render_transport_st(fb_name: &str, bindings: &[HaBinding], broker: &HaBroker)
             if b.step != 0.0 {
                 o.push_str(&format!("{ind}{inst}.StepV := {};\n", fmt_real(b.step)));
             }
+            if !b.opts.is_empty() {
+                o.push_str(&format!("{ind}{inst}.Opts := {};\n", st_str(&b.opts)));
+            }
+            if b.kind == 11 {
+                let modes = if b.opts.is_empty() {
+                    "off,heat,auto"
+                } else {
+                    b.opts.as_str()
+                };
+                let first = modes.split(',').next().unwrap_or("off").trim();
+                o.push_str(&format!("{ind}{inst}.Txt := {};\n", st_str(first)));
+            }
             if b.auto_wr {
                 o.push_str(&format!("{ind}{inst}.AutoWr := TRUE;\n"));
             }
@@ -890,12 +1036,17 @@ fn render_transport_st(fb_name: &str, bindings: &[HaBinding], broker: &HaBroker)
     for (i, b) in bindings.iter().enumerate() {
         let inst = format!("{prefix}{}", i + 1);
         if b.direction == "plc_to_ha" || b.direction == "both" {
-            let field = match b.kind {
-                1 | 2 => "BVal",
-                5 => "Txt",
-                _ => "Value",
-            };
+            let field = in_field(b.kind);
             o.push_str(&format!("    {inst}.{field} := {};\n", b.var));
+            if b.kind == 9 {
+                // brightness implies on/off — the REST write pulses
+                // are best-effort either way, but the MQTT side of a
+                // sync block publishes a coherent light
+                o.push_str(&format!("    {inst}.BVal := {} > 0.5;\n", b.var));
+            }
+            if b.kind == 11 && !b.var2.is_empty() {
+                o.push_str(&format!("    {inst}.Value := {};\n", b.var2));
+            }
             let pulse = if api_only && matches!(b.kind, 2 | 3 | 5) {
                 "Command"
             } else {
@@ -916,18 +1067,9 @@ fn render_transport_st(fb_name: &str, bindings: &[HaBinding], broker: &HaBroker)
                 b.var.clone()
             };
             let src = match b.kind {
-                4 | 1 | 2 => format!("{inst}.OutBVal"),
-                5 | 6 => format!("{inst}.OutTxt"),
-                7 => {
-                    if b.ty == "BOOL" {
-                        format!("{inst}.OutBVal")
-                    } else if b.ty.to_ascii_uppercase().starts_with("STRING") {
-                        format!("{inst}.OutTxt")
-                    } else {
-                        format!("{inst}.OutValue")
-                    }
-                }
-                _ => format!("{inst}.OutValue"),
+                4 => format!("{inst}.OutBVal"),
+                6 => format!("{inst}.OutTxt"),
+                _ => format!("{inst}.{}", out_field(b.kind, &b.ty, true)),
             };
             o.push_str(&format!("    {} := {};\n", name, src));
         }
@@ -1006,6 +1148,24 @@ pub fn render_st(fb_name: &str, bindings: &[HaBinding], broker: &HaBroker) -> St
         o.push_str("VAR_INPUT\n");
         for b in &inputs {
             o.push_str(&format!("    {} : {};\n", b.var, b.ty));
+        }
+        o.push_str("END_VAR\n");
+    }
+    // climate's secondary current-temperature input exists whenever
+    // set — it is plc_to_ha even for a ha_to_plc primary.  IEC allows
+    // repeated VAR_INPUT blocks, so no merge gymnastics are needed.
+    let var2s: Vec<&HaBinding> = bindings
+        .iter()
+        .filter(|b| b.kind == 11 && !b.var2.is_empty())
+        .collect();
+    if !var2s.is_empty() {
+        o.push_str("VAR_INPUT\n");
+        for b in &var2s {
+            o.push_str(&format!(
+                "    {} : {};\n",
+                b.var2,
+                if b.ty2.is_empty() { "LREAL" } else { &b.ty2 }
+            ));
         }
         o.push_str("END_VAR\n");
     }
@@ -1106,12 +1266,27 @@ pub fn render_st(fb_name: &str, bindings: &[HaBinding], broker: &HaBroker) -> St
         if !b.topic.is_empty() {
             o.push_str(&format!("{p}.Topic := {};\n", st_str(&b.topic)));
         }
+        if !b.opts.is_empty() {
+            o.push_str(&format!("{p}.Opts := {};\n", st_str(&b.opts)));
+        }
         if b.min != 0.0 || b.max != 0.0 {
             o.push_str(&format!("{p}.MinV := {};\n", fmt_real(b.min)));
             o.push_str(&format!("{p}.MaxV := {};\n", fmt_real(b.max)));
         }
         if b.step != 0.0 {
             o.push_str(&format!("{p}.StepV := {};\n", fmt_real(b.step)));
+        }
+        if b.kind == 11 {
+            // the mode state must be one of the advertised modes
+            // from the start or HA renders it unknown until the
+            // first mode command arrives
+            let modes = if b.opts.is_empty() {
+                "off,heat,auto"
+            } else {
+                b.opts.as_str()
+            };
+            let first = modes.split(',').next().unwrap_or("off").trim();
+            o.push_str(&format!("{p}.Txt := {};\n", st_str(first)));
         }
         if b.auto_wr {
             o.push_str(&format!("{p}.AutoWr := TRUE;\n"));
@@ -1123,49 +1298,40 @@ pub fn render_st(fb_name: &str, bindings: &[HaBinding], broker: &HaBroker) -> St
     // ---- per-scan value wiring ----
     for (i, b) in bindings.iter().enumerate() {
         let p = chan_of(i);
-        match b.kind {
-            0 | 3 => o.push_str(&format!("    {p}.Value := {};\n", b.var)),
-            1 | 2 => o.push_str(&format!("    {p}.BVal := {};\n", b.var)),
-            5 => o.push_str(&format!("    {p}.Txt := {};\n", b.var)),
-            _ => {}
-        }
-        if b.direction == "both" && !single {
-            // keep HA AutoWr commands from being overwritten every scan
-            let guard = match b.kind {
-                3 => format!(
-                    "    IF {} <> last{} THEN {p}.Value := {}; last{} := {}; END_IF;\n",
-                    b.var,
-                    i + 1,
+        let fld = in_field(b.kind);
+        if b.direction == "plc_to_ha" || b.direction == "both" {
+            if b.direction == "both" && !single {
+                // keep HA AutoWr commands from being overwritten
+                // every scan — only write on change
+                o.push_str(&format!(
+                    "    IF {} <> last{} THEN\n        {p}.{fld} := {};\n",
                     b.var,
                     i + 1,
                     b.var
-                ),
-                5 => format!(
-                    "    IF {} <> last{} THEN {p}.Txt := {}; last{} := {}; END_IF;\n",
-                    b.var,
-                    i + 1,
-                    b.var,
-                    i + 1,
-                    b.var
-                ),
-                _ => format!(
-                    "    IF {} <> last{} THEN {p}.BVal := {}; last{} := {}; END_IF;\n",
-                    b.var,
-                    i + 1,
-                    b.var,
+                ));
+                if b.kind == 9 {
+                    // light: brightness implies on/off — without the
+                    // coupling an HA ON would be undone by the stale
+                    // BVal while the PLC only drives the dimmer
+                    o.push_str(&format!("        {p}.BVal := {} > 0.5;\n", b.var));
+                }
+                o.push_str(&format!(
+                    "        last{} := {};\n    END_IF;\n",
                     i + 1,
                     b.var
-                ),
-            };
-            // replace the unconditional assignment emitted above
-            let uncond = match b.kind {
-                3 => format!("    {p}.Value := {};\n", b.var),
-                5 => format!("    {p}.Txt := {};\n", b.var),
-                _ => format!("    {p}.BVal := {};\n", b.var),
-            };
-            if let Some(pos) = o.rfind(&uncond) {
-                o.replace_range(pos..pos + uncond.len(), &guard);
+                ));
+            } else {
+                o.push_str(&format!("    {p}.{fld} := {};\n", b.var));
+                if b.kind == 9 {
+                    o.push_str(&format!("    {p}.BVal := {} > 0.5;\n", b.var));
+                }
             }
+        }
+        // climate: the current temperature is a pure plc_to_ha input
+        // independent of the primary direction — the thermostat card
+        // renders it next to the target
+        if b.kind == 11 && !b.var2.is_empty() {
+            o.push_str(&format!("    {p}.Value := {};\n", b.var2));
         }
     }
     for engine in &engines {
@@ -1185,52 +1351,13 @@ pub fn render_st(fb_name: &str, bindings: &[HaBinding], broker: &HaBroker) -> St
             } else {
                 b.var.clone()
             };
-            // FB_HaEntity exposes OutValue/OutBVal/OutTxt; FB_HaBridge's
-            // channel struct carries the same state as Value/BVal/Txt.
+            // FB_HaEntity exposes OutValue/OutBVal/OutTxt/OutValue2;
+            // FB_HaBridge's channel struct carries the same state as
+            // Value/BVal/Txt/Value2.
             let src = match b.kind {
                 4 => format!("{p}.Event"),
                 6 => format!("{p}.RxTxt"),
-                7 => {
-                    if b.ty == "BOOL" {
-                        if single {
-                            format!("{p}.OutBVal")
-                        } else {
-                            format!("{p}.BVal")
-                        }
-                    } else if b.ty.to_ascii_uppercase().starts_with("STRING") {
-                        if single {
-                            format!("{p}.OutTxt")
-                        } else {
-                            format!("{p}.Txt")
-                        }
-                    } else if single {
-                        format!("{p}.OutValue")
-                    } else {
-                        format!("{p}.Value")
-                    }
-                }
-                0 | 3 => {
-                    if single {
-                        format!("{p}.OutValue")
-                    } else {
-                        format!("{p}.Value")
-                    }
-                }
-                1 | 2 => {
-                    if single {
-                        format!("{p}.OutBVal")
-                    } else {
-                        format!("{p}.BVal")
-                    }
-                }
-                5 => {
-                    if single {
-                        format!("{p}.OutTxt")
-                    } else {
-                        format!("{p}.Txt")
-                    }
-                }
-                _ => format!("{p}.OutValue"),
+                _ => format!("{p}.{}", out_field(b.kind, &b.ty, single)),
             };
             o.push_str(&format!("    {} := {};\n", name, src));
         }
@@ -1432,7 +1559,7 @@ fn truncate(s: &str, n: usize) -> String {
 
 /// Last path segment — `Main.PV` → `PV` (a generated FB pin must be a
 /// plain identifier).
-fn pin_name(s: &str) -> String {
+pub(crate) fn pin_name(s: &str) -> String {
     s.trim()
         .rsplit('.')
         .next()
@@ -1533,11 +1660,17 @@ mod tests {
                          "device_class":"temperature","min":-20,"max":50,"step":0.5}},
           {"entity_id":"switch.pump","state":"on","attributes":{"friendly_name":"Pump"}},
           {"entity_id":"light.kitchen","state":"off","attributes":{}},
-          {"entity_id":"camera.drive","state":"idle","attributes":{}}
+          {"entity_id":"camera.drive","state":"idle","attributes":{}},
+          {"entity_id":"select.mode","state":"auto",
+           "attributes":{"options":["off","auto","manual"]}},
+          {"entity_id":"cover.shutter","state":"open","attributes":{"current_position":42}},
+          {"entity_id":"climate.thermostat","state":"heat",
+           "attributes":{"hvac_modes":["off","heat","auto"],"temperature":21.5,
+                         "current_temperature":19.5,"min_temp":5,"max_temp":35}}
         ]"#;
         let vals: Vec<Value> = serde_json::from_str(raw).unwrap();
         let ents: Vec<HaEntity> = vals.iter().filter_map(entity_from_value).collect();
-        assert_eq!(ents.len(), 4);
+        assert_eq!(ents.len(), 7);
         assert_eq!(ents[0].kind, 0);
         assert_eq!(ents[0].suggested_var, "OutdoorTemperature");
         assert_eq!(
@@ -1547,8 +1680,17 @@ mod tests {
         assert_eq!(ents[1].kind, 2);
         assert_eq!(ents[1].direction, "both");
         assert!(ents[1].writable);
-        assert_eq!(ents[2].kind, 2);
+        assert_eq!(ents[2].kind, 9);
         assert!(!ents[3].supported);
+        assert_eq!(ents[4].kind, 8);
+        assert_eq!(ents[4].direction, "both");
+        assert!(ents[4].writable);
+        assert_eq!(ents[4].options.as_deref(), Some("off,auto,manual"));
+        assert_eq!(ents[5].kind, 10);
+        assert_eq!(ents[6].kind, 11);
+        assert_eq!(ents[6].options.as_deref(), Some("off,heat,auto"));
+        assert_eq!(ents[6].min, Some(5.0));
+        assert_eq!(ents[6].max, Some(35.0));
     }
 
     #[test]
@@ -1567,6 +1709,7 @@ mod tests {
             state_class: None,
             icon: None,
             precision: None,
+            options: None,
             kind: 0,
             direction: "plc_to_ha".into(),
             supported: true,
@@ -1723,6 +1866,7 @@ mod tests {
             state_class: None,
             icon: None,
             precision: None,
+            options: None,
             kind: 1,
             direction: "plc_to_ha".into(),
             supported: true,

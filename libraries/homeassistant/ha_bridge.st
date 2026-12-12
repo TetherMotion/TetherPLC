@@ -38,10 +38,35 @@
 //                             homeassistant/<domain>/<obj>/state) and
 //                             parses it into RxVal/RxTxt/OutValue.
 //                             No discovery config and no state publish.
+//   8 select        both      dropdown with fixed options (Opts,
+//                             comma-separated). Txt published; cmd ->
+//                             RxTxt + Cmd = 1-based option index
+//                             (0 = not in list), AutoWr latches Txt
+//   9 light         both      dimmer: BVal on/off published, Value
+//                             brightness 0..100 published; cmd ON/OFF/
+//                             TOGGLE -> Cmd 1/2/3, brightness cmd ->
+//                             RxVal.  AutoWr couples the aspects:
+//                             brightness>0 switches on, OFF zeroes the
+//                             brightness, ON with 0 restores 100
+//  10 cover         both      position 0..100 (Value) published; cmd
+//                             OPEN/CLOSE/STOP -> Cmd 4/5/6, position
+//                             cmd -> RxVal, AutoWr latches Value
+//  11 climate       both      thermostat: Value = current temperature
+//                             published, Value2 = target temperature
+//                             (published; cmd -> RxVal, AutoWr latches
+//                             Value2), Txt = hvac mode (published; cmd
+//                             -> RxTxt + Cmd = mode index, AutoWr
+//                             latches Txt).  Opts = mode list,
+//                             empty -> off,heat,auto; MinV/MaxV ->
+//                             min/max_temp, StepV -> temp_step
 //
 // Topics:  state  tether/<Dev>/<ObjId>/state
 //          cmd    tether/<Dev>/<ObjId>/set
 //          avail  tether/<Dev>/avail   (retained ON/OFF)
+//          light      brightness  <base>/br , cmd <base>/br/set
+//          cover      position    <base>/pos , cmd <base>/pos/set
+//          climate    current temp <base>/ct , target <base>/tt (+/set)
+//                     mode          <base>/m  (+/set)
 // HA MQTT discovery configs are published retained to
 // homeassistant/<kind>/<Dev>/<ObjId>/config on every connect.
 //
@@ -237,17 +262,127 @@ END_VAR
     END_WHILE;
 END_FUNCTION
 
+// topic builder: tether/<dev>/<obj><suf> — keeps the per-kind topic
+// derivations below one-liners instead of CONCAT chains
+FUNCTION F_HaTop : STRING[127]
+VAR_INPUT
+    dev : STRING[31]; // device id (Dev input)
+    obj : STRING[31]; // channel object id
+    suf : STRING[15]; // suffix incl. leading slash — '/state', '/br/set'
+END_VAR
+VAR
+    t : STRING[127];
+END_VAR
+    t := CONCAT('tether/', dev);
+    t := CONCAT(t, '/');
+    t := CONCAT(t, obj);
+    t := CONCAT(t, suf);
+    F_HaTop := t;
+END_FUNCTION
+
+// comma-separated list -> JSON array literal: 'a, b,c' -> '["a","b","c"]'
+// (tokens are space-trimmed, empty tokens dropped)
+FUNCTION F_HaJsonList : STRING[255]
+VAR_INPUT
+    csv : STRING[127]; // comma-separated tokens — 'off,heat,auto'
+END_VAR
+VAR
+    i : DINT;
+    n : DINT;
+    c : STRING[1];
+    tok : STRING[63];
+    o : STRING[255];
+    first : BOOL;
+END_VAR
+    o := '[';
+    first := TRUE;
+    tok := '';
+    n := LEN(csv);
+    FOR i := 1 TO n + 1 DO
+        IF i > n THEN
+            c := ',';
+        ELSE
+            c := MID(csv, 1, i);
+        END_IF;
+        IF c = ',' THEN
+            WHILE LEN(tok) > 0 AND LEFT(tok, 1) = ' ' DO
+                tok := MID(tok, LEN(tok) - 1, 2);
+            END_WHILE;
+            WHILE LEN(tok) > 0 AND RIGHT(tok, 1) = ' ' DO
+                tok := LEFT(tok, LEN(tok) - 1);
+            END_WHILE;
+            IF LEN(tok) > 0 THEN
+                IF NOT first THEN o := CONCAT(o, ','); END_IF;
+                o := CONCAT(o, '"');
+                o := CONCAT(o, tok);
+                o := CONCAT(o, '"');
+                first := FALSE;
+            END_IF;
+            tok := '';
+        ELSE
+            tok := CONCAT(tok, c);
+        END_IF;
+    END_FOR;
+    o := CONCAT(o, ']');
+    F_HaJsonList := o;
+END_FUNCTION
+
+// 1-based index of s in a comma-separated list, 0 when absent.
+// Comparison is exact after space-trimming, case-sensitive.
+FUNCTION F_HaListIndex : DINT
+VAR_INPUT
+    csv : STRING[127]; // comma-separated tokens — 'off,heat,auto'
+    s : STRING[63]; // token to find
+END_VAR
+VAR
+    i : DINT;
+    n : DINT;
+    c : STRING[1];
+    tok : STRING[63];
+    idx : DINT;
+    hit : DINT;
+END_VAR
+    tok := '';
+    idx := 0;
+    hit := 0;
+    n := LEN(csv);
+    FOR i := 1 TO n + 1 DO
+        IF i > n THEN
+            c := ',';
+        ELSE
+            c := MID(csv, 1, i);
+        END_IF;
+        IF c = ',' THEN
+            WHILE LEN(tok) > 0 AND LEFT(tok, 1) = ' ' DO
+                tok := MID(tok, LEN(tok) - 1, 2);
+            END_WHILE;
+            WHILE LEN(tok) > 0 AND RIGHT(tok, 1) = ' ' DO
+                tok := LEFT(tok, LEN(tok) - 1);
+            END_WHILE;
+            IF LEN(tok) > 0 THEN
+                idx := idx + 1;
+                IF tok = s AND hit = 0 THEN hit := idx; END_IF;
+            END_IF;
+            tok := '';
+        ELSE
+            tok := CONCAT(tok, c);
+        END_IF;
+    END_FOR;
+    F_HaListIndex := hit;
+END_FUNCTION
+
 // ---- channel struct ----
 
 // ST_HaChan — one HA entity channel inside FB_HaBridge.
 // Config fields (user writes): En, Kind, ObjId, Name, Unit, DevCls,
-// MinV, MaxV, StepV, Value, BVal, Txt, AutoWr.
+// MinV, MaxV, StepV, Opts, Value, Value2, BVal, Txt, AutoWr.
 // Runtime fields (bridge writes): HasMsg, MsgCnt, RxVal, RxTxt,
 // Cmd, Event.
 TYPE ST_HaChan : STRUCT
     En : BOOL;
     Kind : DINT;         // 0 sensor 1 binary 2 switch 3 number
-                         // 4 button 5 text 6 event
+                         // 4 button 5 text 6 event 7 ha_state
+                         // 8 select 9 light 10 cover 11 climate
     ObjId : STRING[31];
     Name : STRING[31];
     Unit : STRING[15];
@@ -260,15 +395,20 @@ TYPE ST_HaChan : STRUCT
     MinV : LREAL;
     MaxV : LREAL;
     StepV : LREAL;
+    Opts : STRING[127];  // kind 8: select options, kind 11: hvac modes
+                         // (comma-separated; climate empty -> off,heat,auto)
     AutoWr : BOOL;       // latch command value into published value
-    Value : LREAL;       // published analog value (kinds 0,3)
-    BVal : BOOL;         // published bool state (kinds 1,2)
-    Txt : STRING[63];    // published text payload (kind 5)
+    Value : LREAL;       // published analog value (kinds 0,3,9 bri,10 pos,11 curr temp)
+    Value2 : LREAL;      // kind 11: target temperature
+    BVal : BOOL;         // published bool state (kinds 1,2,9 on/off)
+    Txt : STRING[63];    // published text payload (kinds 5,8,11 mode)
     HasMsg : BOOL;       // runtime: message this scan
     MsgCnt : UDINT;      // runtime: messages received
     RxVal : LREAL;       // runtime: parsed numeric command
     RxTxt : STRING[63];  // runtime: received text/payload
-    Cmd : DINT;          // runtime: switch cmd 1 ON 2 OFF 3 TOGGLE
+    Cmd : DINT;          // runtime: 1 ON 2 OFF 3 TOGGLE (2,9),
+                         // 4 OPEN 5 CLOSE 6 STOP (10),
+                         // 1-based option/mode index (8,11)
     Event : BOOL;        // runtime: event pulse this scan
 END_STRUCT
 END_TYPE
@@ -336,10 +476,20 @@ VAR
     untT : STRING[15];
     clsT : STRING[31];
     rs : STRING[24];
+    subT : STRING[127];   // secondary subscribe topic (multi-topic kinds)
+    optT : STRING[127];   // effective options (climate default applied)
+    asp : DINT;           // aspect index: matched topic / publish loop
+    okA : BOOL;
+    okB : BOOL;
+    nPub : DINT;
+    pubT : ARRAY[1..3] OF STRING[127];
+    pubP : ARRAY[1..3] OF STRING[255];
+    pubGo : ARRAY[1..3] OF BOOL;
     subOk : ARRAY[1..16] OF BOOL;
     discOk : ARRAY[1..16] OF BOOL;
     lastInit : ARRAY[1..16] OF BOOL;
     lastV : ARRAY[1..16] OF LREAL;
+    lastV2 : ARRAY[1..16] OF LREAL;
     lastB : ARRAY[1..16] OF BOOL;
     lastT : ARRAY[1..16] OF STRING[63];
 END_VAR
@@ -474,14 +624,14 @@ END_VAR
     FOR i := 1 TO 16 DO
         IF CHAN[i].En AND (LEN(CHAN[i].ObjId) > 0 OR LEN(CHAN[i].Topic) > 0) THEN
             objT := CHAN[i].ObjId;
-            statT := CONCAT('tether/', devT);
-            statT := CONCAT(statT, '/');
-            statT := CONCAT(statT, objT);
-            statT := CONCAT(statT, '/state');
-            cmdT := CONCAT('tether/', devT);
-            cmdT := CONCAT(cmdT, '/');
-            cmdT := CONCAT(cmdT, objT);
-            cmdT := CONCAT(cmdT, '/set');
+            statT := F_HaTop(devT, objT, '/state');
+            cmdT := F_HaTop(devT, objT, '/set');
+            // effective options: climate falls back to a mode default
+            IF CHAN[i].Kind = 11 AND LEN(CHAN[i].Opts) = 0 THEN
+                optT := 'off,heat,auto';
+            ELSE
+                optT := CHAN[i].Opts;
+            END_IF;
             // event / ha_state kinds: leading '/' in ObjId = absolute topic
             evtT := '';
             IF CHAN[i].Kind = 6 OR CHAN[i].Kind = 7 THEN
@@ -498,24 +648,44 @@ END_VAR
                     END_IF;
                 END_IF;
             END_IF;
-            // subscribe command/event/state topics once per connect
-            IF (CHAN[i].Kind >= 2 AND CHAN[i].Kind <= 7)
+            // subscribe command/event/state topics once per connect —
+            // multi-aspect kinds carry a secondary topic (subT)
+            IF (CHAN[i].Kind >= 2 AND CHAN[i].Kind <= 11)
                AND NOT subOk[i] THEN
                 topic := cmdT;
-                IF CHAN[i].Kind >= 6 THEN topic := evtT; END_IF;
+                subT := '';
+                IF CHAN[i].Kind >= 6 AND CHAN[i].Kind <= 7 THEN
+                    topic := evtT;
+                ELSIF CHAN[i].Kind = 9 THEN
+                    subT := F_HaTop(devT, objT, '/br/set');
+                ELSIF CHAN[i].Kind = 10 THEN
+                    subT := F_HaTop(devT, objT, '/pos/set');
+                ELSIF CHAN[i].Kind = 11 THEN
+                    topic := F_HaTop(devT, objT, '/m/set');
+                    subT := F_HaTop(devT, objT, '/tt/set');
+                END_IF;
+                okA := TRUE;
                 IF LEN(topic) > 0 THEN
                     ch.OP := 5;
                     ch.HANDLE := Hdl;
                     ch.TOPIC := topic;
                     ch.QOS := 0;
                     ch();
-                    IF ch.STATUS = 0 THEN
-                        subOk[i] := TRUE;
-                    END_IF;
+                    okA := ch.STATUS = 0;
                 END_IF;
+                okB := TRUE;
+                IF LEN(subT) > 0 THEN
+                    ch.OP := 5;
+                    ch.HANDLE := Hdl;
+                    ch.TOPIC := subT;
+                    ch.QOS := 0;
+                    ch();
+                    okB := ch.STATUS = 0;
+                END_IF;
+                subOk[i] := okA AND okB;
             END_IF;
             // discovery config (retained) once per connect
-            IF CHAN[i].Kind <= 5 AND NOT discOk[i] THEN
+            IF (CHAN[i].Kind <= 5 OR CHAN[i].Kind >= 8) AND NOT discOk[i] THEN
                 nmT := CHAN[i].Name;
                 untT := CHAN[i].Unit;
                 clsT := CHAN[i].DevCls;
@@ -523,27 +693,70 @@ END_VAR
                 j := CONCAT(j, nmT);
                 j := CONCAT(j, '"');
                 CASE CHAN[i].Kind OF
-                    0, 1, 2, 3, 5:
+                    0, 1, 2, 3, 5, 8, 9:
                         j := CONCAT(j, ',"stat_t":"');
                         j := CONCAT(j, statT);
                         j := CONCAT(j, '"');
                     ELSE
                 END_CASE;
-                IF CHAN[i].Kind = 2 OR CHAN[i].Kind = 3
-                   OR CHAN[i].Kind = 4 OR CHAN[i].Kind = 5 THEN
+                IF (CHAN[i].Kind >= 2 AND CHAN[i].Kind <= 5)
+                   OR CHAN[i].Kind = 8 OR CHAN[i].Kind = 9
+                   OR CHAN[i].Kind = 10 THEN
                     j := CONCAT(j, ',"cmd_t":"');
                     j := CONCAT(j, cmdT);
                     j := CONCAT(j, '"');
                 END_IF;
+                // ---- kind-specific topics/config ----
+                IF CHAN[i].Kind = 8 THEN
+                    j := CONCAT(j, ',"ops":');
+                    j := CONCAT(j, F_HaJsonList(optT));
+                END_IF;
+                IF CHAN[i].Kind = 9 THEN
+                    j := CONCAT(j, ',"bri_stat_t":"');
+                    j := CONCAT(j, F_HaTop(devT, objT, '/br'));
+                    j := CONCAT(j, '","bri_cmd_t":"');
+                    j := CONCAT(j, F_HaTop(devT, objT, '/br/set'));
+                    j := CONCAT(j, '","bri_scl":100');
+                END_IF;
+                IF CHAN[i].Kind = 10 THEN
+                    j := CONCAT(j, ',"pos_t":"');
+                    j := CONCAT(j, F_HaTop(devT, objT, '/pos'));
+                    j := CONCAT(j, '","set_pos_t":"');
+                    j := CONCAT(j, F_HaTop(devT, objT, '/pos/set'));
+                    j := CONCAT(j, '"');
+                END_IF;
+                IF CHAN[i].Kind = 11 THEN
+                    j := CONCAT(j, ',"curr_temp_t":"');
+                    j := CONCAT(j, F_HaTop(devT, objT, '/ct'));
+                    j := CONCAT(j, '","temp_stat_t":"');
+                    j := CONCAT(j, F_HaTop(devT, objT, '/tt'));
+                    j := CONCAT(j, '","temp_cmd_t":"');
+                    j := CONCAT(j, F_HaTop(devT, objT, '/tt/set'));
+                    j := CONCAT(j, '","mode_stat_t":"');
+                    j := CONCAT(j, F_HaTop(devT, objT, '/m'));
+                    j := CONCAT(j, '","mode_cmd_t":"');
+                    j := CONCAT(j, F_HaTop(devT, objT, '/m/set'));
+                    j := CONCAT(j, '","modes":');
+                    j := CONCAT(j, F_HaJsonList(optT));
+                    IF CHAN[i].MaxV > CHAN[i].MinV THEN
+                        rs := F_HaRealStr(CHAN[i].MinV);
+                        j := CONCAT(j, ',"min_temp":');
+                        j := CONCAT(j, rs);
+                        rs := F_HaRealStr(CHAN[i].MaxV);
+                        j := CONCAT(j, ',"max_temp":');
+                        j := CONCAT(j, rs);
+                    END_IF;
+                    IF CHAN[i].StepV > 0.0 THEN
+                        rs := F_HaRealStr(CHAN[i].StepV);
+                        j := CONCAT(j, ',"temp_step":');
+                        j := CONCAT(j, rs);
+                    END_IF;
+                END_IF;
+                // ---- numeric decorations (sensor/number) ----
                 IF CHAN[i].Kind = 0 OR CHAN[i].Kind = 3 THEN
                     IF LEN(untT) > 0 THEN
                         j := CONCAT(j, ',"unit_of_measurement":"');
                         j := CONCAT(j, untT);
-                        j := CONCAT(j, '"');
-                    END_IF;
-                    IF LEN(clsT) > 0 THEN
-                        j := CONCAT(j, ',"dev_cla":"');
-                        j := CONCAT(j, clsT);
                         j := CONCAT(j, '"');
                     END_IF;
                     IF LEN(CHAN[i].StatCls) > 0
@@ -551,22 +764,6 @@ END_VAR
                         j := CONCAT(j, ',"stat_cla":"');
                         j := CONCAT(j, CHAN[i].StatCls);
                         j := CONCAT(j, '"');
-                    END_IF;
-                    IF LEN(CHAN[i].Icon) > 0
-                       AND LEN(j) + LEN(CHAN[i].Icon) + 10 < 500 THEN
-                        j := CONCAT(j, ',"ic":"');
-                        j := CONCAT(j, CHAN[i].Icon);
-                        j := CONCAT(j, '"');
-                    END_IF;
-                    IF LEN(CHAN[i].EntCat) > 0
-                       AND LEN(j) + LEN(CHAN[i].EntCat) + 14 < 500 THEN
-                        j := CONCAT(j, ',"ent_cat":"');
-                        j := CONCAT(j, CHAN[i].EntCat);
-                        j := CONCAT(j, '"');
-                    END_IF;
-                    IF CHAN[i].Prec >= 0 AND LEN(j) + 26 < 500 THEN
-                        j := CONCAT(j, ',"sug_dsp_prc":');
-                        j := CONCAT(j, F_HaIntStr(CHAN[i].Prec));
                     END_IF;
                     IF CHAN[i].MaxV > CHAN[i].MinV THEN
                         rs := F_HaRealStr(CHAN[i].MinV);
@@ -581,6 +778,32 @@ END_VAR
                         j := CONCAT(j, ',"step":');
                         j := CONCAT(j, rs);
                     END_IF;
+                END_IF;
+                // device_class: sensor/binary_sensor/number/cover
+                IF CHAN[i].Kind = 0 OR CHAN[i].Kind = 1
+                   OR CHAN[i].Kind = 3 OR CHAN[i].Kind = 10 THEN
+                    IF LEN(clsT) > 0 THEN
+                        j := CONCAT(j, ',"dev_cla":"');
+                        j := CONCAT(j, clsT);
+                        j := CONCAT(j, '"');
+                    END_IF;
+                END_IF;
+                // ---- generic decorations (all discovery kinds) ----
+                IF LEN(CHAN[i].Icon) > 0
+                   AND LEN(j) + LEN(CHAN[i].Icon) + 10 < 500 THEN
+                    j := CONCAT(j, ',"ic":"');
+                    j := CONCAT(j, CHAN[i].Icon);
+                    j := CONCAT(j, '"');
+                END_IF;
+                IF LEN(CHAN[i].EntCat) > 0
+                   AND LEN(j) + LEN(CHAN[i].EntCat) + 14 < 500 THEN
+                    j := CONCAT(j, ',"ent_cat":"');
+                    j := CONCAT(j, CHAN[i].EntCat);
+                    j := CONCAT(j, '"');
+                END_IF;
+                IF CHAN[i].Prec >= 0 AND LEN(j) + 26 < 500 THEN
+                    j := CONCAT(j, ',"sug_dsp_prc":');
+                    j := CONCAT(j, F_HaIntStr(CHAN[i].Prec));
                 END_IF;
                 j := CONCAT(j, ',"avty_t":"');
                 j := CONCAT(j, avT);
@@ -598,8 +821,6 @@ END_VAR
                 j := CONCAT(j, '-');
                 j := CONCAT(j, objT);
                 j := CONCAT(j, '"}');
-                ch.OP := 4;
-                ch.HANDLE := Hdl;
                 // topic: homeassistant/<comp>/<dev>/<obj>/config
                 topic := '';
                 CASE CHAN[i].Kind OF
@@ -609,64 +830,121 @@ END_VAR
                     3: topic := 'number';
                     4: topic := 'button';
                     5: topic := 'text';
+                    8: topic := 'select';
+                    9: topic := 'light';
+                    10: topic := 'cover';
+                    11: topic := 'climate';
                 END_CASE;
-                cfgT := CONCAT('homeassistant/', topic);
-                cfgT := CONCAT(cfgT, '/');
-                cfgT := CONCAT(cfgT, devT);
-                cfgT := CONCAT(cfgT, '/');
-                cfgT := CONCAT(cfgT, objT);
-                cfgT := CONCAT(cfgT, '/config');
-                ch.TOPIC := cfgT;
-                ch.PAYLOAD := j;
-                ch.QOS := 0;
-                ch.FLG_RETAIN := 1;
-                ch();
-                IF ch.STATUS = 0 THEN
-                    discOk[i] := TRUE;
-                    TxCnt := TxCnt + 1;
-                END_IF;
-            END_IF;
-            // publish state on change or heartbeat (kinds 0,1,2,3,5)
-            IF CHAN[i].Kind <= 5 AND CHAN[i].Kind <> 4 THEN
-                got := FALSE;
-                pay := '';
-                CASE CHAN[i].Kind OF
-                    0, 3:
-                        pay := F_HaRealStr(CHAN[i].Value);
-                        IF forcePub OR NOT lastInit[i]
-                           OR CHAN[i].Value <> lastV[i] THEN
-                            got := TRUE;
-                        END_IF;
-                        lastV[i] := CHAN[i].Value;
-                    1, 2:
-                        IF CHAN[i].BVal THEN pay := 'ON';
-                        ELSE pay := 'OFF'; END_IF;
-                        IF forcePub OR NOT lastInit[i]
-                           OR CHAN[i].BVal <> lastB[i] THEN
-                            got := TRUE;
-                        END_IF;
-                        lastB[i] := CHAN[i].BVal;
-                    5:
-                        pay := CHAN[i].Txt;
-                        IF forcePub OR NOT lastInit[i]
-                           OR CHAN[i].Txt <> lastT[i] THEN
-                            got := TRUE;
-                        END_IF;
-                        lastT[i] := CHAN[i].Txt;
-                END_CASE;
-                IF got THEN
+                IF LEN(j) < 500 AND LEN(topic) > 0 THEN
+                    cfgT := CONCAT('homeassistant/', topic);
+                    cfgT := CONCAT(cfgT, '/');
+                    cfgT := CONCAT(cfgT, devT);
+                    cfgT := CONCAT(cfgT, '/');
+                    cfgT := CONCAT(cfgT, objT);
+                    cfgT := CONCAT(cfgT, '/config');
                     ch.OP := 4;
                     ch.HANDLE := Hdl;
-                    ch.TOPIC := statT;
-                    ch.PAYLOAD := pay;
+                    ch.TOPIC := cfgT;
+                    ch.PAYLOAD := j;
                     ch.QOS := 0;
-                    ch.FLG_RETAIN := 0;
+                    ch.FLG_RETAIN := 1;
                     ch();
                     IF ch.STATUS = 0 THEN
-                        lastInit[i] := TRUE;
+                        discOk[i] := TRUE;
                         TxCnt := TxCnt + 1;
                     END_IF;
+                ELSE
+                    // oversized JSON (the MQTT payload cap truncates at
+                    // 511) is deterministic — retrying hotloops and
+                    // publishing it would hand HA invalid JSON.  Give
+                    // up on discovery for this channel: shorten Dev/
+                    // ObjId or drop decorations.
+                    discOk[i] := TRUE;
                 END_IF;
+            END_IF;
+            // publish state on change or heartbeat — multi-aspect
+            // kinds (9 light, 11 climate) collect up to three
+            // (topic, payload) pairs, then publish in one loop
+            IF (CHAN[i].Kind <= 5 AND CHAN[i].Kind <> 4)
+               OR CHAN[i].Kind >= 8 THEN
+                nPub := 0;
+                CASE CHAN[i].Kind OF
+                    0, 3:
+                        nPub := 1;
+                        pubT[1] := statT;
+                        pubP[1] := F_HaRealStr(CHAN[i].Value);
+                        pubGo[1] := forcePub OR NOT lastInit[i]
+                                    OR CHAN[i].Value <> lastV[i];
+                        lastV[i] := CHAN[i].Value;
+                    1, 2:
+                        nPub := 1;
+                        pubT[1] := statT;
+                        IF CHAN[i].BVal THEN pubP[1] := 'ON';
+                        ELSE pubP[1] := 'OFF'; END_IF;
+                        pubGo[1] := forcePub OR NOT lastInit[i]
+                                    OR CHAN[i].BVal <> lastB[i];
+                        lastB[i] := CHAN[i].BVal;
+                    5, 8:
+                        nPub := 1;
+                        pubT[1] := statT;
+                        pubP[1] := CHAN[i].Txt;
+                        pubGo[1] := forcePub OR NOT lastInit[i]
+                                    OR CHAN[i].Txt <> lastT[i];
+                        lastT[i] := CHAN[i].Txt;
+                    9:
+                        nPub := 2;
+                        pubT[1] := statT;
+                        IF CHAN[i].BVal THEN pubP[1] := 'ON';
+                        ELSE pubP[1] := 'OFF'; END_IF;
+                        pubGo[1] := forcePub OR NOT lastInit[i]
+                                    OR CHAN[i].BVal <> lastB[i];
+                        lastB[i] := CHAN[i].BVal;
+                        pubT[2] := F_HaTop(devT, objT, '/br');
+                        pubP[2] := F_HaIntStr(LREAL_TO_DINT(CHAN[i].Value + 0.5));
+                        pubGo[2] := forcePub OR NOT lastInit[i]
+                                    OR CHAN[i].Value <> lastV[i];
+                        lastV[i] := CHAN[i].Value;
+                    10:
+                        nPub := 1;
+                        pubT[1] := F_HaTop(devT, objT, '/pos');
+                        pubP[1] := F_HaIntStr(LREAL_TO_DINT(CHAN[i].Value + 0.5));
+                        pubGo[1] := forcePub OR NOT lastInit[i]
+                                    OR CHAN[i].Value <> lastV[i];
+                        lastV[i] := CHAN[i].Value;
+                    11:
+                        nPub := 3;
+                        pubT[1] := F_HaTop(devT, objT, '/ct');
+                        pubP[1] := F_HaRealStr(CHAN[i].Value);
+                        pubGo[1] := forcePub OR NOT lastInit[i]
+                                    OR CHAN[i].Value <> lastV[i];
+                        lastV[i] := CHAN[i].Value;
+                        pubT[2] := F_HaTop(devT, objT, '/tt');
+                        pubP[2] := F_HaRealStr(CHAN[i].Value2);
+                        pubGo[2] := forcePub OR NOT lastInit[i]
+                                    OR CHAN[i].Value2 <> lastV2[i];
+                        lastV2[i] := CHAN[i].Value2;
+                        pubT[3] := F_HaTop(devT, objT, '/m');
+                        pubP[3] := CHAN[i].Txt;
+                        pubGo[3] := forcePub OR NOT lastInit[i]
+                                    OR CHAN[i].Txt <> lastT[i];
+                        lastT[i] := CHAN[i].Txt;
+                    ELSE
+                END_CASE;
+                FOR asp := 1 TO 3 DO
+                    IF asp <= nPub AND pubGo[asp] THEN
+                        ch.OP := 4;
+                        ch.HANDLE := Hdl;
+                        ch.TOPIC := pubT[asp];
+                        ch.PAYLOAD := pubP[asp];
+                        ch.QOS := 0;
+                        ch.FLG_RETAIN := 0;
+                        ch();
+                        IF ch.STATUS = 0 THEN
+                            lastInit[i] := TRUE;
+                            TxCnt := TxCnt + 1;
+                        END_IF;
+                    END_IF;
+                END_FOR;
             END_IF;
         END_IF;
     END_FOR;
@@ -684,13 +962,17 @@ END_VAR
             got := FALSE;
             FOR i := 1 TO 16 DO
                 IF CHAN[i].En AND CHAN[i].Kind >= 2
-                   AND CHAN[i].Kind <= 7 THEN
-                    // rebuild this channel's subscribe topic
+                   AND CHAN[i].Kind <= 11 THEN
+                    // rebuild this channel's subscribe topics; asp
+                    // records which aspect matched (1 primary, 2
+                    // secondary — brightness/position/target-temp)
                     objT := CHAN[i].ObjId;
-                    cmdT := CONCAT('tether/', devT);
-                    cmdT := CONCAT(cmdT, '/');
-                    cmdT := CONCAT(cmdT, objT);
-                    cmdT := CONCAT(cmdT, '/set');
+                    cmdT := F_HaTop(devT, objT, '/set');
+                    IF CHAN[i].Kind = 11 AND LEN(CHAN[i].Opts) = 0 THEN
+                        optT := 'off,heat,auto';
+                    ELSE
+                        optT := CHAN[i].Opts;
+                    END_IF;
                     evtT := '';
                     IF CHAN[i].Kind = 6 OR CHAN[i].Kind = 7 THEN
                         IF CHAN[i].Kind = 7 AND LEN(CHAN[i].Topic) > 0 THEN
@@ -706,10 +988,31 @@ END_VAR
                             END_IF;
                         END_IF;
                     END_IF;
-                    IF (CHAN[i].Kind < 6
-                        AND F_HaTopicMatch(cmdT, topic))
-                       OR (CHAN[i].Kind >= 6
-                        AND F_HaTopicMatch(evtT, topic)) THEN
+                    asp := 0;
+                    IF CHAN[i].Kind = 6 OR CHAN[i].Kind = 7 THEN
+                        IF F_HaTopicMatch(evtT, topic) THEN asp := 1; END_IF;
+                    ELSIF CHAN[i].Kind = 9 THEN
+                        IF F_HaTopicMatch(F_HaTop(devT, objT, '/br/set'), topic) THEN
+                            asp := 2;
+                        ELSIF F_HaTopicMatch(cmdT, topic) THEN
+                            asp := 1;
+                        END_IF;
+                    ELSIF CHAN[i].Kind = 10 THEN
+                        IF F_HaTopicMatch(F_HaTop(devT, objT, '/pos/set'), topic) THEN
+                            asp := 2;
+                        ELSIF F_HaTopicMatch(cmdT, topic) THEN
+                            asp := 1;
+                        END_IF;
+                    ELSIF CHAN[i].Kind = 11 THEN
+                        IF F_HaTopicMatch(F_HaTop(devT, objT, '/tt/set'), topic) THEN
+                            asp := 2;
+                        ELSIF F_HaTopicMatch(F_HaTop(devT, objT, '/m/set'), topic) THEN
+                            asp := 1;
+                        END_IF;
+                    ELSE
+                        IF F_HaTopicMatch(cmdT, topic) THEN asp := 1; END_IF;
+                    END_IF;
+                    IF asp > 0 THEN
                         got := TRUE;
                         CHAN[i].MsgCnt := CHAN[i].MsgCnt + 1;
                         CHAN[i].RxTxt := LEFT(pay, 63);
@@ -717,26 +1020,54 @@ END_VAR
                         CHAN[i].HasMsg := TRUE;
                         CHAN[i].Cmd := 0;
                         CASE CHAN[i].Kind OF
-                            2: // switch
-                                IF LEFT(pay, 2) = 'ON'
-                                   OR LEFT(pay, 1) = '1' THEN
-                                    CHAN[i].Cmd := 1;
-                                    CHAN[i].RxVal := 1.0;
-                                ELSIF LEFT(pay, 3) = 'OFF'
-                                      OR LEFT(pay, 1) = '0' THEN
-                                    CHAN[i].Cmd := 2;
-                                    CHAN[i].RxVal := 0.0;
-                                ELSIF LEFT(pay, 6) = 'TOGGLE' THEN
-                                    CHAN[i].Cmd := 3;
-                                    CHAN[i].RxVal := -1.0;
-                                END_IF;
-                                IF CHAN[i].AutoWr AND CHAN[i].Cmd > 0 THEN
-                                    IF CHAN[i].Cmd = 1 THEN
-                                        CHAN[i].BVal := TRUE;
-                                    ELSIF CHAN[i].Cmd = 2 THEN
-                                        CHAN[i].BVal := FALSE;
-                                    ELSE
-                                        CHAN[i].BVal := NOT CHAN[i].BVal;
+                            2, 9: // switch / light on-off (+brightness asp 2)
+                                IF CHAN[i].Kind = 9 AND asp = 2 THEN
+                                    // brightness command 0..100 — a
+                                    // positive brightness implies ON
+                                    CHAN[i].RxVal := F_HaStrReal(pay);
+                                    IF CHAN[i].RxVal < 0.0 THEN
+                                        CHAN[i].RxVal := 0.0;
+                                    END_IF;
+                                    IF CHAN[i].RxVal > 100.0 THEN
+                                        CHAN[i].RxVal := 100.0;
+                                    END_IF;
+                                    IF CHAN[i].AutoWr THEN
+                                        CHAN[i].Value := CHAN[i].RxVal;
+                                        CHAN[i].BVal := CHAN[i].RxVal > 0.0;
+                                    END_IF;
+                                ELSE
+                                    IF LEFT(pay, 2) = 'ON'
+                                       OR LEFT(pay, 1) = '1' THEN
+                                        CHAN[i].Cmd := 1;
+                                        CHAN[i].RxVal := 1.0;
+                                    ELSIF LEFT(pay, 3) = 'OFF'
+                                          OR LEFT(pay, 1) = '0' THEN
+                                        CHAN[i].Cmd := 2;
+                                        CHAN[i].RxVal := 0.0;
+                                    ELSIF LEFT(pay, 6) = 'TOGGLE' THEN
+                                        CHAN[i].Cmd := 3;
+                                        CHAN[i].RxVal := -1.0;
+                                    END_IF;
+                                    IF CHAN[i].AutoWr AND CHAN[i].Cmd > 0 THEN
+                                        IF CHAN[i].Cmd = 1 THEN
+                                            CHAN[i].BVal := TRUE;
+                                        ELSIF CHAN[i].Cmd = 2 THEN
+                                            CHAN[i].BVal := FALSE;
+                                        ELSE
+                                            CHAN[i].BVal := NOT CHAN[i].BVal;
+                                        END_IF;
+                                        // light couples the aspects:
+                                        // OFF zeroes the brightness,
+                                        // ON at 0 restores full
+                                        IF CHAN[i].Kind = 9 THEN
+                                            IF CHAN[i].BVal THEN
+                                                IF CHAN[i].Value <= 0.0 THEN
+                                                    CHAN[i].Value := 100.0;
+                                                END_IF;
+                                            ELSE
+                                                CHAN[i].Value := 0.0;
+                                            END_IF;
+                                        END_IF;
                                     END_IF;
                                 END_IF;
                             3: // number
@@ -754,6 +1085,53 @@ END_VAR
                             5: // text
                                 IF CHAN[i].AutoWr THEN
                                     CHAN[i].Txt := LEFT(pay, 63);
+                                END_IF;
+                            8: // select — payload is the option string;
+                               // Cmd carries the 1-based list index
+                                CHAN[i].Cmd := F_HaListIndex(optT, LEFT(pay, 63));
+                                IF CHAN[i].AutoWr THEN
+                                    CHAN[i].Txt := LEFT(pay, 63);
+                                END_IF;
+                            10: // cover — OPEN/CLOSE/STOP or position
+                                IF asp = 2 THEN
+                                    CHAN[i].RxVal := F_HaStrReal(pay);
+                                    IF CHAN[i].RxVal < 0.0 THEN
+                                        CHAN[i].RxVal := 0.0;
+                                    END_IF;
+                                    IF CHAN[i].RxVal > 100.0 THEN
+                                        CHAN[i].RxVal := 100.0;
+                                    END_IF;
+                                    IF CHAN[i].AutoWr THEN
+                                        CHAN[i].Value := CHAN[i].RxVal;
+                                    END_IF;
+                                ELSE
+                                    IF LEFT(pay, 4) = 'OPEN' THEN
+                                        CHAN[i].Cmd := 4;
+                                    ELSIF LEFT(pay, 5) = 'CLOSE' THEN
+                                        CHAN[i].Cmd := 5;
+                                    ELSIF LEFT(pay, 4) = 'STOP' THEN
+                                        CHAN[i].Cmd := 6;
+                                    END_IF;
+                                END_IF;
+                            11: // climate — mode (asp 1) / target temp
+                                IF asp = 2 THEN
+                                    CHAN[i].RxVal := F_HaStrReal(pay);
+                                    IF CHAN[i].MaxV > CHAN[i].MinV THEN
+                                        IF CHAN[i].RxVal < CHAN[i].MinV THEN
+                                            CHAN[i].RxVal := CHAN[i].MinV;
+                                        END_IF;
+                                        IF CHAN[i].RxVal > CHAN[i].MaxV THEN
+                                            CHAN[i].RxVal := CHAN[i].MaxV;
+                                        END_IF;
+                                    END_IF;
+                                    IF CHAN[i].AutoWr THEN
+                                        CHAN[i].Value2 := CHAN[i].RxVal;
+                                    END_IF;
+                                ELSE
+                                    CHAN[i].Cmd := F_HaListIndex(optT, LEFT(pay, 63));
+                                    IF CHAN[i].AutoWr THEN
+                                        CHAN[i].Txt := LEFT(pay, 63);
+                                    END_IF;
                                 END_IF;
                             7: // existing HA entity state mirror
                                 IF LEFT(pay, 11) = 'unavailable'

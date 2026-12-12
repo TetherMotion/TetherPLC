@@ -7,7 +7,8 @@ Serves:
   POST /api/services/<domain>/<svc>-> 200 (command; body logged)
   POST /api/states/<entity_id>     -> 200 (state write; body logged)
 
-Requires `Authorization: Bearer test` (any other token -> 401),
+Accepts `Authorization: Bearer test` or the JWT-shaped token used by
+ha_api_case.st (any other token -> 401),
 matching HA's long-lived-token contract closely enough to exercise
 the client.  An optional second argument is a JSONL request log the
 shell tests inspect for command/write payloads.
@@ -50,8 +51,14 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
+    TOKENS = {
+        "Bearer test",
+        # ha_api_case.st exercises a JWT-shaped long-lived token
+        "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJ0ZXN0LXBseSIsImlhdCI6MTcwMDAwMDAwMCwiZXhwIjoyMDAwMDAwMDAwfQ.sig_abcd1234-ABCD_xyz9876",
+    }
+
     def _authed(self):
-        if self.headers.get("Authorization") != "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJ0ZXN0LXBseSIsImlhdCI6MTcwMDAwMDAwMCwiZXhwIjoyMDAwMDAwMDAwfQ.sig_abcd1234-ABCD_xyz9876":
+        if self.headers.get("Authorization") not in self.TOKENS:
             self.send_error(401)
             return False
         return True

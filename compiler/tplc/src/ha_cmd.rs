@@ -32,6 +32,11 @@ COMMON OPTIONS (add):
   --name N --obj ID --unit U --dev-class C --min V --max V --step V
   --state-class S --icon I --entity-category C --precision N
                               readout/display metadata (single binding only)
+  --opts a,b,c                kind 8 select options (every select binding)
+  --modes a,b,c               kind 11 hvac modes (every climate binding,
+                              default off,heat,auto)
+  --var2 VAR                  kind 11 climate: secondary PLC input for the
+                              current temperature (LREAL)
 
 ENV:
   TPLC_HA_TOKEN / HA_TOKEN    used when --token is omitted
@@ -187,6 +192,9 @@ struct AddOpts {
     icon: Option<String>,
     entity_category: Option<String>,
     precision: Option<i32>,
+    opts: Option<String>,
+    modes: Option<String>,
+    var2: Option<String>,
 }
 
 fn add(args: &[String]) -> i32 {
@@ -215,6 +223,9 @@ fn add(args: &[String]) -> i32 {
         icon: None,
         entity_category: None,
         precision: None,
+        opts: None,
+        modes: None,
+        var2: None,
     };
     let mut i = 0;
     while i < args.len() {
@@ -261,6 +272,9 @@ fn add(args: &[String]) -> i32 {
             "--icon" => o.icon = Some(val(&mut i)),
             "--entity-category" => o.entity_category = Some(val(&mut i)),
             "--precision" => o.precision = val(&mut i).parse().ok(),
+            "--opts" => o.opts = Some(val(&mut i)),
+            "--modes" => o.modes = Some(val(&mut i)),
+            "--var2" => o.var2 = Some(val(&mut i)),
             "--out" => o.out = Some(val(&mut i)),
             "--json" => o.json = true,
             "--name-fb" => o.fb_name = val(&mut i),
@@ -431,6 +445,27 @@ fn add(args: &[String]) -> i32 {
         }
     }
 
+    // --opts/--modes/--var2 apply to every binding they fit —
+    // single-binding or not, a select without options is useless
+    for b in &mut bindings {
+        if let Some(v) = &o.opts {
+            if b.kind == 8 {
+                b.opts = v.clone();
+            }
+        }
+        if let Some(v) = &o.modes {
+            if b.kind == 11 {
+                b.opts = v.clone();
+            }
+        }
+        if let Some(v) = &o.var2 {
+            if b.kind == 11 {
+                b.var2 = crate::ha::pin_name(v);
+                b.ty2 = "LREAL".into();
+            }
+        }
+    }
+
     let st = render_st(&o.fb_name, &bindings, &o.broker);
     if o.json {
         println!(
@@ -482,10 +517,11 @@ fn offline_entity(id: &str) -> Option<HaEntity> {
         state_class: None,
         icon: None,
         precision: None,
+        options: None,
         kind,
         direction: direction.to_string(),
         supported,
-        writable: matches!(kind, 2 | 3 | 4 | 5),
+        writable: matches!(kind, 2 | 3 | 4 | 5 | 8 | 9 | 10 | 11),
         import_topic: format!("homeassistant/{domain}/{object_id}/state"),
         suggested_var: crate::ha::ident_from(object_id),
     })

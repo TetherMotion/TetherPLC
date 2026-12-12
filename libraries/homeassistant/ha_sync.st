@@ -38,7 +38,9 @@ VAR_INPUT
     HaCycle : TIME;          // poll period (0 -> 1 s)
     // ---- entity ----
     En : BOOL; // enable the entity — FALSE = no discovery, no sync
-    Kind : UDINT;            // 0..7
+    Kind : UDINT;            // 0..11 (REST fallback commands are only
+                             // wired for the classic kinds; the new
+                             // HMI kinds sync fully over MQTT)
     ObjId : STRING[31]; // entity object id for MQTT discovery/state topics
     EntityId : STRING[63];   // domain.object_id (REST path)
     Topic : STRING[127];     // kind 7 statestream topic (MQTT)
@@ -48,12 +50,14 @@ VAR_INPUT
     StatCls : STRING[31];    // HA state_class attribute (measurement, ...)
     Icon : STRING[31];       // mdi icon attribute
     Prec : DINT;             // suggested_display_precision; <0 omit
-    MinV : LREAL; // number lower bound (kind 3)
-    MaxV : LREAL; // number upper bound (kind 3)
-    StepV : LREAL; // number step granularity (kind 3)
+    MinV : LREAL; // number lower bound (kind 3); climate min_temp (kind 11)
+    MaxV : LREAL; // number upper bound (kind 3); climate max_temp (kind 11)
+    StepV : LREAL; // number step granularity (kind 3); climate temp_step (kind 11)
+    Opts : STRING[127];      // kind 8 select options / kind 11 hvac modes (comma-separated)
     AutoWr : BOOL;           // HA cmd latches into published value (MQTT path)
     // ---- values / requests ----
     Value : LREAL; // desired analog value PLC->HA — copied on change only
+    Value2 : LREAL;          // desired target temperature PLC->HA (kind 11) — copied on change only
     BVal : BOOL; // desired bool state PLC->HA — copied on change only; read OutBVal for the actual state
     Txt : STRING[63]; // desired text PLC->HA — copied on change only
     Read : BOOL;             // force an immediate read
@@ -67,6 +71,7 @@ VAR_OUTPUT
     Err : BOOL; // TRUE when the last operation failed
     ErrId : UDINT; // error code of the last failure — 0 = none
     OutValue : LREAL; // actual analog value as HA knows it — wire this for HA->PLC inputs
+    OutValue2 : LREAL;       // actual target temperature as HA knows it (kind 11, MQTT path)
     OutBVal : BOOL; // actual bool state as HA knows it — can differ from BVal after HA-side changes; wire this for HA->PLC inputs
     OutTxt : STRING[63]; // actual text state as HA knows it
     StateTxt : STRING[127]; // raw HA state string
@@ -104,7 +109,9 @@ END_VAR
     mq.MinV := MinV;
     mq.MaxV := MaxV;
     mq.StepV := StepV;
+    mq.Opts := Opts;
     mq.Value := Value;
+    mq.Value2 := Value2;
     mq.BVal := BVal;
     mq.Txt := Txt;
     mq.AutoWr := AutoWr;
@@ -168,6 +175,7 @@ END_VAR
         Err := mq.Err;
         ErrId := mq.ErrId;
         OutValue := mq.OutValue;
+        OutValue2 := mq.OutValue2;
         OutBVal := mq.OutBVal;
         OutTxt := mq.OutTxt;
         StateTxt := '';
@@ -176,6 +184,7 @@ END_VAR
         Err := api.Err;
         ErrId := api.ErrId;
         OutValue := api.OutValue;
+        OutValue2 := 0.0;
         OutBVal := api.OutBVal;
         OutTxt := api.OutTxt;
         StateTxt := api.StateTxt;

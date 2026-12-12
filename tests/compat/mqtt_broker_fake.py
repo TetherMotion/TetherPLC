@@ -20,6 +20,7 @@ BOUNCE = [None] # {'topic','delay'} one-shot self-bounce
 RESPONDER = [None]  # topic that triggers a req/resp reply
 INJECT = []         # [{'topic','payload','delay','period','next'}]
 WS_MODE = [False]   # --ws: HTTP upgrade then RFC6455 framing
+LOGPUB = [False]  # --logpub: print every client publish as 'PUB <topic> <payload>'
 
 WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 
@@ -454,6 +455,9 @@ def handle(conn):
                 if flags & 1:  # retain flag: store for later subscribers
                     with LOCK:
                         RETAINED[topic] = payload
+                if LOGPUB[0]:
+                    print('PUB %s %s' % (topic, payload.decode('utf-8', 'replace')),
+                          flush=True)
                 publish_to(topic, payload, qos, props_raw)
                 # request/response responder: a v5 publish carrying
                 # ResponseTopic + CorrelationData gets a 'pong' reply
@@ -615,6 +619,9 @@ def main():
     # optional req/resp responder: --responder <request-topic>
     if '--responder' in sys.argv:
         RESPONDER[0] = sys.argv[sys.argv.index('--responder') + 1]
+    # optional publish logging: --logpub prints 'PUB <topic> <payload>'
+    if '--logpub' in sys.argv:
+        LOGPUB[0] = True
     # optional timed injections: --inject <topic>|<payload>|<delay_s>
     # [|<period_s>]  (repeatable; period 0/absent = fire once)
     i = 0

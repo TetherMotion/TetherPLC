@@ -278,19 +278,31 @@ network and a **configure** jump to this tab.
   generated blocks carry a copy of their connection parameters.
 - **Inputs → new input from Home Assistant** — creates an HA-controlled
   entity definition. **switch** is the default dashboard-switch case;
-  button/event are momentary HA→PLC inputs. Inputs wire **read-only**:
-  only the actual-state output (`OutBVal`/`OutValue`/`OutTxt`) is
+  button/event are momentary HA→PLC inputs. The HMI control kinds are
+  **select** (dropdown — needs its comma-separated options),
+  **light** (dimmer: brightness 0..100 as one LREAL, 0 = off, plus the
+  on/off aspect), **cover** (position 0..100), and **climate**
+  (thermostat: target temperature primary, hvac modes defaulting to
+  `off,heat,auto`). Inputs wire **read-only**:
+  only the actual-state output (`OutBVal`/`OutValue`/`OutTxt` — climate
+  `OutValue2` for the target) is
   connected to the variable — nothing in the PLC can write back and
-  command the entity accidentally. For switch/number/text, the
+  command the entity accidentally. For the controllable kinds the
   **bidirectional** checkbox opts into a two-way mirror on one variable
-  (the control side `BVal`/`Value`/`Txt` is wired too — PLC writes to
-  the variable then command the entity). The **add to FBD now** checkbox
+  (the control side `BVal`/`Value`/`Txt`/`Value2` is wired too — PLC
+  writes to the variable then command the entity). The **add to FBD now** checkbox
   either inserts the binding immediately or stores it in the
   instance-scoped project catalog. Insertion adds just the block — an
   input presents only its state output pin, an output only its
-  desired-value input pin (bidirectional signals both) — and the pin
-  is wired by hand. Catalog rows can later be inserted with **+ FBD**
-  or removed without touching already-generated logic.
+  desired-value input pin (bidirectional signals both); the composite
+  kinds additionally surface their aspect pins (light: `Value`+`BVal`,
+  climate: `Value2`/`Value`/`Txt` for target/current-temperature/mode)
+  — and the pins
+  are wired by hand. Catalog rows can later be inserted with **+ FBD**
+  or removed without touching already-generated logic. A climate
+  binding can carry a secondary current-temperature variable (group
+  insertions expose it as a `<sig>_CT` input pin); without one the
+  entity works as a setpoint+mode controller.
 - **Inputs → existing inputs from Home Assistant** — enter the
   connection settings, press **scan**, filter/select entities, and use
   **+ import** / **import selected**. Import creates channel kind 7,
