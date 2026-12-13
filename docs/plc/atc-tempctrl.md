@@ -156,6 +156,41 @@ exponents). These exist because the ST builtin set has no
 transcendentals; they are LREAL-accurate to <1e-9 relative on the
 ranges the library exercises.
 
+## Sensor linearization
+
+Raw analog sensor signal → temperature. Mirrors the Tether C++
+headers `tether/control/thermal/{Thermocouple,PlatinumRtd,NickelRtd,
+NtcThermistor}.hpp` — same reference functions, same ranges. Type
+selectors are ST `ENUM`s, so FBD shows them as pin dropdowns.
+
+Selectors:
+
+| Type | Values |
+|---|---|
+| `ST_AtcTcType` | `TC_B`=0, `TC_E`=1, `TC_J`=2, `TC_K`=3, `TC_N`=4, `TC_R`=5, `TC_S`=6, `TC_T`=7 |
+| `ST_AtcRtdType` | `RTD_PT100`=0, `RTD_PT500`=1, `RTD_PT1000`=2, `RTD_NI100`=3, `RTD_NI1000`=4 |
+| `ST_AtcNtcModel` | `NTC_BETA`=0 (Par1=R25, Par2=Beta), `NTC_SH`=1 (Par1=A, Par2=B, Par3=C) |
+
+| Function | Purpose |
+|---|---|
+| `F_AtcTcEMF(Kind, TempC)` | Thermocouple emf in mV, ITS-90/NIST reference function (type K includes the Gaussian correction term). |
+| `F_AtcTcTemp(Kind, Emf, ColdJ := 0)` | mV → °C via the NIST inverse polynomials; `ColdJ` is the reference-junction temperature (exact two-junction compensation, not a Seebeck approximation). |
+| `F_AtcRtdR(Kind, TempC)` | RTD resistance in Ω: PT* via IEC 60751 Callendar–Van Dusen (−200…850 °C), Ni* via DIN 43760 nickel polynomial (−60…250 °C). |
+| `F_AtcRtdT(Kind, Resistance)` | Ω → °C: PT* solves the quadratic CVD and adds a precomputed 5th-degree correction polynomial in resistance for the sub-zero C-term error (UliEngineering approach, < 6e-5 °C residual); Ni* uses 16-iteration Newton. |
+| `F_AtcNtcBetaT(Resistance, R25, Beta)` | NTC °C via the Beta model `1/T = 1/T25 + ln(R/R25)/Beta`. |
+| `F_AtcNtcSHT(Resistance, A, B, C)` | NTC °C via Steinhart–Hart `1/T = A + B ln R + C (ln R)³`. |
+
+The `F_*` conversions return `-1.0E+30` when an input is outside the
+sensor's defined range. The FB wrappers add the usual
+`Execute`/`CycleTime`/`Reset` scan plumbing, an optional PT1 filter on
+the raw signal (`FiltT <= 0` disables), and a `Valid` output:
+
+| Block | Inputs of note | Outputs |
+|---|---|---|
+| `FB_AtcTcIn` | `Emf` (mV), `ColdJ` (°C), `FiltT` | `TempC`, `Valid`, `Done` |
+| `FB_AtcRtdIn` | `Resistance` (Ω), `LeadR` (per-conductor lead Ω, subtracted twice — 2-wire hookup), `FiltT` | `TempC`, `Valid`, `Done` |
+| `FB_AtcNtcIn` | `Model`, `Resistance` (Ω), `Par1..Par3`, `FiltT` | `TempC`, `Valid`, `Done` |
+
 ## Relationship to `compat/tc2`
 
 `compat/tc2/tc2_tempcontroller.st` (`FB_TempController`) and
@@ -169,11 +204,14 @@ program without interference since instance state is per-FB.
 ## Tests
 
 `tests/tempctrl/e2e.sh` (ctest `tempctrl_lib`): packages the library,
-verifies the `.tplc`, builds a `--lib` consumer, replays thirteen
-self-checking programs through `tplcc vectors` (`tests/tempctrl/
-t01..t15*.st` + `vectors.jsonl`) — PID/cascade/Smith closed loops on
-simulated plants, relay and step-response autotune, tuning-rule
-constants, LQR/LQG gains checked against scipy `solve_discrete_are`
-references, profile sequencing with guaranteed-soak and LOOP — and,
+verifies the `.tplc`, builds a `--lib` consumer, replays
+twenty-two self-checking programs through `tplcc vectors`
+(`tests/tempctrl/cases/t01..t22*.st` + `vectors.jsonl`) — PID/cascade/
+Smith closed loops on simulated plants, relay and step-response
+autotune, tuning-rule constants, LQR/LQG gains checked against scipy
+`solve_discrete_are` references, profile sequencing with
+guaranteed-soak and LOOP, and sensor linearization (ITS-90 TC
+forward/inverse + cold junction, PT/Ni RTD round-trips incl. the
+sub-zero correction, NTC beta/Steinhart–Hart, FB wrappers) — and,
 when `tether-plc` + `tether-plc-sim` are built, replays a
 profile→PID→plant program through the real runtime.

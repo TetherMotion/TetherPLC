@@ -19,6 +19,11 @@
 //             FB_AtcTuneRules (IMC/SIMC/ZN/CC/AMIGO from FOPDT)
 //   profile   ST_AtcSeg + FB_AtcProfile (ramp/dwell/step/loop/end,
 //             guaranteed soak, PV-start, per-segment event word)
+//   sensors   F_AtcTcEMF/F_AtcTcTemp (ITS-90 TC B,E,J,K,N,R,S,T,
+//             cold-junction comp), F_AtcRtdR/F_AtcRtdT (PT100/500/1000
+//             CVD + sub-zero correction, Ni100/Ni1000 DIN 43760),
+//             F_AtcNtcBetaT/F_AtcNtcSHT, and pin-driven FB_AtcTcIn /
+//             FB_AtcRtdIn / FB_AtcNtcIn wrappers with PT1 filtering
 //
 // Conventions: all temperatures and outputs are LREAL; Out in % unless
 // noted. FB inputs not bound in a call keep their last value (normal
@@ -2752,4 +2757,693 @@ END_VAR
             PidTrack := FALSE; PidTrackVal := 0.0;
     END_CASE;
     Phase := ph;
+END_FUNCTION_BLOCK
+// ============================ sensor linearization ============================
+// Analog-sensor -> temperature conversion, mirroring the Tether C++
+// headers tether/control/thermal/{Thermocouple,PlatinumRtd,NickelRtd,
+// NtcThermistor}.hpp (ITS-90/DIN 43760 reference functions).
+//
+//   ST_AtcTcType    thermocouple selector (TC_B..TC_T = 0..7)
+//   ST_AtcRtdType   RTD selector (PT100/PT500/PT1000/Ni100/Ni1000 = 0..4)
+//   ST_AtcNtcModel  NTC model selector (NTC_BETA=0, NTC_SH=1)
+// Enum members carry positional ordinals (0-based) — the compiler
+// assigns values by declaration order, so the := initializers below
+// document, not override, the runtime values.
+//
+// Conversion functions return -1.0E+30 on out-of-range input; the FB_*
+// wrappers expose that as Valid=FALSE. All are pure/stateless except
+// the FBs, which add an optional PT1 filter on the raw signal.
+
+TYPE ST_AtcTcType : (
+    TC_B := 0, TC_E := 1, TC_J := 2, TC_K := 3,
+    TC_N := 4, TC_R := 5, TC_S := 6, TC_T := 7
+);
+END_TYPE
+
+TYPE ST_AtcRtdType : (
+    RTD_PT100 := 0, RTD_PT500 := 1, RTD_PT1000 := 2,
+    RTD_NI100 := 3, RTD_NI1000 := 4
+);
+END_TYPE
+
+TYPE ST_AtcNtcModel : (NTC_BETA := 0, NTC_SH := 1);
+END_TYPE
+
+// F_AtcTcEMF — thermocouple emf in mV for a junction
+// temperature (ITS-90/NIST reference function, ref junction
+// at 0 degC). Kind selects B=0,E=1,J=2,K=3,N=4,R=5,S=6,T=7.
+// Returns -1.0E+30 when TempC is outside the type range.
+FUNCTION F_AtcTcEMF : LREAL
+VAR_INPUT
+    Kind : ST_AtcTcType; // thermocouple type — TC_B..TC_T (0..7)
+    TempC : LREAL;       // junction temperature degC — per-type range
+END_VAR
+VAR
+    c : ARRAY[0..14] OF LREAL;
+    n : DINT;
+    t : LREAL;
+    s : LREAL;
+    i : DINT;
+    ok : BOOL;
+    d : LREAL;
+END_VAR
+    ok := TRUE;
+    t := TempC;
+    n := 0;
+    IF Kind = TC_B THEN
+        IF t < 0.0 OR t > 1820.0 THEN
+            ok := FALSE;
+        ELSIF t <= 630.615 THEN
+            n := 7;
+            c[0] := 0.0; c[1] := -0.00024650818346; c[2] := 5.9040421171e-06; c[3] := -1.3257931636e-09; c[4] := 1.5668291901e-12;
+            c[5] := -1.694452924e-15; c[6] := 6.2990347094e-19;
+        ELSE
+            n := 9;
+            c[0] := -3.8938168621; c[1] := 0.02857174747; c[2] := -8.4885104785e-05; c[3] := 1.5785280164e-07; c[4] := -1.6835344864e-10;
+            c[5] := 1.1109794013e-13; c[6] := -4.4515431033e-17; c[7] := 9.8975640821e-21; c[8] := -9.3791330289e-25;
+        END_IF;
+    ELSIF Kind = TC_E THEN
+        IF t < -270.0 OR t > 1000.0 THEN
+            ok := FALSE;
+        ELSIF t <= 0.0 THEN
+            n := 14;
+            c[0] := 0.0; c[1] := 0.058665508708; c[2] := 4.5410977124e-05; c[3] := -7.7998048686e-07; c[4] := -2.5800160843e-08;
+            c[5] := -5.9452583057e-10; c[6] := -9.3214058667e-12; c[7] := -1.0287605534e-13; c[8] := -8.0370123621e-16; c[9] := -4.3979497391e-18;
+            c[10] := -1.6414776355e-20; c[11] := -3.9673619516e-23; c[12] := -5.5827328721e-26; c[13] := -3.4657842013e-29;
+        ELSE
+            n := 11;
+            c[0] := 0.0; c[1] := 0.05866550871; c[2] := 4.5032275582e-05; c[3] := 2.8908407212e-08; c[4] := -3.3056896652e-10;
+            c[5] := 6.502440327e-13; c[6] := -1.9197495504e-16; c[7] := -1.2536600497e-18; c[8] := 2.1489217569e-21; c[9] := -1.4388041782e-24;
+            c[10] := 3.5960899481e-28;
+        END_IF;
+    ELSIF Kind = TC_J THEN
+        IF t < -210.0 OR t > 1200.0 THEN
+            ok := FALSE;
+        ELSIF t <= 760.0 THEN
+            n := 9;
+            c[0] := 0.0; c[1] := 0.050381187815; c[2] := 3.047583693e-05; c[3] := -8.568106572e-08; c[4] := 1.3228195295e-10;
+            c[5] := -1.7052958337e-13; c[6] := 2.0948090697e-16; c[7] := -1.2538395336e-19; c[8] := 1.5631725697e-23;
+        ELSE
+            n := 6;
+            c[0] := 296.45625681; c[1] := -1.4976127786; c[2] := 0.0031787103924; c[3] := -3.1847686701e-06; c[4] := 1.5720819004e-09;
+            c[5] := -3.0691369056e-13;
+        END_IF;
+    ELSIF Kind = TC_K THEN
+        IF t < -270.0 OR t > 1372.0 THEN
+            ok := FALSE;
+        ELSIF t <= 0.0 THEN
+            n := 11;
+            c[0] := 0.0; c[1] := 0.039450128025; c[2] := 2.3622373598e-05; c[3] := -3.2858906784e-07; c[4] := -4.9904828777e-09;
+            c[5] := -6.7509059173e-11; c[6] := -5.7410327428e-13; c[7] := -3.1088872894e-15; c[8] := -1.0451609365e-17; c[9] := -1.9889266878e-20;
+            c[10] := -1.6322697486e-23;
+        ELSE
+            n := 10;
+            c[0] := -0.017600413686; c[1] := 0.038921204975; c[2] := 1.8558770032e-05; c[3] := -9.9457592874e-08; c[4] := 3.1840945719e-10;
+            c[5] := -5.6072844889e-13; c[6] := 5.6075059059e-16; c[7] := -3.2020720003e-19; c[8] := 9.7151147152e-23; c[9] := -1.2104721275e-26;
+        END_IF;
+    ELSIF Kind = TC_N THEN
+        IF t < -270.0 OR t > 1300.0 THEN
+            ok := FALSE;
+        ELSIF t <= 0.0 THEN
+            n := 9;
+            c[0] := 0.0; c[1] := 0.026159105962; c[2] := 1.0957484228e-05; c[3] := -9.3841111554e-08; c[4] := -4.6412039759e-11;
+            c[5] := -2.6303357716e-12; c[6] := -2.2653438003e-14; c[7] := -7.6089300791e-17; c[8] := -9.3419667835e-20;
+        ELSE
+            n := 11;
+            c[0] := 0.0; c[1] := 0.025929394601; c[2] := 1.571014188e-05; c[3] := 4.3825627237e-08; c[4] := -2.5261169794e-10;
+            c[5] := 6.4311819339e-13; c[6] := -1.0063471519e-15; c[7] := 9.9745338992e-19; c[8] := -6.0863245607e-22; c[9] := 2.0849229339e-25;
+            c[10] := -3.0682196151e-29;
+        END_IF;
+    ELSIF Kind = TC_R THEN
+        IF t < -50.0 OR t > 1768.1 THEN
+            ok := FALSE;
+        ELSIF t <= 1064.18 THEN
+            n := 10;
+            c[0] := 0.0; c[1] := 0.00528961729765; c[2] := 1.39166589782e-05; c[3] := -2.38855693017e-08; c[4] := 3.56916001063e-11;
+            c[5] := -4.62347666298e-14; c[6] := 5.00777441034e-17; c[7] := -3.73105886191e-20; c[8] := 1.57716482367e-23; c[9] := -2.81038625251e-27;
+        ELSIF t <= 1664.5 THEN
+            n := 6;
+            c[0] := 2.95157925316; c[1] := -0.00252061251332; c[2] := 1.59564501865e-05; c[3] := -7.64085947576e-09; c[4] := 2.05305291024e-12;
+            c[5] := -2.93359668173e-16;
+        ELSE
+            n := 5;
+            c[0] := 152.232118209; c[1] := -0.268819888545; c[2] := 0.000171280280471; c[3] := -3.45895706453e-08; c[4] := -9.34633971046e-15;
+        END_IF;
+    ELSIF Kind = TC_S THEN
+        IF t < -50.0 OR t > 1768.1 THEN
+            ok := FALSE;
+        ELSIF t <= 1064.18 THEN
+            n := 9;
+            c[0] := 0.0; c[1] := 0.00540313308631; c[2] := 1.2593428974e-05; c[3] := -2.32477968689e-08; c[4] := 3.22028823036e-11;
+            c[5] := -3.31465196389e-14; c[6] := 2.55744251786e-17; c[7] := -1.25068871393e-20; c[8] := 2.71443176145e-24;
+        ELSIF t <= 1664.5 THEN
+            n := 5;
+            c[0] := 1.32900444085; c[1] := 0.00334509311344; c[2] := 6.54805192818e-06; c[3] := -1.64856259209e-09; c[4] := 1.29989605174e-14;
+        ELSE
+            n := 5;
+            c[0] := 146.628232636; c[1] := -0.258430516752; c[2] := 0.000163693574641; c[3] := -3.30439046987e-08; c[4] := -9.43223690612e-15;
+        END_IF;
+    ELSIF Kind = TC_T THEN
+        IF t < -270.0 OR t > 400.0 THEN
+            ok := FALSE;
+        ELSIF t <= 0.0 THEN
+            n := 15;
+            c[0] := 0.0; c[1] := 0.038748106364; c[2] := 4.4194434347e-05; c[3] := 1.1844323105e-07; c[4] := 2.0032973554e-08;
+            c[5] := 9.0138019559e-10; c[6] := 2.2651156593e-11; c[7] := 3.6071154205e-13; c[8] := 3.8493939883e-15; c[9] := 2.8213521925e-17;
+            c[10] := 1.4251594779e-19; c[11] := 4.8768662286e-22; c[12] := 1.079553927e-24; c[13] := 1.3945027062e-27; c[14] := 7.9795153927e-31;
+        ELSE
+            n := 9;
+            c[0] := 0.0; c[1] := 0.038748106364; c[2] := 3.329222788e-05; c[3] := 2.0618243404e-07; c[4] := -2.1882256846e-09;
+            c[5] := 1.0996880928e-11; c[6] := -3.0815758772e-14; c[7] := 4.547913529e-17; c[8] := -2.7512901673e-20;
+        END_IF;
+    ELSE
+        ok := FALSE;
+    END_IF;
+    IF NOT ok THEN
+        F_AtcTcEMF := -1.0E30;
+    ELSE
+        s := c[n - 1];
+        FOR i := n - 2 TO 0 BY -1 DO
+            s := s * t + c[i];
+        END_FOR;
+        IF Kind = TC_K AND t > 0.0 THEN
+            d := t - 126.9686;
+            s := s + 0.1185976 * F_AtcExp(-0.0001183432 * d * d);
+        END_IF;
+        F_AtcTcEMF := s;
+    END_IF;
+END_FUNCTION
+
+// F_AtcTcTemp — thermocouple temperature in degC from a
+// measured emf in mV (ITS-90/NIST inverse polynomial).
+// ColdJ is the cold/reference junction temperature in degC
+// (0 = reference at 0 degC). Returns -1.0E+30 when the
+// compensated emf falls outside the type table range.
+FUNCTION F_AtcTcTemp : LREAL
+VAR_INPUT
+    Kind : ST_AtcTcType; // thermocouple type — TC_B..TC_T (0..7)
+    Emf : LREAL;        // measured emf in mV
+    ColdJ : LREAL := 0.0; // cold junction degC — 0 = 0 degC reference
+END_VAR
+VAR
+    c : ARRAY[0..10] OF LREAL;
+    n : DINT;
+    e : LREAL;
+    ec : LREAL;
+    s : LREAL;
+    i : DINT;
+    ok : BOOL;
+END_VAR
+    ok := TRUE;
+    ec := F_AtcTcEMF(Kind, ColdJ);
+    IF ec <= -1.0E29 THEN
+        ok := FALSE;
+        e := 0.0;
+    ELSE
+        e := Emf + ec;
+    END_IF;
+    n := 0;
+    IF Kind = TC_B THEN
+        IF e < 0.291 OR e > 13.82 THEN
+            ok := FALSE;
+        ELSIF e <= 2.431 THEN
+            n := 9;
+            c[0] := 98.423321; c[1] := 699.715; c[2] := -847.65304; c[3] := 1005.2644; c[4] := -833.45952;
+            c[5] := 455.08542; c[6] := -155.23037; c[7] := 29.88675; c[8] := -2.474286;
+        ELSE
+            n := 9;
+            c[0] := 213.15071; c[1] := 285.10504; c[2] := -52.742887; c[3] := 9.9160804; c[4] := -1.2965303;
+            c[5] := 0.1119587; c[6] := -0.0060625199; c[7] := 0.00018661696; c[8] := -2.4878585e-06;
+        END_IF;
+    ELSIF Kind = TC_E THEN
+        IF e < -8.825 OR e > 76.373 THEN
+            ok := FALSE;
+        ELSIF e <= 0.0 THEN
+            n := 10;
+            c[0] := 0.0; c[1] := 16.977288; c[2] := -0.4351497; c[3] := -0.15859697; c[4] := -0.092502871;
+            c[5] := -0.026084314; c[6] := -0.0041360199; c[7] := -0.0003403403; c[8] := -1.156489e-05; c[9] := 0.0;
+        ELSE
+            n := 10;
+            c[0] := 0.0; c[1] := 17.057035; c[2] := -0.23301759; c[3] := 0.0065435585; c[4] := -7.3562749e-05;
+            c[5] := -1.7896001e-06; c[6] := 8.4036165e-08; c[7] := -1.3735879e-09; c[8] := 1.0629823e-11; c[9] := -3.2447087e-14;
+        END_IF;
+    ELSIF Kind = TC_J THEN
+        IF e < -8.095 OR e > 69.553 THEN
+            ok := FALSE;
+        ELSIF e <= 0.0 THEN
+            n := 9;
+            c[0] := 0.0; c[1] := 19.528268; c[2] := -1.2286185; c[3] := -1.0752178; c[4] := -0.59086933;
+            c[5] := -0.17256713; c[6] := -0.028131513; c[7] := -0.002396337; c[8] := -8.3823321e-05;
+        ELSIF e <= 42.919 THEN
+            n := 9;
+            c[0] := 0.0; c[1] := 19.78425; c[2] := -0.2001204; c[3] := 0.01036969; c[4] := -0.0002549687;
+            c[5] := 3.585153e-06; c[6] := -5.344285e-08; c[7] := 5.09989e-10; c[8] := 0.0;
+        ELSE
+            n := 9;
+            c[0] := -3113.58187; c[1] := 300.543684; c[2] := -9.9477323; c[3] := 0.17027663; c[4] := -0.00143033468;
+            c[5] := 4.73886084e-06; c[6] := 0.0; c[7] := 0.0; c[8] := 0.0;
+        END_IF;
+    ELSIF Kind = TC_K THEN
+        IF e < -5.891 OR e > 54.886 THEN
+            ok := FALSE;
+        ELSIF e <= 0.0 THEN
+            n := 10;
+            c[0] := 0.0; c[1] := 25.173462; c[2] := -1.1662878; c[3] := -1.0833638; c[4] := -0.8977354;
+            c[5] := -0.37342377; c[6] := -0.086632643; c[7] := -0.010450598; c[8] := -0.00051920577; c[9] := 0.0;
+        ELSIF e <= 20.644 THEN
+            n := 10;
+            c[0] := 0.0; c[1] := 25.08355; c[2] := 0.07860106; c[3] := -0.2503131; c[4] := 0.0831527;
+            c[5] := -0.01228034; c[6] := 0.0009804036; c[7] := -4.41303e-05; c[8] := 1.057734e-06; c[9] := -1.052755e-08;
+        ELSE
+            n := 10;
+            c[0] := -131.8058; c[1] := 48.30222; c[2] := -1.646031; c[3] := 0.05464731; c[4] := -0.0009650715;
+            c[5] := 8.802193e-06; c[6] := -3.11081e-08; c[7] := 0.0; c[8] := 0.0; c[9] := 0.0;
+        END_IF;
+    ELSIF Kind = TC_N THEN
+        IF e < -3.99 OR e > 47.513 THEN
+            ok := FALSE;
+        ELSIF e <= 0.0 THEN
+            n := 10;
+            c[0] := 0.0; c[1] := 38.436847; c[2] := 1.1010485; c[3] := 5.2229312; c[4] := 7.2060525;
+            c[5] := 5.8488586; c[6] := 2.7754916; c[7] := 0.77075166; c[8] := 0.11582665; c[9] := 0.0073138868;
+        ELSIF e <= 20.613 THEN
+            n := 10;
+            c[0] := 0.0; c[1] := 38.6896; c[2] := -1.08267; c[3] := 0.0470205; c[4] := -2.12169e-06;
+            c[5] := -0.000117272; c[6] := 5.3928e-06; c[7] := -7.98156e-08; c[8] := 0.0; c[9] := 0.0;
+        ELSE
+            n := 10;
+            c[0] := 19.72485; c[1] := 33.00943; c[2] := -0.3915159; c[3] := 0.009855391; c[4] := -0.0001274371;
+            c[5] := 7.767022e-07; c[6] := 0.0; c[7] := 0.0; c[8] := 0.0; c[9] := 0.0;
+        END_IF;
+    ELSIF Kind = TC_R THEN
+        IF e < -0.226 OR e > 21.103 THEN
+            ok := FALSE;
+        ELSIF e <= 1.923 THEN
+            n := 11;
+            c[0] := 0.0; c[1] := 188.9138; c[2] := -93.83529; c[3] := 130.68619; c[4] := -227.0358;
+            c[5] := 351.45659; c[6] := -389.539; c[7] := 282.39471; c[8] := -126.07281; c[9] := 31.353611;
+            c[10] := -3.3187769;
+        ELSIF e <= 13.228 THEN
+            n := 11;
+            c[0] := 13.34584505; c[1] := 147.2644573; c[2] := -18.44024844; c[3] := 4.031129726; c[4] := -0.624942836;
+            c[5] := 0.06468412046; c[6] := -0.004458750426; c[7] := 0.0001994710149; c[8] := -5.31340179e-06; c[9] := 6.481976217e-08;
+            c[10] := 0.0;
+        ELSIF e <= 19.739 THEN
+            n := 11;
+            c[0] := -81.99599416; c[1] := 155.3962042; c[2] := -8.342197663; c[3] := 0.4279433549; c[4] := -0.0119157791;
+            c[5] := 0.0001492290091; c[6] := 0.0; c[7] := 0.0; c[8] := 0.0; c[9] := 0.0;
+            c[10] := 0.0;
+        ELSE
+            n := 11;
+            c[0] := 34061.77836; c[1] := -7023.729171; c[2] := 558.2903813; c[3] := -19.52394635; c[4] := 0.2560740231;
+            c[5] := 0.0; c[6] := 0.0; c[7] := 0.0; c[8] := 0.0; c[9] := 0.0;
+            c[10] := 0.0;
+        END_IF;
+    ELSIF Kind = TC_S THEN
+        IF e < -0.235 OR e > 18.693 THEN
+            ok := FALSE;
+        ELSIF e <= 1.874 THEN
+            n := 10;
+            c[0] := 0.0; c[1] := 184.94946; c[2] := -80.0504062; c[3] := 102.23743; c[4] := -152.248592;
+            c[5] := 188.821343; c[6] := -159.085941; c[7] := 82.302788; c[8] := -23.4181944; c[9] := 2.7978626;
+        ELSIF e <= 11.95 THEN
+            n := 10;
+            c[0] := 12.91507177; c[1] := 146.6298863; c[2] := -15.34713402; c[3] := 3.145945973; c[4] := -0.4163257839;
+            c[5] := 0.03187963771; c[6] := -0.0012916375; c[7] := 2.183475087e-05; c[8] := -1.447379511e-07; c[9] := 8.211272125e-09;
+        ELSIF e <= 17.536 THEN
+            n := 10;
+            c[0] := -80.87801117; c[1] := 162.1573104; c[2] := -8.536869453; c[3] := 0.4719686976; c[4] := -0.01441693666;
+            c[5] := 0.000208161889; c[6] := 0.0; c[7] := 0.0; c[8] := 0.0; c[9] := 0.0;
+        ELSE
+            n := 10;
+            c[0] := 53338.75126; c[1] := -12358.92298; c[2] := 1092.657613; c[3] := -42.65693686; c[4] := 0.624720542;
+            c[5] := 0.0; c[6] := 0.0; c[7] := 0.0; c[8] := 0.0; c[9] := 0.0;
+        END_IF;
+    ELSIF Kind = TC_T THEN
+        IF e < -5.603 OR e > 20.872 THEN
+            ok := FALSE;
+        ELSIF e <= 0.0 THEN
+            n := 8;
+            c[0] := 0.0; c[1] := 25.949192; c[2] := -0.21316967; c[3] := 0.79018692; c[4] := 0.42527777;
+            c[5] := 0.13304473; c[6] := 0.020241446; c[7] := 0.0012668171;
+        ELSE
+            n := 8;
+            c[0] := 0.0; c[1] := 25.928; c[2] := -0.7602961; c[3] := 0.04637791; c[4] := -0.002165394;
+            c[5] := 6.048144e-05; c[6] := -7.293422e-07; c[7] := 0.0;
+        END_IF;
+    ELSE
+        ok := FALSE;
+    END_IF;
+    IF NOT ok THEN
+        F_AtcTcTemp := -1.0E30;
+    ELSE
+        s := c[n - 1];
+        FOR i := n - 2 TO 0 BY -1 DO
+            s := s * e + c[i];
+        END_FOR;
+        F_AtcTcTemp := s;
+    END_IF;
+END_FUNCTION
+// F_AtcRtdR — RTD resistance in ohms for a temperature.
+// PT100/PT500/PT1000: IEC 60751 Callendar-Van Dusen, -200..850 degC.
+// Ni100/Ni1000: DIN 43760 nickel polynomial, -60..250 degC.
+// Returns -1.0E+30 on out-of-range input.
+FUNCTION F_AtcRtdR : LREAL
+VAR_INPUT
+    Kind : ST_AtcRtdType; // RTD_PT100=0, PT500=1, PT1000=2, NI100=3, NI1000=4
+    TempC : LREAL;        // temperature degC — range depends on type
+END_VAR
+VAR
+    r0 : LREAL;
+    t : LREAL;
+    t2 : LREAL;
+    pt : BOOL;
+    ok : BOOL;
+END_VAR
+    ok := TRUE;
+    pt := FALSE;
+    r0 := 0.0;
+    IF Kind = RTD_PT100 THEN r0 := 100.0; pt := TRUE;
+    ELSIF Kind = RTD_PT500 THEN r0 := 500.0; pt := TRUE;
+    ELSIF Kind = RTD_PT1000 THEN r0 := 1000.0; pt := TRUE;
+    ELSIF Kind = RTD_NI100 THEN r0 := 100.0;
+    ELSIF Kind = RTD_NI1000 THEN r0 := 1000.0;
+    ELSE ok := FALSE;
+    END_IF;
+    t := TempC;
+    IF pt AND ok THEN
+        IF t < -200.0 OR t > 850.0 THEN ok := FALSE; END_IF;
+    ELSIF ok THEN
+        IF t < -60.0 OR t > 250.0 THEN ok := FALSE; END_IF;
+    END_IF;
+    IF NOT ok THEN
+        F_AtcRtdR := -1.0E30;
+    ELSIF pt THEN
+        t2 := t * t;
+        IF t < 0.0 THEN
+            // CVD with the t<0 C term: R0*(1 + A t + B t^2 + C (t-100) t^3)
+            F_AtcRtdR := r0 * (1.0 + 3.9083e-3 * t - 5.7750e-7 * t2
+                - 4.1830e-12 * (t - 100.0) * t2 * t);
+        ELSE
+            F_AtcRtdR := r0 * (1.0 + 3.9083e-3 * t - 5.7750e-7 * t2);
+        END_IF;
+    ELSE
+        // DIN 43760 Ni: R0*(1 + A t + B t^2 + D t^4 + F t^6)
+        t2 := t * t;
+        F_AtcRtdR := r0 * (1.0 + 5.485e-3 * t + 6.650e-6 * t2
+            + 2.805e-11 * t2 * t2 - 2.0e-17 * t2 * t2 * t2);
+    END_IF;
+END_FUNCTION
+
+// F_AtcRtdT — RTD temperature in degC from measured resistance in ohms.
+// PT*: quadratic CVD solve plus the UliEngineering 5th-degree
+// sub-zero correction polynomial in resistance (peak residual
+// < 6e-5 degC over -200..850). Ni*: 16-iteration Newton solve of the
+// DIN 43760 polynomial. Returns -1.0E+30 when Resistance is outside
+// the type's -200..850 (PT) or -60..250 (Ni) range.
+FUNCTION F_AtcRtdT : LREAL
+VAR_INPUT
+    Kind : ST_AtcRtdType;    // RTD_PT100=0, PT500=1, PT1000=2, NI100=3, NI1000=4
+    Resistance : LREAL;      // measured resistance in ohms
+END_VAR
+VAR
+    r0 : LREAL;
+    r : LREAL;
+    rmin : LREAL;
+    rmax : LREAL;
+    disc : LREAL;
+    t : LREAL;
+    t2 : LREAL;
+    f : LREAL;
+    df : LREAL;
+    s : LREAL;
+    i : DINT;
+    pt : BOOL;
+    ok : BOOL;
+    c : ARRAY[0..5] OF LREAL;
+END_VAR
+    ok := TRUE;
+    pt := FALSE;
+    r0 := 0.0;
+    IF Kind = RTD_PT100 THEN r0 := 100.0; pt := TRUE;
+    ELSIF Kind = RTD_PT500 THEN r0 := 500.0; pt := TRUE;
+    ELSIF Kind = RTD_PT1000 THEN r0 := 1000.0; pt := TRUE;
+    ELSIF Kind = RTD_NI100 THEN r0 := 100.0;
+    ELSIF Kind = RTD_NI1000 THEN r0 := 1000.0;
+    ELSE ok := FALSE;
+    END_IF;
+    r := Resistance;
+    IF ok THEN
+        IF pt THEN
+            rmin := F_AtcRtdR(Kind, -200.0);
+            rmax := F_AtcRtdR(Kind, 850.0);
+        ELSE
+            rmin := F_AtcRtdR(Kind, -60.0);
+            rmax := F_AtcRtdR(Kind, 250.0);
+        END_IF;
+        IF r <= 0.0 OR r < rmin OR r > rmax THEN ok := FALSE; END_IF;
+    END_IF;
+    IF NOT ok THEN
+        F_AtcRtdT := -1.0E30;
+    ELSIF pt THEN
+        // t = (-R0 A + sqrt(disc)) / (2 R0 B), B < 0
+        disc := r0 * r0 * 3.9083e-3 * 3.9083e-3
+            - 4.0 * r0 * (-5.7750e-7) * (r0 - r);
+        t := (-r0 * 3.9083e-3 + F_AtcSqrt(disc))
+            / (2.0 * r0 * (-5.7750e-7));
+        IF r < r0 THEN
+            // sub-zero C-term correction, poly in resistance (ascending)
+            IF Kind = RTD_PT100 THEN
+                c[0] := 4.84112370; c[1] := -1.61875985e-1;
+                c[2] := 1.80282972e-3; c[3] := -5.34227299e-6;
+                c[4] := -2.85842067e-8; c[5] := 1.51892983e-10;
+            ELSIF Kind = RTD_PT500 THEN
+                c[0] := 4.84112370; c[1] := -3.23751969e-2;
+                c[2] := 7.21131888e-5; c[3] := -4.27381839e-8;
+                c[4] := -4.57347308e-11; c[5] := 4.86057546e-14;
+            ELSE
+                c[0] := 4.84112370; c[1] := -1.61875985e-2;
+                c[2] := 1.80282972e-5; c[3] := -5.34227299e-9;
+                c[4] := -2.85842067e-12; c[5] := 1.51892983e-15;
+            END_IF;
+            s := c[5];
+            FOR i := 4 TO 0 BY -1 DO
+                s := s * r + c[i];
+            END_FOR;
+            t := t + s;
+        END_IF;
+        F_AtcRtdT := t;
+    ELSE
+        // Newton on R0*(1 + A t + B t^2 + D t^4 + F t^6) = r
+        t := (r / r0 - 1.0) / 5.485e-3;
+        FOR i := 1 TO 16 DO
+            t2 := t * t;
+            f := r0 * (1.0 + 5.485e-3 * t + 6.650e-6 * t2
+                + 2.805e-11 * t2 * t2 - 2.0e-17 * t2 * t2 * t2) - r;
+            df := r0 * (5.485e-3 + 2.0 * 6.650e-6 * t
+                + 4.0 * 2.805e-11 * t * t2 - 12.0e-17 * t * t2 * t2);
+            t := t - f / df;
+        END_FOR;
+        F_AtcRtdT := t;
+    END_IF;
+END_FUNCTION
+
+// F_AtcNtcBetaT — NTC temperature in degC via the Beta-parameter
+// model: 1/T = 1/T25 + ln(R/R25)/Beta, T in Kelvin, T25 = 298.15 K.
+// R25 = resistance at 25 degC, Beta = material beta (e.g. 3435, 3950,
+// 4400). Returns -1.0E+30 on invalid input.
+FUNCTION F_AtcNtcBetaT : LREAL
+VAR_INPUT
+    Resistance : LREAL; // thermistor resistance in ohms (> 0)
+    R25 : LREAL;        // thermistor resistance at 25 degC (> 0)
+    Beta : LREAL;       // beta value (> 0)
+END_VAR
+VAR
+    invt : LREAL;
+END_VAR
+    IF Resistance <= 0.0 OR R25 <= 0.0 OR Beta <= 0.0 THEN
+        F_AtcNtcBetaT := -1.0E30;
+    ELSE
+        invt := 1.0 / 298.15 + F_AtcLn(Resistance / R25) / Beta;
+        IF invt <= 0.0 THEN
+            F_AtcNtcBetaT := -1.0E30;
+        ELSE
+            F_AtcNtcBetaT := 1.0 / invt - 273.15;
+        END_IF;
+    END_IF;
+END_FUNCTION
+
+// F_AtcNtcSHT — NTC temperature in degC via the Steinhart-Hart
+// equation: 1/T = A + B ln R + C (ln R)^3, R in ohms, T in Kelvin.
+// Coefficients come from a three-point calibration of the thermistor.
+// Returns -1.0E+30 on invalid input.
+FUNCTION F_AtcNtcSHT : LREAL
+VAR_INPUT
+    Resistance : LREAL; // thermistor resistance in ohms (> 0)
+    A : LREAL;          // Steinhart-Hart coefficient A
+    B : LREAL;          // Steinhart-Hart coefficient B
+    C : LREAL;          // Steinhart-Hart coefficient C
+END_VAR
+VAR
+    lnr : LREAL;
+    invt : LREAL;
+END_VAR
+    IF Resistance <= 0.0 THEN
+        F_AtcNtcSHT := -1.0E30;
+    ELSE
+        lnr := F_AtcLn(Resistance);
+        invt := A + B * lnr + C * lnr * lnr * lnr;
+        IF invt <= 0.0 THEN
+            F_AtcNtcSHT := -1.0E30;
+        ELSE
+            F_AtcNtcSHT := 1.0 / invt - 273.15;
+        END_IF;
+    END_IF;
+END_FUNCTION
+
+// FB_AtcTcIn — thermocouple analog input: emf (mV) + cold-junction
+// temperature -> degC. Optional PT1 filter on the emf (FiltT <= 0
+// disables). Valid=FALSE when the compensated emf falls outside the
+// type's ITS-90 table range; TempC then carries -1.0E+30.
+FUNCTION_BLOCK FB_AtcTcIn
+VAR_INPUT
+    Execute : BOOL;      // run enable — processes only while TRUE
+    Kind : ST_AtcTcType; // TC_B..TC_T (0..7)
+    Emf : LREAL;         // measured emf in mV
+    ColdJ : LREAL;       // cold/reference junction degC (0 = 0 degC ref)
+    FiltT : LREAL;       // PT1 filter time constant on Emf (s); <=0 = off
+    CycleTime : LREAL;   // scan period in seconds
+    Reset : BOOL;        // TRUE clears filter state and restarts bumplessly
+END_VAR
+VAR_OUTPUT
+    Done : BOOL;         // TRUE while the block ran this scan
+    TempC : LREAL;       // junction temperature degC (-1.0E+30 when invalid)
+    Valid : BOOL;        // FALSE when Kind/emf out of range
+END_VAR
+VAR
+    ef : LREAL;
+    have : BOOL;
+END_VAR
+    Done := FALSE;
+    Valid := FALSE;
+    IF Reset THEN
+        ef := 0.0;
+        have := FALSE;
+    END_IF;
+    IF Execute AND CycleTime > 0.0 THEN
+        IF FiltT > 0.0 THEN
+            IF NOT have THEN
+                ef := Emf;
+                have := TRUE;
+            ELSE
+                ef := ef + (Emf - ef) * (CycleTime / (FiltT + CycleTime));
+            END_IF;
+        ELSE
+            ef := Emf;
+        END_IF;
+        TempC := F_AtcTcTemp(Kind, ef, ColdJ);
+        Valid := TempC > -1.0E29;
+        Done := TRUE;
+    END_IF;
+END_FUNCTION_BLOCK
+
+// FB_AtcRtdIn — RTD analog input: resistance (ohm) -> degC.
+// Optional 2-wire lead compensation: measured resistance minus
+// 2*LeadR (per-conductor lead resistance; 0 for 3/4-wire hookups).
+// Optional PT1 filter on the measured resistance. Valid=FALSE when
+// the resistance is outside the type's range.
+FUNCTION_BLOCK FB_AtcRtdIn
+VAR_INPUT
+    Execute : BOOL;       // run enable — processes only while TRUE
+    Kind : ST_AtcRtdType; // RTD_PT100=0, PT500=1, PT1000=2, NI100=3, NI1000=4
+    Resistance : LREAL;   // measured resistance in ohms
+    LeadR : LREAL;        // lead resistance per conductor in ohms (2-wire)
+    FiltT : LREAL;        // PT1 filter time constant on Resistance (s); <=0 = off
+    CycleTime : LREAL;    // scan period in seconds
+    Reset : BOOL;         // TRUE clears filter state and restarts bumplessly
+END_VAR
+VAR_OUTPUT
+    Done : BOOL;          // TRUE while the block ran this scan
+    TempC : LREAL;        // temperature degC (-1.0E+30 when invalid)
+    Valid : BOOL;         // FALSE when Kind/resistance out of range
+END_VAR
+VAR
+    rf : LREAL;
+    have : BOOL;
+END_VAR
+    Done := FALSE;
+    Valid := FALSE;
+    IF Reset THEN
+        rf := 0.0;
+        have := FALSE;
+    END_IF;
+    IF Execute AND CycleTime > 0.0 THEN
+        IF FiltT > 0.0 THEN
+            IF NOT have THEN
+                rf := Resistance;
+                have := TRUE;
+            ELSE
+                rf := rf + (Resistance - rf) * (CycleTime / (FiltT + CycleTime));
+            END_IF;
+        ELSE
+            rf := Resistance;
+        END_IF;
+        TempC := F_AtcRtdT(Kind, rf - 2.0 * LeadR);
+        Valid := TempC > -1.0E29;
+        Done := TRUE;
+    END_IF;
+END_FUNCTION_BLOCK
+
+// FB_AtcNtcIn — NTC thermistor analog input: resistance (ohm) ->
+// degC. Model selects the conversion:
+//   NTC_BETA (0): Par1 = R25 (ohms at 25 degC), Par2 = Beta, Par3 unused
+//   NTC_SH   (1): Par1 = A, Par2 = B, Par3 = C (Steinhart-Hart)
+// Optional PT1 filter on the measured resistance. Valid=FALSE when
+// the resistance is non-positive or the model parameters are invalid.
+FUNCTION_BLOCK FB_AtcNtcIn
+VAR_INPUT
+    Execute : BOOL;         // run enable — processes only while TRUE
+    Model : ST_AtcNtcModel; // NTC_BETA=0 or NTC_SH=1
+    Resistance : LREAL;     // measured thermistor resistance in ohms
+    Par1 : LREAL;           // Beta: R25;  SH: coefficient A
+    Par2 : LREAL;           // Beta: Beta value; SH: coefficient B
+    Par3 : LREAL;           // Beta: unused;  SH: coefficient C
+    FiltT : LREAL;          // PT1 filter time constant on Resistance (s); <=0 = off
+    CycleTime : LREAL;      // scan period in seconds
+    Reset : BOOL;           // TRUE clears filter state and restarts bumplessly
+END_VAR
+VAR_OUTPUT
+    Done : BOOL;            // TRUE while the block ran this scan
+    TempC : LREAL;          // temperature degC (-1.0E+30 when invalid)
+    Valid : BOOL;           // FALSE when resistance/parameters invalid
+END_VAR
+VAR
+    rf : LREAL;
+    have : BOOL;
+END_VAR
+    Done := FALSE;
+    Valid := FALSE;
+    IF Reset THEN
+        rf := 0.0;
+        have := FALSE;
+    END_IF;
+    IF Execute AND CycleTime > 0.0 THEN
+        IF FiltT > 0.0 THEN
+            IF NOT have THEN
+                rf := Resistance;
+                have := TRUE;
+            ELSE
+                rf := rf + (Resistance - rf) * (CycleTime / (FiltT + CycleTime));
+            END_IF;
+        ELSE
+            rf := Resistance;
+        END_IF;
+        IF Model = NTC_BETA THEN
+            TempC := F_AtcNtcBetaT(rf, Par1, Par2);
+        ELSE
+            TempC := F_AtcNtcSHT(rf, Par1, Par2, Par3);
+        END_IF;
+        Valid := TempC > -1.0E29;
+        Done := TRUE;
+    END_IF;
 END_FUNCTION_BLOCK
