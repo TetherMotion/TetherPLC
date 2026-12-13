@@ -175,6 +175,7 @@ Selectors:
 |---|---|
 | `F_AtcTcEMF(Kind, TempC)` | Thermocouple emf in mV, ITS-90/NIST reference function (type K includes the Gaussian correction term). |
 | `F_AtcTcTemp(Kind, Emf, ColdJ := 0)` | mV → °C via the NIST inverse polynomials; `ColdJ` is the reference-junction temperature (exact two-junction compensation, not a Seebeck approximation). |
+| `F_AtcTcTempFast(Kind, Emf, ColdJ := 0)` | mV → °C via the mixed pow/sqrt-fold spline inverse (generated tables, see Tether `tools/control/fit_tc_spline.py`): ~3e-4 °C deviation in LREAL — 100× better than the NIST inverse polys — and coverage over the **full** forward range including the cryogenic region and type B down to ~42 °C, where NIST has gaps. Same compensation semantics; prefer it for new applications. |
 | `F_AtcRtdR(Kind, TempC)` | RTD resistance in Ω: PT* via IEC 60751 Callendar–Van Dusen (−200…850 °C), Ni* via DIN 43760 nickel polynomial (−60…250 °C). |
 | `F_AtcRtdT(Kind, Resistance)` | Ω → °C: PT* solves the quadratic CVD and adds a precomputed 5th-degree correction polynomial in resistance for the sub-zero C-term error (UliEngineering approach, < 6e-5 °C residual); Ni* uses 16-iteration Newton. |
 | `F_AtcNtcBetaT(Resistance, R25, Beta)` | NTC °C via the Beta model `1/T = 1/T25 + ln(R/R25)/Beta`. |
