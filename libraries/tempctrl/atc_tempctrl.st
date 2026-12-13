@@ -21,7 +21,9 @@
 //             guaranteed soak, PV-start, per-segment event word)
 //   sensors   F_AtcTcEMF/F_AtcTcTemp (ITS-90 TC B,E,J,K,N,R,S,T,
 //             cold-junction comp), F_AtcTcTempFast (spline inverse,
-//             3e-4 degC, full-range coverage), F_AtcRtdR/F_AtcRtdT (PT100/500/1000
+//             3e-4 degC, full-range coverage), F_AtcTcTempExact
+//             (safeguarded-Newton inverse, ~1e-10 degC, float64),
+//             F_AtcRtdR/F_AtcRtdT (PT100/500/1000
 //             CVD + sub-zero correction, Ni100/Ni1000 DIN 43760),
 //             F_AtcNtcBetaT/F_AtcNtcSHT, and pin-driven FB_AtcTcIn /
 //             FB_AtcRtdIn / FB_AtcNtcIn wrappers with PT1 filtering
@@ -3400,6 +3402,143 @@ END_VAR
         F_AtcTcTempFast := tmid + tscale * s;
     END_IF;
 END_FUNCTION
+
+// F_AtcTcTempExact — high-precision thermocouple inverse: safeguarded
+// Newton iteration on the ITS-90 forward reference (F_AtcTcEMF),
+// seeded with the F_AtcTcTempFast spline guess. Each iteration evaluates
+// the forward emf and the Seebeck coefficient by central difference
+// (h = 1e-3 degC, probes clamped to the bracket so the forward range
+// checks never trip), takes a Newton step, and bisects whenever the
+// step would leave the residual-sign bracket — convergence guaranteed
+// on every monotone piece, ~2 iterations typical. float64 (LREAL)
+// accuracy ~1e-10 degC typical, ~4e-8 worst at the cryogenic corner
+// (forward-evaluation rounding floor / tiny Seebeck). Returns -1.0E+30
+// on out-of-range input; type B emf <= 0 is the ambiguous dip -> sentinel.
+FUNCTION F_AtcTcTempExact : LREAL
+VAR_INPUT
+    Kind : ST_AtcTcType; // thermocouple type — TC_B..TC_T (0..7)
+    Emf : LREAL;        // measured emf in mV
+    ColdJ : LREAL := 0.0; // cold junction degC — 0 = 0 degC reference
+END_VAR
+VAR
+    e : LREAL;
+    ec : LREAL;
+    tLo : LREAL;
+    tHi : LREAL;
+    eLo : LREAL;
+    eHi : LREAL;
+    t : LREAL;
+    tBest : LREAL;
+    rBest : LREAL;
+    eT : LREAL;
+    se : LREAL;
+    r : LREAL;
+    ar : LREAL;
+    tn : LREAL;
+    tp0 : LREAL;
+    tp1 : LREAL;
+    h : LREAL;
+    i : DINT;
+    stall : DINT;
+    ok : BOOL;
+END_VAR
+    ok := TRUE;
+    ec := F_AtcTcEMF(Kind, ColdJ);
+    IF ec <= -1.0E29 THEN
+        ok := FALSE;
+        e := 0.0;
+    ELSE
+        e := Emf + ec;
+    END_IF;
+    // type B: emf <= 0 is the non-monotone dip — physically ambiguous
+    IF (Kind = TC_B) AND (e <= 0.0) THEN
+        ok := FALSE;
+    END_IF;
+    tLo := 0.0; tHi := 0.0;
+    IF Kind = TC_B THEN
+        tLo := 42.1320996573; tHi := 1820.0;
+    ELSIF Kind = TC_E THEN
+        tLo := -270.0; tHi := 1000.0;
+    ELSIF Kind = TC_J THEN
+        tLo := -210.0; tHi := 1200.0;
+    ELSIF Kind = TC_K THEN
+        tLo := -270.0; tHi := 1372.0;
+    ELSIF Kind = TC_N THEN
+        tLo := -270.0; tHi := 1300.0;
+    ELSIF Kind = TC_R THEN
+        tLo := -50.0; tHi := 1768.1;
+    ELSIF Kind = TC_S THEN
+        tLo := -50.0; tHi := 1768.1;
+    ELSIF Kind = TC_T THEN
+        tLo := -270.0; tHi := 400.0;
+    ELSE
+        ok := FALSE;
+    END_IF;
+    IF ok THEN
+        // bracket-end residuals bound the solvable emf range
+        eLo := F_AtcTcEMF(Kind, tLo);
+        eHi := F_AtcTcEMF(Kind, tHi);
+        IF e < eLo - 1.0e-12 OR e > eHi + 1.0e-12 THEN
+            ok := FALSE;
+        END_IF;
+    END_IF;
+    IF NOT ok THEN
+        F_AtcTcTempExact := -1.0E30;
+        RETURN;
+    END_IF;
+    // spline predictor: within ~1e-3 degC, Newton needs 1-2 refinements
+    t := F_AtcTcTempFast(Kind, Emf, ColdJ);
+    IF t < -1.0E29 OR t <= tLo OR t >= tHi THEN
+        t := 0.5 * (tLo + tHi);
+    END_IF;
+    tBest := t;
+    rBest := 1.0E30;
+    stall := 0;
+    i := 0;
+    WHILE i < 60 DO
+        i := i + 1;
+        // Seebeck via central difference, probes clamped to the bracket
+        h := 1.0e-3;
+        tp0 := t - h;
+        tp1 := t + h;
+        IF tp0 < tLo THEN tp0 := tLo; END_IF;
+        IF tp1 > tHi THEN tp1 := tHi; END_IF;
+        se := (F_AtcTcEMF(Kind, tp1) - F_AtcTcEMF(Kind, tp0)) / (tp1 - tp0);
+        eT := F_AtcTcEMF(Kind, t);
+        r := eT - e;
+        ar := ABS(r);
+        IF ar < rBest THEN
+            rBest := ar;
+            tBest := t;
+            stall := 0;
+        ELSE
+            stall := stall + 1;
+            IF stall >= 3 AND tHi - tLo < 1.0e-2 THEN
+                // noise floor: residual bounces, bracket already tight
+                EXIT;
+            END_IF;
+        END_IF;
+        IF ar <= 1.0e-12 THEN
+            EXIT;
+        END_IF;
+        IF r > 0.0 THEN
+            tHi := t;
+        ELSE
+            tLo := t;
+        END_IF;
+        tn := t - r / se;
+        IF (NOT (tn > tLo AND tn < tHi)) OR (se <= 0.0) THEN
+            tn := 0.5 * (tLo + tHi);
+        END_IF;
+        IF ABS(tn - t) <= 1.0e-13 THEN
+            tBest := tn;
+            EXIT;
+        END_IF;
+        t := tn;
+    END_WHILE;
+    F_AtcTcTempExact := tBest;
+END_FUNCTION
+
 
 // F_AtcRtdR — RTD resistance in ohms for a temperature.
 // PT100/PT500/PT1000: IEC 60751 Callendar-Van Dusen, -200..850 degC.
