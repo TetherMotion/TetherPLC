@@ -3,7 +3,7 @@
 - **Manual:** `TwinCAT_3_PLC_Lib_Tc2_MDP_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Standard · **Tier:** T1 · **API entries:** 17
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** Media/device parameter handling needs a device-parameter service.

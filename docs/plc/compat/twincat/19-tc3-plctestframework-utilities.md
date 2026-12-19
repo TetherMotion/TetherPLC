@@ -3,7 +3,7 @@
 - **Manual:** `TF1140_Test_Framework_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** System · **Tier:** T1 · **API entries:** 28
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** Test framework needs harness hooks into sim + runtime; utilities mostly T0.

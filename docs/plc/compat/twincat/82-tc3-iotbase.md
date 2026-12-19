@@ -3,7 +3,7 @@
 - **Manual:** `TF6701_TC3_IoT_Communication_MQTT_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Connectivity · **Tier:** T2 · **API entries:** 372
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** IoT base: MQTT/HTTP egress via socket service.

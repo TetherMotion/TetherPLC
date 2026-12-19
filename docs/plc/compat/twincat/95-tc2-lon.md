@@ -3,7 +3,7 @@
 - **Manual:** `TwinCAT_3_PLC_Lib_Tc2_LON_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Building · **Tier:** T2 · **API entries:** 371
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** LonWorks: needs a LonWorks/IP-852 stack.

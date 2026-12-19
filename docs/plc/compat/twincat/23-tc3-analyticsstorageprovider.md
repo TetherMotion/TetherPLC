@@ -3,7 +3,7 @@
 - **Manual:** `TF3520_TC3_Analytics_Storage_Provider_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Measurement · **Tier:** T4 · **API entries:** 50
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** Needs SQL/NoSQL storage driver.

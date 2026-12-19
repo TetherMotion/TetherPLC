@@ -3,8 +3,13 @@
 documents under docs/plc/compat/twincat/.
 
 Each `### <product> — `<manual>`` section of the plan becomes one
-markdown file; an INDEX.md table links them all. Regenerate after
-updating docs/plc/plan/21-twincat-libraries.md.
+markdown file; an INDEX.md table links them all.
+
+NOTE: `docs/plc/plan/21-twincat-libraries.md` was retired — remaining
+work lives in GitHub issues. To regenerate, check the file out from
+git history into PLAN (or point PLAN at a worktree of the old rev)
+and re-run; the committed output under docs/plc/compat/twincat/ is
+the as-built reference.
 """
 import re, sys
 from pathlib import Path

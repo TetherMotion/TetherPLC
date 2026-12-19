@@ -3,7 +3,7 @@
 - **Manual:** `TF5120_TC3_Robotics_mxAutomation_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Motion/Robot · **Tier:** T4 · **API entries:** 95
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** mxAutomation robotics: licensed Beckhoff robotics engine; no public spec — compatibility limited to stub/shim unless licensed SDK exists.

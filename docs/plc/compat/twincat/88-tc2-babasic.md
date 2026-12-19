@@ -3,7 +3,7 @@
 - **Manual:** `TF8010_TC3_BABasic_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Building · **Tier:** T2 · **API entries:** 35
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** Building automation basic: needs fieldbus transports (serial/Ethernet) per protocol.

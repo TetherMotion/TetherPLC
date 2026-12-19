@@ -3,7 +3,7 @@
 - **Manual:** `TF6255_TC3_Modbus_RTU_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Connectivity · **Tier:** T2 · **API entries:** 11
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** Modbus RTU: serial-port service + RTU framing (CRC16, T3.5 gap timing).

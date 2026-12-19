@@ -203,8 +203,9 @@ status), `perf-evidence.md`, `error-code-coverage.md`,
 `threat-model-signoff.md`, `field-trial.md`, `release-notes.md`,
 `DECISIONS.md`.
 
-Still-active plan chapters (`plan/`): `17-milestones.md` (until v1
-tag).
+Plan chapters (`plan/`): all retired — remaining work is tracked in
+GitHub issues; the v1 tag will not be cut explicitly (owner
+directive, P10 complete).
 
 > **Provenance note.** References of the form `doc NN` / `doc-NN`
 > (e.g. "doc 16 §3.2") cite the retired work-item chapters in

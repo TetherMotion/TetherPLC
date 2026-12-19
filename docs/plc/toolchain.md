@@ -116,8 +116,8 @@ toolchain, but no program-state sections. `build --lib <pkg.tplc>`
 (pull the package's ST_SOURCES section into the compilation, for
 consuming library packages) and `--name <n>` (library manifest
 name; default is the output file stem) round out the compat-library
-flow — see `plan/21-twincat-libraries.md` §8 C0 and
-`compat/README.md` for the compat layer status;
+flow — see `compat/README.md` for the compat layer status
+(plan-21 phase C0; the catalog source is retired to git history);
 `compat/twincat/INDEX.md` indexes the per-library catalog.
 
 For a native host-target application build, compatible library packages

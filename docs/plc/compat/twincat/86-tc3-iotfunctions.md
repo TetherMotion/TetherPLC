@@ -3,7 +3,7 @@
 - **Manual:** `TF6710_TC3_IoT_Functions_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Connectivity · **Tier:** T2 · **API entries:** 11
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** IoT functions (telemetry, cloud connectors): socket service + TLS.

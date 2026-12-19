@@ -3,7 +3,7 @@
 - **Manual:** `TF5810_TC3_Hydraulic_Positioning_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Motion · **Tier:** T3 · **API entries:** 118
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** Hydraulic positioning: axis backend with hydraulic drive model.

@@ -3,7 +3,7 @@
 - **Manual:** `TF85xx_TC3_Plastic_Application_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Industry · **Tier:** T0 · **API entries:** 255
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** Plastic base application framework: process logic over image IO.

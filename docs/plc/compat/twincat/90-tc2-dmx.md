@@ -3,7 +3,7 @@
 - **Manual:** `TwinCAT_3_PLC_Lib_Tc2_DMX_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Building · **Tier:** T2 · **API entries:** 33
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** DMX512 lighting: real-time serial output at 250 kbaud — needs deterministic UART/RS485 service.

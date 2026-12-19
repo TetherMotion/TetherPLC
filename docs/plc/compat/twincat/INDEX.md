@@ -1,7 +1,7 @@
 # TwinCAT compatibility library docs
 
 Per-library extracts of the complete API catalog in
-`docs/plc/plan/21-twincat-libraries.md` §7. Each file lists
+the retired `docs/plc/plan/21-twincat-libraries.md` (git history) §7. Each file lists
 every documented function, function block, method, property,
 and event with parameters and descriptions, plus the
 TetherPLC integration tier and requirements.

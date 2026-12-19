@@ -3,7 +3,7 @@
 - **Manual:** `TF38x0_TC3_ML_NN_Inference_Engine_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Measurement · **Tier:** T4 · **API entries:** 15
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** ML neural-network inference needs an inference engine (ONNX/TFLite-class) or a licensed Beckhoff runtime.

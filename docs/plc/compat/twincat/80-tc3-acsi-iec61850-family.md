@@ -3,7 +3,7 @@
 - **Manual:** `TF6510_TC3_IEC61850_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Connectivity · **Tier:** T2 · **API entries:** 485
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** IEC 61850/ACSI substation protocols: socket/MMS stack; large implementation.

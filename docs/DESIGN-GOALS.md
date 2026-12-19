@@ -232,8 +232,9 @@ honest.
 ## 7. Document map
 
 - `docs/DESIGN-GOALS.md` — this file. Permanent. Changed rarely, deliberately.
-- `docs/plc/plan/NN-*.md` — work-item chapters. Each describes **what remains
-  to be implemented** for one subsystem, its acceptance criteria, and its
+- `docs/plc/plan/NN-*.md` — work-item chapters (all retired; remaining work
+  lives in GitHub issues). Each described **what remained to be
+  implemented** for one subsystem, its acceptance criteria, and its
   dependencies. **Deleted when implemented** (moved knowledge lives in the
   as-built spec, not the plan).
 - `docs/plc/*.md` — permanent as-built specifications, created as chapters are

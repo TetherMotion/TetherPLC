@@ -3,7 +3,7 @@
 - **Manual:** `TF6340_TC3_Serial_Communication_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Connectivity · **Tier:** T2 · **API entries:** 20
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** Serial ports: needs a serial-port service/driver (termios on host, UART on MCU). Nothing in the runtime touches serial today — this is the canonical gap example.

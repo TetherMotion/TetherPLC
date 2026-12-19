@@ -3,7 +3,7 @@
 - **Manual:** `tf3820_tc3_machine_learning_server_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Measurement · **Tier:** T4 · **API entries:** 1
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** Alternate ML server binding; same engine requirement.

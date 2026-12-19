@@ -3,7 +3,7 @@
 - **Manual:** `tf5430_tc3_planar_motion_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Motion/MC3 · **Tier:** T3 · **API entries:** 87
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** Planar motion (XY/Gantry): multi-axis interpolation on the axis backend.

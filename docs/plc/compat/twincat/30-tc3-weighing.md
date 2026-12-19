@@ -3,7 +3,7 @@
 - **Manual:** `TF3685_TC3_Weighing_Library_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Measurement · **Tier:** T0 · **API entries:** 19
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** Weighing algorithms (filtering, stabilization): T0; load-cell acquisition is T2 via fieldbus/ADC.

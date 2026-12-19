@@ -3,7 +3,7 @@
 - **Manual:** `TF5200_HLI_INTERFACE_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Motion/CNC · **Tier:** T3 · **API entries:** 9
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** CNC HLI (OPC UA companion spec for machines): axis backend + OPC UA server.

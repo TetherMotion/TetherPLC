@@ -3,7 +3,7 @@
 - **Manual:** `TF8000_TC3_HVAC_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Building · **Tier:** T0 · **API entries:** 120
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** HVAC function blocks (sequencing, economizer logic): mostly pure control logic over image IO; plant I/O via fieldbus.

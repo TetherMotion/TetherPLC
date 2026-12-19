@@ -3,7 +3,7 @@
 - **Manual:** `TF55xx_TC3_MC3_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Motion/MC3 · **Tier:** T3 · **API entries:** 89
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** MC3 motion function blocks (PTP, camming, fluid power): axis backend.

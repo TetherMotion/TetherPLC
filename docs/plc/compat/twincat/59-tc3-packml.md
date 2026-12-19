@@ -3,7 +3,7 @@
 - **Manual:** `TwinCAT_3_PLC_Lib_Tc3_PackML_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Industry · **Tier:** T0 · **API entries:** 5
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** PackML state machines: pure logic over image IO.

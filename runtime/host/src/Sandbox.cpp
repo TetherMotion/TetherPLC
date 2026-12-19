@@ -12,7 +12,7 @@
  *             syscalls; socket() allowed only for AF_UNIX (no
  *             network by construction — the process speaks UDS only)
  * User/namespace/FS-read-only layers are deploy-level (systemd unit /
- * container profile) — see docs/plc/plan/15-safety-security.md §3.
+ * container profile) — see docs/plc/security.md.
  * SPDX-License-Identifier: Apache-2.0 OR MPL-2.0 */
 
 #include <tplc/host/Sandbox.hpp>

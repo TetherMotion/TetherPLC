@@ -3,7 +3,7 @@
 - **Manual:** `TwinCAT_3_PLC_Lib_Tc2_System_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Standard · **Tier:** T1 · **API entries:** 81
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** Mixed: timers/clock/map T0-T1; ADS blocks need an AMS/ADS router service; task/memory introspection needs runtime service hooks.

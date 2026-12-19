@@ -3,7 +3,7 @@
 - **Manual:** `TF3600_TC3_ConditionMonitoring_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Measurement · **Tier:** T0 · **API entries:** 53
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** Condition-monitoring math (FFT, envelope, order analysis): pure-ST or Rust numeric kernels.

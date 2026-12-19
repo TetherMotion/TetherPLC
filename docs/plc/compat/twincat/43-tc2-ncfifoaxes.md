@@ -3,7 +3,7 @@
 - **Manual:** `TF5060_TCNC_FIFOAXES_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Motion/NC2 · **Tier:** T3 · **API entries:** 8
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** FIFO axes (synchronous data streams): NC kernel + deterministic buffers.

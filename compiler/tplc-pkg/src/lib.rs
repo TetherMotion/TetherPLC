@@ -1,9 +1,9 @@
 //! `tplc-pkg` — reader/writer for the `.tplc` deployment package and the
-//! binary section formats defined by plan doc 01.
+//! binary section formats defined by the artifact-format spec.
 //!
 //! The container guarantees: header-first parse, per-file SHA-256 integrity
 //! (header hash + content hash), canonical sorted TOC, 16-byte aligned
-//! sections, bounded sizes. See `docs/plc/plan/01-artifact-format.md`.
+//! sections, bounded sizes. See `docs/plc/artifact-format.md`.
 
 pub mod error;
 pub mod format;

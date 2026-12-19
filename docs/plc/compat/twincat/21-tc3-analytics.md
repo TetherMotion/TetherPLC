@@ -3,7 +3,7 @@
 - **Manual:** `TF3510_TC3_Analytics_Library_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Measurement · **Tier:** T4 · **API entries:** 672
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** Analytics engine: needs a time-series aggregation service; storage provider variant needs a database.

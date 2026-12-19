@@ -8,8 +8,9 @@ underlying semantics allow.
 
 Per-library API references (parameters, descriptions, recursive
 catalog) for the libraries still awaiting implementation live in
-`twincat/` — generated from `docs/plc/plan/21-twincat-libraries.md`
-by `tools/twincat-docs/split_plan.py`.
+`twincat/` — generated from the retired
+`docs/plc/plan/21-twincat-libraries.md` (git history) by
+`tools/twincat-docs/split_plan.py`.
 
 ## Layout
 

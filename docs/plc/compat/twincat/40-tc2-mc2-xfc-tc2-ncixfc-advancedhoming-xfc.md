@@ -3,7 +3,7 @@
 - **Manual:** `TF5065_TC3_Motion_Control_XFC_XFC_NCI_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Motion/NC2 · **Tier:** T3 · **API entries:** 30
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** XFC/NCI extensions + advanced homing: NC kernel features.

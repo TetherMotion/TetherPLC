@@ -3,7 +3,7 @@
 - **Manual:** `TF3650_TC3_Power_Monitoring_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Measurement · **Tier:** T1 · **API entries:** 133
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** Power calculations T0; instrument acquisition needs protocol drivers (Modbus/S7/IEC61850).

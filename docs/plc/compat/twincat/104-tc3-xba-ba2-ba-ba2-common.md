@@ -3,7 +3,7 @@
 - **Manual:** `TF8040_TC3_Building_Automation_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Building · **Tier:** T0 · **API entries:** 407
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** Cross-protocol BA aggregation types: shared types; transports per protocol.

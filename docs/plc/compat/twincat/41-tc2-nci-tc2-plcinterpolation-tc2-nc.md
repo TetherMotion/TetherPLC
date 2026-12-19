@@ -3,7 +3,7 @@
 - **Manual:** `TF5100_TC3_NC_I_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Motion/NC2 · **Tier:** T3 · **API entries:** 103
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** PLC interpolation + NC kernel: trajectory/spline engine on the axis backend.

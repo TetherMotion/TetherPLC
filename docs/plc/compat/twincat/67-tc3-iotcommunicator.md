@@ -3,7 +3,7 @@
 - **Manual:** `TF6730_TC3_IoT_Communicator_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Connectivity · **Tier:** T2 · **API entries:** 13
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** IoT communicator: broker connectivity (MQTT/AMQP) via socket service.

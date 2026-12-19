@@ -3,7 +3,7 @@
 - **Manual:** `TF7000-TF7810_TC3_Vision_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Vision · **Tier:** T4 · **API entries:** 2501
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** TwinCAT Vision (camera config, image acquisition, matching): needs a vision engine; the largest single external dependency. Image buffers alone could map to a service.

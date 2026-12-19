@@ -3,7 +3,7 @@
 - **Manual:** `TF3680_TC3_FILTER_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Measurement · **Tier:** T0 · **API entries:** 61
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** IIR/FIR filter blocks: pure numeric kernels.

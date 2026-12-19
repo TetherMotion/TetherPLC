@@ -3,7 +3,7 @@
 - **Manual:** `Riedel_Communications_RRCS_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Industry · **Tier:** T2 · **API entries:** 5
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** Riedel broadcast router control: TCP/serial transport to Riedel devices.

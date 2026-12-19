@@ -3,7 +3,7 @@
 - **Manual:** `TF6100_TC3_OPC_UA_Server_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Connectivity · **Tier:** T2 · **API entries:** 8
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** OPC UA server: needs a full OPC UA stack (address space, services, security policies) — multi-month effort; PLCopen companion-model FBs are T0 once the server exists.

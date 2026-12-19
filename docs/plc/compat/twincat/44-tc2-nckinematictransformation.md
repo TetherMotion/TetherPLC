@@ -3,7 +3,7 @@
 - **Manual:** `TF5110-TF5113_TC3_Kinematic_Transformation_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Motion/NC2 · **Tier:** T3 · **API entries:** 12
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** Kinematic transformations (robot-like chains): kinematics engine on the axis backend.

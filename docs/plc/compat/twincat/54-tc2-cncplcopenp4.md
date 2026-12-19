@@ -3,7 +3,7 @@
 - **Manual:** `TF5200_JOBMANAGER_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Motion/CNC · **Tier:** T4 · **API entries:** 1
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** PLCopen P4 (packaging): state machines are T0 logic; full conformance needs the motion/packaging backends.

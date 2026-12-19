@@ -3,7 +3,7 @@
 - **Manual:** `TF5130_TC3_Robotics_uniVAL_PLC_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Motion/Robot · **Tier:** T4 · **API entries:** 49
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** uniVAL robotics PLC layer: same licensed-engine boundary as mxAutomation.

@@ -3,7 +3,7 @@
 - **Manual:** `TF3500_TC3_Analytics_Logger_EN` (Beckhoff TwinCAT 3 PLC library
   documentation; copyright Beckhoff Automation)
 - **Category:** Measurement · **Tier:** T4 · **API entries:** 20
-- **Catalog source:** `docs/plc/plan/21-twincat-libraries.md`
+- **Catalog source:** the retired `docs/plc/plan/21-twincat-libraries.md` (git history)
   §7 (complete recursive catalog)
 
 **Integration:** Analytics transport needs the analytics engine plus MQTT/HTTP egress.
