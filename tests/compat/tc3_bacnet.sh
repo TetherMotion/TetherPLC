@@ -22,7 +22,7 @@ cd "$(dirname "$0")/../.."
 TPLCC=${TPLCC:-./compiler/target/debug/tplcc}
 BUILD=${BUILD:-./build}
 WORK=$(mktemp -d)
-trap 'kill $PEER_PID 2>/dev/null; rm -rf "$WORK"; '"$BUILD"'/tplc-image unlink /tplc_tc3bacnet_$$ 2>/dev/null' EXIT
+trap '[ -n "${PEER_PID:-}" ] && kill $PEER_PID 2>/dev/null; rm -rf "$WORK"; '"$BUILD"'/tplc-image unlink /tplc_tc3bacnet_$$ 2>/dev/null' EXIT
 
 [ -x "$TPLCC" ] || { echo "SKIP: no tplcc"; exit 77; }
 [ -x "$BUILD/tether-plc" ] && [ -x "$BUILD/tether-plc-sim" ] \

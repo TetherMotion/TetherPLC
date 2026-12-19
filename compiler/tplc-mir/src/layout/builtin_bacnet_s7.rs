@@ -93,6 +93,59 @@ pub(super) fn arm_fb_bacnet(off: u64, m: &mut Members) -> u64 {
     push(&mut off, "BUSY", Type::Bool);
     push(&mut off, "DONE", Type::Bool);
     push(&mut off, "__last_exec", Type::Bool);
+    /* ABI v2 listener surface: persistent UDP socket, SubscribeCOV,
+       COV notifications, Who-Has/I-Have */
+    let udint8 = || Type::Array {
+        elem: Box::new(udint()),
+        lo: 0,
+        hi: 7,
+    };
+    let byte64 = || Type::Array {
+        elem: Box::new(byte()),
+        lo: 0,
+        hi: 63,
+    };
+    push(&mut off, "LPORT", udint());
+    push(&mut off, "LHANDLE", udint());
+    push(&mut off, "LISTENING", Type::Bool);
+    push(&mut off, "LISTEN", Type::Bool);
+    push(&mut off, "UNLISTEN", Type::Bool);
+    push(&mut off, "__last_listen", Type::Bool);
+    push(&mut off, "__last_unlisten", Type::Bool);
+    push(&mut off, "COV_LIFE", udint());
+    push(&mut off, "COV_CONF", Type::Bool);
+    push(&mut off, "SUB_HANDLE", udint());
+    push(&mut off, "SUB_BUSY", Type::Bool);
+    push(&mut off, "SUB_DONE", Type::Bool);
+    push(&mut off, "SUB_STATUS", dint());
+    push(&mut off, "COV_SUB", Type::Bool);
+    push(&mut off, "__last_covsub", Type::Bool);
+    push(&mut off, "WHOHAS", Type::Bool);
+    push(&mut off, "__last_whohas", Type::Bool);
+    push(&mut off, "COVPOLL", Type::Bool);
+    push(&mut off, "__last_covpoll", Type::Bool);
+    push(&mut off, "MSG_KIND", udint());
+    push(&mut off, "MSG_PROC", udint());
+    push(&mut off, "MSG_INIT", udint());
+    push(&mut off, "MSG_MON", udint());
+    push(&mut off, "MSG_TREM", udint());
+    push(&mut off, "MSG_PEER", udint());
+    push(&mut off, "MSG_NVALS", udint());
+    push(&mut off, "MSG_NAME", Type::Str { cap: 63 });
+    push(&mut off, "MSG_VPROP", udint8());
+    push(&mut off, "MSG_VIDX", udint8());
+    push(&mut off, "MSG_VTYPE", udint8());
+    push(&mut off, "MSG_VLEN", udint8());
+    push(
+        &mut off,
+        "MSG_VVAL",
+        Type::Array {
+            elem: Box::new(byte64()),
+            lo: 0,
+            hi: 7,
+        },
+    );
+    push(&mut off, "WHONAME", Type::Str { cap: 63 });
     off
 }
 

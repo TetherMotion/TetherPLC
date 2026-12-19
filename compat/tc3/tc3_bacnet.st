@@ -7,8 +7,13 @@
 // compat libraries.
 // Differences from a TwinCAT BACnet device binding, documented in
 // docs/plc/compat/README.md:
-//   - Who-Is/ReadProperty/WriteProperty only; no COV subscriptions,
-//     no device-object discovery beyond I-Am fields, no segmentation.
+//   - Who-Is/ReadProperty/WriteProperty plus ABI v2 listener
+//     services: persistent UDP listener, SubscribeCOV with
+//     Simple-ACK polling, COV notifications and I-Have replies
+//     drained as messages, and Who-Has requests. No RPM, no
+//     segmentation, no confirmed COV notifications (issueConf
+//     requests are sent but incoming confirmed notifications are
+//     not decoded).
 //   - Values cross as raw BACnet application-tag payload bytes:
 //     nValueType selects the tag (1=boolean, 2=unsigned, 3=integer,
 //     4=real, 5=double, 6=octetString, 7=characterString,
@@ -193,4 +198,178 @@ END_VAR
     nErrId := bac.ERRID;
     nService := bac.R_SERVICE;
     bError := (bac.ERRID <> 0) OR (bac.STATUS >= 2);
+END_FUNCTION_BLOCK
+
+// ---- ABI v2 listener wrappers ----
+// Each wrapper owns one FB_Bacnet instance; the listener socket,
+// subscriptions, and message queue live inside that instance, so
+// callers that want notifications to land on the same socket as a
+// subscription must drive both from ONE FB_Bacnet_Cov instance.
+
+FUNCTION_BLOCK FB_BACnet_Listener
+VAR_INPUT
+    nPort : UDINT := 0;          // 0 = ephemeral port
+    bListen : BOOL;              // rising edge opens the socket
+    bUnlisten : BOOL;            // rising edge closes it
+END_VAR
+VAR_OUTPUT
+    bListening : BOOL;
+    hListener : UDINT;
+    nErrId : UDINT;
+END_VAR
+VAR
+    bac : FB_Bacnet;
+END_VAR
+    bac.LPORT := nPort;
+    bac.LISTEN := bListen;
+    bac.UNLISTEN := bUnlisten;
+    bac();
+    bListening := bac.LISTENING;
+    hListener := bac.LHANDLE;
+    nErrId := bac.ERRID;
+END_FUNCTION_BLOCK
+
+FUNCTION_BLOCK FB_BACnet_SubscribeCOV
+VAR_INPUT
+    sHost : STRING[15];          // subscribing device address
+    nPort : UDINT := 47808;
+    nObjType : UDINT;            // monitored object type
+    nObjInst : UDINT;
+    nLifetime : UDINT;           // seconds; 0 = cancel subscription
+    bIssueConfirmed : BOOL;      // request confirmed notifications
+    tTimeout : TIME := T#1S;
+    bExecute : BOOL;             // rising edge sends SubscribeCOV
+    // NOTE: this wrapper owns a private FB_Bacnet instance, so its
+    // listener is separate — notifications for this subscription
+    // land on THIS instance's socket and are only reachable via
+    // FB_BACnet_Cov.  Use FB_BACnet_Cov for combined use.
+END_VAR
+VAR_OUTPUT
+    bBusy : BOOL;
+    bDone : BOOL;
+    nStatus : DINT;              // 1 = Simple-ACK received
+    nErrId : UDINT;
+    hSubscription : UDINT;
+END_VAR
+VAR
+    bac : FB_Bacnet;
+END_VAR
+    bac.HOST := sHost;
+    bac.PORT := nPort;
+    bac.OBJ_TYPE := nObjType;
+    bac.OBJ_INST := nObjInst;
+    bac.COV_LIFE := nLifetime;
+    bac.COV_CONF := bIssueConfirmed;
+    bac.TIMEOUT := tTimeout;
+    bac.COV_SUB := bExecute;
+    bac();
+    bBusy := bac.SUB_BUSY;
+    bDone := bac.SUB_DONE;
+    nStatus := bac.SUB_STATUS;
+    nErrId := bac.ERRID;
+    hSubscription := bac.SUB_HANDLE;
+END_FUNCTION_BLOCK
+
+FUNCTION_BLOCK FB_BACnet_Cov
+// Combined listener + subscription + notification drain on ONE
+// FB_Bacnet instance: open the listener, subscribe to a monitored
+// object, send Who-Has, and poll queued COV-Notification / I-Have
+// messages.  sPeer/nPeerPort address BOTH the subscribe target and
+// the Who-Has destination — use separate instances for different
+// peers.
+VAR_INPUT
+    nPort : UDINT := 0;           // listener UDP port; 0 = ephemeral
+    bListen : BOOL;               // rising edge opens the socket
+    bUnlisten : BOOL;             // rising edge closes it
+    // SubscribeCOV request fields (sent on bSubscribe edge)
+    sPeer : STRING[15];           // subscribing device / broadcast
+    nPeerPort : UDINT := 47808;
+    nObjType : UDINT;             // monitored object type
+    nObjInst : UDINT;
+    nLifetime : UDINT;            // seconds; 0 = cancel subscription
+    bIssueConfirmed : BOOL;
+    bSubscribe : BOOL;
+    // Who-Has request fields (sent on bWhoHas edge):
+    nSearch : STRING[63];         // objectName search; "" = all
+    nRangeLo : UDINT := 0;
+    nRangeHi : UDINT := 0;        // 0/0 = no device bound
+    bWhoHas : BOOL;
+    // message drain: one queued message per bPollMsg rising edge
+    bPollMsg : BOOL;
+    tTimeout : TIME := T#1S;
+END_VAR
+VAR_OUTPUT
+    bListening : BOOL;
+    hListener : UDINT;
+    nErrId : UDINT;
+    // subscription status
+    bSubBusy : BOOL;
+    bSubDone : BOOL;
+    nSubStatus : DINT;
+    hSubscription : UDINT;
+    // drained message: bMsgNew is TRUE while MSG_KIND <> 0, i.e.
+    // after a successful poll until the next empty poll clears it
+    // (the rt leaves MSG_* untouched on an empty queue, so clear
+    // nMsgKind manually or treat bMsgNew as "last poll got one")
+    bMsgNew : BOOL;
+    nMsgKind : UDINT;             // 1=COV-Notification 2=I-Have
+    nMsgProcessId : UDINT;
+    nMsgInitiator : UDINT;        // packed (type<<22)|inst
+    nMsgMonitored : UDINT;        // packed object id
+    nMsgTimeRemaining : UDINT;
+    nMsgPeer : UDINT;             // sender IPv4 (network byte order)
+    nMsgNVals : UDINT;
+    sMsgName : STRING[63];        // I-Have object name
+    nMsgValProp : ARRAY[0..7] OF UDINT;
+    nMsgValIdx : ARRAY[0..7] OF UDINT;   // 4294967295 = absent
+    nMsgValType : ARRAY[0..7] OF UDINT;  // app tag number
+    nMsgValLen : ARRAY[0..7] OF UDINT;
+    nMsgVal : ARRAY[0..7] OF ARRAY[0..63] OF BYTE;
+END_VAR
+VAR
+    bac : FB_Bacnet;
+    i : UDINT;
+END_VAR
+    bac.LPORT := nPort;
+    bac.LISTEN := bListen;
+    bac.UNLISTEN := bUnlisten;
+    bac.HOST := sPeer;
+    bac.PORT := nPeerPort;
+    bac.OBJ_TYPE := nObjType;
+    bac.OBJ_INST := nObjInst;
+    bac.COV_LIFE := nLifetime;
+    bac.COV_CONF := bIssueConfirmed;
+    bac.TIMEOUT := tTimeout;
+    bac.COV_SUB := bSubscribe;
+    bac.WHONAME := nSearch;
+    bac.RANGE_LO := nRangeLo;
+    bac.RANGE_HI := nRangeHi;
+    bac.WHOHAS := bWhoHas;
+    bac.COVPOLL := bPollMsg;
+    bac();
+    bListening := bac.LISTENING;
+    hListener := bac.LHANDLE;
+    nErrId := bac.ERRID;
+    bSubBusy := bac.SUB_BUSY;
+    bSubDone := bac.SUB_DONE;
+    nSubStatus := bac.SUB_STATUS;
+    hSubscription := bac.SUB_HANDLE;
+    nMsgKind := bac.MSG_KIND;
+    nMsgProcessId := bac.MSG_PROC;
+    nMsgInitiator := bac.MSG_INIT;
+    nMsgMonitored := bac.MSG_MON;
+    nMsgTimeRemaining := bac.MSG_TREM;
+    nMsgPeer := bac.MSG_PEER;
+    nMsgNVals := bac.MSG_NVALS;
+    sMsgName := bac.MSG_NAME;
+    i := 0;
+    WHILE i < 8 DO
+        nMsgValProp[i] := bac.MSG_VPROP[i];
+        nMsgValIdx[i] := bac.MSG_VIDX[i];
+        nMsgValType[i] := bac.MSG_VTYPE[i];
+        nMsgValLen[i] := bac.MSG_VLEN[i];
+        nMsgVal[i] := bac.MSG_VVAL[i];
+        i := i + 1;
+    END_WHILE;
+    bMsgNew := (bac.MSG_KIND <> 0);
 END_FUNCTION_BLOCK

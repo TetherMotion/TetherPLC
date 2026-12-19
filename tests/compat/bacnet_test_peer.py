@@ -137,6 +137,46 @@ def error_ack(iid, svc):
     return bvll(0x0A, bytes([0x50, iid, svc]) + p)
 
 
+SUBS = {}          # addr -> {"proc": int, "mon": int, "emit_at": float}
+REAL_215_F = REAL_215
+
+
+def cov_notify(addr):
+    """UnconfirmedCOVNotification for the stored subscription."""
+    sub = SUBS.get(addr)
+    if not sub:
+        return
+    p = put_ctx(0, _min_be(sub["proc"]))
+    p += put_ctx(1, DEV_OID.to_bytes(4, "big"))
+    p += put_ctx(2, sub["mon"].to_bytes(4, "big"))
+    p += put_ctx(3, _min_be(600))
+    vals = put_ctx(0, _min_be(85))             # present-value
+    vals += b"\x2e"                            # ctx2 open
+    vals += put_app(4, REAL_215_F)             # REAL value
+    vals += b"\x2f"                            # ctx2 close
+    p += b"\x4e" + vals + b"\x4f"              # ctx4 open/close
+    pkt = bvll(0x0A, bytes([0x10, 2]) + p)
+    sock_g.sendto(pkt, addr)
+    print(f"covnotify -> {addr} mon={sub['mon']}", flush=True)
+
+
+def ihave(addr):
+    """I-Have: deviceIdentifier, objectIdentifier, objectName."""
+    p = put_app(12, DEV_OID.to_bytes(4, "big"))
+    p += put_app(12, AI_OID.to_bytes(4, "big"))
+    p += put_app(7, b"\x00" + OBJNAME)         # ANSI charstring
+    pkt = bvll(0x0A, bytes([0x10, 1]) + p)
+    sock_g.sendto(pkt, addr)
+    print(f"ihave -> {addr}", flush=True)
+
+
+sock_g = None
+
+
+def name_matches(want, have):
+    return want == b"" or want.lower() == have.lower()
+
+
 def handle(pkt, addr, sock):
     if len(pkt) < 6 or pkt[0] != 0x81:
         return
@@ -175,6 +215,25 @@ def handle(pkt, addr, sock):
             inst = DEV_OID & 0x3FFFFF
             if lo <= inst <= hi:
                 sock.sendto(iam(), addr)
+        elif svc == 7:                         # Who-Has
+            lo, hi = 0, 0xFFFFFFFF
+            want = b""
+            j = 2
+            while j < len(body):
+                ctx, num, d, j = rd_tag(body, j)
+                if ctx and num == 0:
+                    lo = u32be(d)
+                elif ctx and num == 1:
+                    hi = u32be(d)
+                elif ctx and num == 2 and len(d) == 4:
+                    pass                        # objectIdentifier
+                elif ctx and num == 3 and d:
+                    want = d[1:] if d[0] in (0, 1) else d
+            inst = DEV_OID & 0x3FFFFF
+            print(f"whohas name={want!r} range={lo}..{hi} "
+                  f"from={addr}", flush=True)
+            if lo <= inst <= hi and name_matches(want, OBJNAME):
+                ihave(addr)
         return
 
     if atype != 0:                             # only confirmed reqs left
@@ -185,14 +244,36 @@ def handle(pkt, addr, sock):
     iid, svc, params = parsed
     objid = propid = None
     aval = None
+    proc = life = None
+    mon = None
     for ctx, num, d in params:
-        if ctx and num == 0 and len(d) == 4:
-            objid = u32be(d)
+        if ctx and num == 0 and len(d) <= 4:
+            if svc == 5:
+                proc = u32be(d)
+            else:
+                objid = u32be(d) if len(d) == 4 else objid
         elif ctx and num == 1:
-            propid = u32be(d)
+            if svc == 5:
+                mon = u32be(d) if len(d) == 4 else mon
+            else:
+                propid = u32be(d)
+        elif ctx and num == 3 and svc == 5:
+            life = u32be(d)
         elif not ctx:
             aval = (num, d)
-    if svc == 12:                              # ReadProperty
+    if svc == 5:                              # SubscribeCOV
+        print(f"covsub proc={proc} mon={mon} life={life} "
+              f"from={addr}", flush=True)
+        if mon is None:
+            sock.sendto(error_ack(iid, svc), addr)
+        elif not life:                       # 0 or absent = cancel
+            SUBS.pop(addr, None)
+            sock.sendto(simple_ack(iid, svc), addr)
+        else:
+            SUBS[addr] = {"proc": proc or 0, "mon": mon,
+                          "emit_at": __import__("time").time() + 0.4}
+            sock.sendto(simple_ack(iid, svc), addr)
+    elif svc == 12:                              # ReadProperty
         if objid == (0 << 22) | 9999 or objid == 9999:
             sock.sendto(error_ack(iid, svc), addr)
         elif objid == AI_OID and propid == 85:
@@ -219,8 +300,19 @@ def main():
         pass
     sock.bind(("0.0.0.0", PORT))
     sock.settimeout(0.2)
+    global sock_g
+    sock_g = sock
     print(f"bacnet peer on udp/{PORT}", flush=True)
+    import time
     while True:
+        now = time.time()
+        for a, s in list(SUBS.items()):
+            if now >= s["emit_at"]:
+                s["emit_at"] = now + 30.0   # one-shot; re-arm far out
+                try:
+                    cov_notify(a)
+                except Exception as e:
+                    print(f"covnotify error: {e}", flush=True)
         try:
             pkt, addr = sock.recvfrom(4096)
         except socket.timeout:

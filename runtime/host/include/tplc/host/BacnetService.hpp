@@ -8,6 +8,7 @@
 #include <netinet/in.h>
 
 #include <cstdint>
+#include <deque>
 #include <unordered_map>
 
 namespace tplc {
@@ -46,11 +47,61 @@ private:
                  uint8_t*, uint32_t, uint32_t*, uint8_t*, uint32_t);
     int32_t abort(void*, TplcBacnetHandle);
 
+    /* ABI v2 listener surface */
+    struct CovVal {
+        uint32_t prop_id = 0, prop_idx = 0, val_type = 0;
+        uint16_t val_len = 0;
+        uint8_t val[TPLC_BACNET_COV_VAL_CAP]{};
+    };
+    struct CovMsg {
+        uint32_t kind = 0, process_id = 0, initiator = 0,
+                 monitored = 0, time_remaining = 0, peer_ip = 0;
+        CovVal vals[TPLC_BACNET_COV_MAX_VALS];
+        uint32_t nvals = 0;
+        char name[64]{};
+        uint32_t name_len = 0;
+    };
+    struct Sub {
+        uint8_t invoke = 0;
+        uint64_t deadline_ns = 0;
+        bool finished = false;
+        bool sent = false;
+        TplcBacnetRespInfo info{};
+    };
+    struct Listener {
+        int fd = -1;
+        uint8_t next_invoke = 1;
+        uint32_t next_sub = 1;
+        std::deque<CovMsg> msgs;
+        std::unordered_map<uint32_t, Sub> subs;
+    };
+
+    int32_t listen(void*, uint16_t, uint32_t*);
+    int32_t unlisten(void*, uint32_t);
+    int32_t covSubscribe(void*, uint32_t, const TplcBacnetReq*,
+                         uint32_t, uint32_t*);
+    int32_t covSubPoll(void*, uint32_t, uint32_t,
+                       TplcBacnetRespInfo*);
+    int32_t covPoll(void*, uint32_t, TplcBacnetCovMsg*);
+    int32_t whoHas(void*, uint32_t, const TplcBacnetPeer*,
+                   const uint8_t*, uint32_t, uint32_t, uint32_t);
+
     bool encode(Txn& t);
     void handleDatagram(Txn& t, const uint8_t* d, size_t n,
                         const struct sockaddr_in& from);
     void drain(Txn& t);
     void finish(Txn& t, int32_t status);
+
+    /* listener helpers */
+    Listener* findListener(uint32_t lh);
+    void drainListener(Listener& l);
+    void handleListenerDatagram(Listener& l, const uint8_t* d,
+                                size_t n, const struct sockaddr_in& from);
+    void decodeCovNotify(Listener& l, const uint8_t* p, size_t n,
+                         uint32_t peer_ip);
+    void decodeIHave(Listener& l, const uint8_t* p, size_t n,
+                     uint32_t peer_ip);
+    void queueMsg(Listener& l, const CovMsg& m);
 
     /* svc_ must stay the first data member: the service-table
        pointer handed to the vtable lambdas is &svc_, and self()
@@ -59,8 +110,10 @@ private:
     ClockFn clock_;
     void* clock_ctx_;
     std::unordered_map<uint32_t, Txn> txns_;
+    std::unordered_map<uint32_t, Listener> listeners_;
     uint32_t next_handle_ = 1;
     uint32_t next_invoke_ = 1;
+    uint32_t next_listener_ = 0x10000;
 };
 
 } /* namespace tplc */

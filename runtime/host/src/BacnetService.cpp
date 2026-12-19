@@ -24,7 +24,11 @@ using bac::NPDU_CTRL_REPLY;
 using bac::APDU_CONF_REQ;
 using bac::APDU_UNCONF_REQ;
 using bac::SVC_I_AM;
+using bac::SVC_I_HAVE;
+using bac::SVC_COV_NOTIFY;
+using bac::SVC_SUBSCRIBE_COV;
 using bac::SVC_WHO_IS;
+using bac::SVC_WHO_HAS;
 using bac::SVC_READ_PROP;
 using bac::SVC_WRITE_PROP;
 using bac::TAG_NULL;
@@ -96,6 +100,30 @@ BacnetService::BacnetService(ClockFn clock, void* clock_ctx)
     };
     svc_.bac_abort = [](void* s, TplcBacnetHandle h) {
         return self(s)->abort(s, h);
+    };
+    svc_.bac_listen = [](void* s, uint16_t p, uint32_t* o) {
+        return self(s)->listen(s, p, o);
+    };
+    svc_.bac_unlisten = [](void* s, uint32_t lh) {
+        return self(s)->unlisten(s, lh);
+    };
+    svc_.bac_cov_subscribe = [](void* s, uint32_t lh,
+                                const TplcBacnetReq* r, uint32_t t,
+                                uint32_t* o) {
+        return self(s)->covSubscribe(s, lh, r, t, o);
+    };
+    svc_.bac_cov_sub_poll = [](void* s, uint32_t lh, uint32_t sub,
+                               TplcBacnetRespInfo* i) {
+        return self(s)->covSubPoll(s, lh, sub, i);
+    };
+    svc_.bac_cov_poll = [](void* s, uint32_t lh,
+                           TplcBacnetCovMsg* m) {
+        return self(s)->covPoll(s, lh, m);
+    };
+    svc_.bac_who_has = [](void* s, uint32_t lh,
+                          const TplcBacnetPeer* p, const uint8_t* n,
+                          uint32_t nl, uint32_t lo, uint32_t hi) {
+        return self(s)->whoHas(s, lh, p, n, nl, lo, hi);
     };
 }
 
@@ -494,6 +522,454 @@ int32_t BacnetService::abort(void*, TplcBacnetHandle h) {
     if (it == txns_.end()) return TPLC_BACNET_E_STATE;
     if (it->second.fd >= 0) close(it->second.fd);
     txns_.erase(it);
+    return TPLC_BACNET_OK;
+}
+
+/* ------------------------------------------------------------------ */
+/* ABI v2: persistent listener — SubscribeCOV, COV notifications,      */
+/* Who-Has/I-Have                                                     */
+/* ------------------------------------------------------------------ */
+
+BacnetService::Listener* BacnetService::findListener(uint32_t lh) {
+    auto it = listeners_.find(lh);
+    return it == listeners_.end() ? nullptr : &it->second;
+}
+
+int32_t BacnetService::listen(void*, uint16_t port, uint32_t* out) {
+    if (!out) return TPLC_BACNET_E_PARAM;
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    if (fd < 0) return TPLC_BACNET_E_IO;
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &one, sizeof(one));
+    sockaddr_in la{};
+    la.sin_family = AF_INET;
+    la.sin_addr.s_addr = htonl(INADDR_ANY);
+    la.sin_port = htons(port);
+    if (bind(fd, reinterpret_cast<sockaddr*>(&la), sizeof(la)) < 0) {
+        close(fd);
+        return TPLC_BACNET_E_IO;
+    }
+    uint32_t lh = next_listener_++;
+    if (lh == 0) lh = next_listener_++;
+    Listener l;
+    l.fd = fd;
+    listeners_.emplace(lh, std::move(l));
+    *out = lh;
+    return TPLC_BACNET_OK;
+}
+
+int32_t BacnetService::unlisten(void*, uint32_t lh) {
+    auto it = listeners_.find(lh);
+    if (it == listeners_.end()) return TPLC_BACNET_E_STATE;
+    if (it->second.fd >= 0) close(it->second.fd);
+    listeners_.erase(it);
+    return TPLC_BACNET_OK;
+}
+
+/* shared BVLC/NPDU skip — returns offset of the APDU first octet,
+   or 0 on malformed input */
+static size_t apduOffset(const uint8_t* d, size_t n) {
+    if (n < 4 || d[0] != BVLL_TYPE) return 0;
+    uint8_t func = d[1];
+    if (func != BVLL_UCAST && func != BVLL_BCAST) return 0;
+    uint32_t blen = rd16(d + 2);
+    if (blen < 4 || blen > n) return 0;
+    size_t i = 4;
+    if (i + 2 > n || d[i] != NPDU_VER) return 0;
+    uint8_t ctrl = d[i + 1];
+    i += 2;
+    if (ctrl & 0x20) {
+        if (i + 2 > n) return 0;
+        i += 2;
+        if (i >= n) return 0;
+        uint8_t dlen = d[i++];
+        i += dlen;
+        if (i >= n) return 0;
+        i++;
+    }
+    if (ctrl & 0x08) {
+        if (i + 2 > n) return 0;
+        i += 2;
+        if (i >= n) return 0;
+        uint8_t slen = d[i++];
+        i += slen;
+    }
+    return i < n ? i : 0;
+}
+
+void BacnetService::queueMsg(Listener& l, const CovMsg& m) {
+    if (l.msgs.size() >= 16) l.msgs.pop_front();
+    l.msgs.push_back(m);
+}
+
+void BacnetService::decodeCovNotify(Listener& l, const uint8_t* p,
+                                    size_t n, uint32_t peer_ip) {
+    /* p = APDU payload after the type octet (unconfirmed svc 2) */
+    Cur c{p, n, 0};
+    CovMsg m;
+    m.kind = TPLC_BACNET_COV_NOTIFY;
+    m.peer_ip = peer_ip;
+    bool ctx;
+    uint32_t num;
+    const uint8_t* pd;
+    uint32_t pl;
+    uint8_t kind;
+    /* scalar fields then the constructed list */
+    int field = 0;              /* 0 proc,1 init,2 mon,3 trem,4 list */
+    bool in_list = false, in_val = false;
+    CovVal cur;
+    bool have_prop = false, have_val = false;
+    uint32_t nvals = 0;
+    auto flush = [&]() {
+        if (have_prop && have_val) {
+            if (m.nvals < TPLC_BACNET_COV_MAX_VALS) {
+                m.vals[m.nvals] = cur;
+            }
+            m.nvals++;
+            nvals++;
+        }
+        cur = CovVal{};
+        have_prop = have_val = false;
+    };
+    while (c.tagx(&ctx, &num, &pd, &pl, &kind)) {
+        if (!in_list) {
+            if (kind == Cur::TAG_OPEN && ctx && num == 4) {
+                in_list = true;
+                continue;
+            }
+            if (ctx && kind == Cur::TAG_NORMAL) {
+                uint32_t v = u32_from_min_be(pd, pl);
+                switch (field) {
+                case 0: m.process_id = v; break;
+                case 1:
+                    if (pl == 4) m.initiator = rd32(pd);
+                    break;
+                case 2:
+                    if (pl == 4) m.monitored = rd32(pd);
+                    break;
+                case 3: m.time_remaining = v; break;
+                default: break;
+                }
+                field++;
+                continue;
+            }
+            /* first non-matching tag ends scalar section */
+            if (field >= 4) break;
+            continue;
+        }
+        /* inside listOfValues */
+        if (kind == Cur::TAG_CLOSE && ctx && num == 4) break;
+        if (ctx && kind == Cur::TAG_NORMAL) {
+            if (num == 0) {           /* new property value */
+                flush();
+                cur.prop_id = u32_from_min_be(pd, pl);
+                cur.prop_idx = 0xFFFFFFFFu;
+                have_prop = true;
+            } else if (num == 1 && have_prop) {
+                cur.prop_idx = u32_from_min_be(pd, pl);
+            } else if (num == 3) {
+                /* priority — ignored */
+            }
+            continue;
+        }
+        if (ctx && kind == Cur::TAG_OPEN && num == 2 && have_prop) {
+            /* value wrapper: first leaf app tag inside is the value */
+            in_val = true;
+            continue;
+        }
+        if (in_val) {
+            if (kind == Cur::TAG_CLOSE && ctx && num == 2) {
+                in_val = false;
+                continue;
+            }
+            if (!ctx && kind == Cur::TAG_NORMAL && !have_val) {
+                cur.val_type = num;
+                uint32_t cp = pl > TPLC_BACNET_COV_VAL_CAP
+                                  ? TPLC_BACNET_COV_VAL_CAP : pl;
+                memcpy(cur.val, pd, cp);
+                cur.val_len = uint16_t(cp);
+                have_val = true;
+            }
+            continue;
+        }
+    }
+    flush();
+    if (m.nvals == 0 && field < 4) return;   /* not a cov notify */
+    queueMsg(l, m);
+}
+
+void BacnetService::decodeIHave(Listener& l, const uint8_t* p,
+                                size_t n, uint32_t peer_ip) {
+    /* I-Have: three application tags — device objid, object
+       objid, characterString name (encoding octet + chars) */
+    Cur c{p, n, 0};
+    CovMsg m;
+    m.kind = TPLC_BACNET_COV_IHAVE;
+    m.peer_ip = peer_ip;
+    bool ctx;
+    uint32_t num;
+    const uint8_t* pd;
+    uint32_t pl;
+    uint8_t kind;
+    int seen = 0;
+    while (c.tagx(&ctx, &num, &pd, &pl, &kind) && seen < 3) {
+        if (ctx || kind != Cur::TAG_NORMAL) return;
+        if (seen == 0 && num == TAG_OBJID && pl == 4) {
+            m.initiator = rd32(pd);          /* deviceIdentifier */
+        } else if (seen == 1 && num == TAG_OBJID && pl == 4) {
+            m.monitored = rd32(pd);          /* objectIdentifier */
+        } else if (seen == 2 && num == TAG_CHAR && pl > 0) {
+            /* first payload byte is the string encoding (0=ANSI) */
+            uint32_t off = pd[0] == 0 || pd[0] == 1 ? 1 : 0;
+            uint32_t cn = pl - off;
+            if (cn > 63) cn = 63;
+            memcpy(m.name, pd + off, cn);
+            m.name_len = cn;
+        } else {
+            return;
+        }
+        seen++;
+    }
+    if (seen < 3) return;
+    queueMsg(l, m);
+}
+
+void BacnetService::handleListenerDatagram(Listener& l,
+                                           const uint8_t* d, size_t n,
+                                           const struct sockaddr_in& from) {
+    size_t off = apduOffset(d, n);
+    if (!off) return;
+    uint8_t b0 = d[off++];
+    uint8_t atype = b0 >> 4;
+    if (atype == 1) {                       /* unconfirmed request */
+        if (off >= n) return;
+        uint8_t svc = d[off];
+        Cur body{d + off + 1, n - off - 1, 0};
+        if (svc == SVC_COV_NOTIFY) {
+            decodeCovNotify(l, body.p, body.n, from.sin_addr.s_addr);
+        } else if (svc == SVC_I_HAVE) {
+            decodeIHave(l, body.p, body.n, from.sin_addr.s_addr);
+        }
+        return;
+    }
+    /* confirmed response APDUs: [type][invoke][service]... —
+       match pending subscriptions by invoke id */
+    if (atype < 2 || atype > 7 || off + 1 >= n) return;
+    uint8_t iid = d[off];
+    uint8_t svc = d[off + 1];
+    for (auto& kv : l.subs) {
+        Sub& s = kv.second;
+        if (s.finished || s.invoke != iid) continue;
+        if (atype == 2 || atype == 3) {     /* Simple/Complex ACK */
+            s.info.status = TPLC_BACNET_ST_OK;
+            s.info.service = svc;
+            s.info.apdu_type = atype;
+            s.finished = true;
+        } else if (atype == 5 || atype == 6 || atype == 7) {
+            s.info.status = TPLC_BACNET_ST_ERROR;
+            s.info.service = svc;
+            s.info.apdu_type = atype;
+            s.finished = true;
+        }
+        break;
+    }
+}
+
+void BacnetService::drainListener(Listener& l) {
+    uint8_t buf[RX_CAP];
+    for (int k = 0; k < 32; k++) {
+        sockaddr_in from{};
+        socklen_t fl = sizeof(from);
+        ssize_t n = recvfrom(l.fd, buf, sizeof(buf), MSG_DONTWAIT,
+                             reinterpret_cast<sockaddr*>(&from), &fl);
+        if (n <= 0) break;
+        handleListenerDatagram(l, buf, size_t(n), from);
+    }
+}
+
+/* encode + send a SubscribeCOV or Who-Has APDU from the listener
+   socket; shared tail for both */
+static bool sendApdu(int fd, const TplcBacnetPeer& peer,
+                     const uint8_t* apdu, size_t n) {
+    struct in_addr da{};
+    if (!parse_v4(peer.host, &da)) return false;
+    /* BVLC + NPDU wrapper */
+    uint8_t pkt[1600];
+    size_t m = 0;
+    pkt[m++] = BVLL_TYPE;
+    const bool bcast = da.s_addr == htonl(INADDR_BROADCAST);
+    pkt[m++] = bcast ? BVLL_BCAST : BVLL_UCAST;
+    size_t loff = m;
+    m += 2;
+    pkt[m++] = NPDU_VER;
+    pkt[m++] = 0x00;                        /* no expecting-reply */
+    if (n > sizeof(pkt) - m) return false;
+    memcpy(pkt + m, apdu, n);
+    m += n;
+    uint16_t L = uint16_t(m);
+    pkt[loff] = uint8_t(L >> 8);
+    pkt[loff + 1] = uint8_t(L);
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_addr = da;
+    dst.sin_port = htons(peer.port ? peer.port : TPLC_BACNET_PORT);
+    return sendto(fd, pkt, m, MSG_DONTWAIT,
+                  reinterpret_cast<sockaddr*>(&dst),
+                  sizeof(dst)) == ssize_t(m);
+}
+
+int32_t BacnetService::covSubscribe(void*, uint32_t lh,
+                                    const TplcBacnetReq* req,
+                                    uint32_t timeout_ms,
+                                    uint32_t* out_sub) {
+    Listener* l = findListener(lh);
+    if (!l || l->fd < 0 || !req || !out_sub)
+        return TPLC_BACNET_E_STATE;
+    if (req->func != TPLC_BACNET_F_COV_SUB)
+        return TPLC_BACNET_E_PARAM;
+    if (req->obj_inst > OBJ_DEV_MAX || req->obj_type > 1023)
+        return TPLC_BACNET_E_RANGE;
+    uint32_t lifetime = req->aux0;
+    uint8_t invoke = l->next_invoke = (l->next_invoke + 1) & 0xFF;
+    if (invoke == 0) invoke = l->next_invoke++;
+
+    /* APDU: confirmed request, unsegmented/1476, invoke, svc 5,
+       ctx0 processId, ctx1 monitoredObject, [ctx2 issueConf,
+       ctx3 lifetime] unless cancelling (lifetime == 0) */
+    uint8_t apdu[256];
+    size_t n = 0;
+    apdu[n++] = APDU_CONF_REQ;
+    apdu[n++] = 0x04;
+    apdu[n++] = invoke;
+    apdu[n++] = SVC_SUBSCRIBE_COV;
+    uint32_t proc = (lh & 0xFFFF) + 1;      /* process id echo */
+    n += put_ctag_u32(apdu + n, 0, proc);
+    uint32_t oid = objid_bytes(req->obj_type, req->obj_inst);
+    uint8_t ob[4] = {uint8_t(oid >> 24), uint8_t(oid >> 16),
+                     uint8_t(oid >> 8), uint8_t(oid)};
+    n += put_tag(apdu + n, true, 1, ob, 4);
+    if (lifetime) {
+        uint8_t bv = (req->flags & TPLC_BACNET_F_ISSUE_CONF) ? 0xFF : 0;
+        n += put_tag(apdu + n, true, 2, &bv, 1);
+        n += put_ctag_u32(apdu + n, 3, lifetime);
+    }
+    if (!sendApdu(l->fd, req->peer, apdu, n))
+        return TPLC_BACNET_E_IO;
+
+    uint32_t sub = l->next_sub++;
+    if (sub == 0) sub = l->next_sub++;
+    Sub s;
+    s.invoke = invoke;
+    s.sent = true;
+    uint32_t to = timeout_ms ? timeout_ms : 1000;
+    if (to > 60000) to = 60000;
+    s.deadline_ns = clock_(clock_ctx_) + uint64_t(to) * NS_PER_MS;
+    s.info.status = TPLC_BACNET_ST_PENDING;
+    l->subs.emplace(sub, std::move(s));
+    *out_sub = sub;
+    return TPLC_BACNET_OK;
+}
+
+int32_t BacnetService::covSubPoll(void*, uint32_t lh, uint32_t sub,
+                                  TplcBacnetRespInfo* info) {
+    Listener* l = findListener(lh);
+    if (!l) return TPLC_BACNET_E_STATE;
+    drainListener(*l);
+    auto it = l->subs.find(sub);
+    if (it == l->subs.end()) return TPLC_BACNET_E_STATE;
+    Sub& s = it->second;
+    if (!s.finished) {
+        uint64_t now = clock_(clock_ctx_);
+        if (now >= s.deadline_ns) {
+            s.info.status = TPLC_BACNET_ST_TIMEOUT;
+            s.finished = true;
+        } else {
+            s.info.status = TPLC_BACNET_ST_PENDING;
+        }
+    }
+    if (info) *info = s.info;
+    if (s.finished) l->subs.erase(it);
+    return TPLC_BACNET_OK;
+}
+
+int32_t BacnetService::covPoll(void*, uint32_t lh,
+                               TplcBacnetCovMsg* msg) {
+    Listener* l = findListener(lh);
+    if (!l) return TPLC_BACNET_E_STATE;
+    if (!msg) return TPLC_BACNET_E_PARAM;
+    drainListener(*l);
+    if (l->msgs.empty()) return TPLC_BACNET_E_NOMSG;
+    const CovMsg& m = l->msgs.front();
+    uint32_t ss = msg->struct_size;
+    auto put32 = [&](size_t off, uint32_t v) {
+        if (ss >= off + 4)
+            memcpy(reinterpret_cast<uint8_t*>(msg) + off,
+                   &v, 4);
+    };
+    /* field offsets within TplcBacnetCovMsg (all u32 until name) */
+    put32(0, ss);                    /* echo struct_size back */
+    put32(4, m.kind);
+    put32(8, m.process_id);
+    put32(12, m.initiator);
+    put32(16, m.monitored);
+    put32(20, m.time_remaining);
+    put32(24, m.peer_ip);
+    put32(28, m.nvals);
+    put32(32, m.name_len);
+    if (ss >= 36 + 64) {
+        memcpy(reinterpret_cast<uint8_t*>(msg) + 36, m.name,
+               m.name_len < 64 ? m.name_len : 64);
+    }
+    /* vals[] at offset 100, each 80 bytes; cap by struct_size */
+    uint32_t vc = ss >= 100 + TPLC_BACNET_COV_MAX_VALS * 80
+                      ? TPLC_BACNET_COV_MAX_VALS
+                      : (ss > 100 ? (ss - 100) / 80 : 0);
+    uint32_t cp = m.nvals < vc ? m.nvals : vc;
+    for (uint32_t i = 0; i < cp; i++) {
+        const CovVal& v = m.vals[i];
+        uint8_t* dst = reinterpret_cast<uint8_t*>(msg) + 100 + i * 80;
+        uint32_t pid = v.prop_id, pidx = v.prop_idx, vt = v.val_type;
+        uint16_t vl = v.val_len;
+        memcpy(dst, &pid, 4);
+        memcpy(dst + 4, &pidx, 4);
+        memcpy(dst + 8, &vt, 4);
+        memcpy(dst + 12, &vl, 2);
+        memset(dst + 14, 0, 2);
+        memcpy(dst + 16, v.val, vl > TPLC_BACNET_COV_VAL_CAP
+                                  ? TPLC_BACNET_COV_VAL_CAP : vl);
+    }
+    l->msgs.pop_front();
+    return TPLC_BACNET_OK;
+}
+
+int32_t BacnetService::whoHas(void*, uint32_t lh,
+                              const TplcBacnetPeer* peer,
+                              const uint8_t* name, uint32_t name_len,
+                              uint32_t lo, uint32_t hi) {
+    Listener* l = findListener(lh);
+    if (!l || l->fd < 0 || !peer) return TPLC_BACNET_E_STATE;
+    if (name_len > 255) return TPLC_BACNET_E_PARAM;
+    /* APDU: unconfirmed request, svc 7 Who-Has; optional ctx0/1
+       device range, then ctx3 characterString objectName
+       (encoding octet 0 = ANSI + chars).  name_len 0 sends the
+       bare form which spec-wise still needs a CHOICE — we emit an
+       empty objectName so devices answer with every object. */
+    uint8_t apdu[320];
+    size_t n = 0;
+    apdu[n++] = APDU_UNCONF_REQ;
+    apdu[n++] = SVC_WHO_HAS;
+    bool have_range = lo <= hi && lo != 0xFFFFFFFFu;
+    if (have_range) {
+        n += put_ctag_u32(apdu + n, 0, lo);
+        n += put_ctag_u32(apdu + n, 1, hi);
+    }
+    /* ctx3 characterString: encoding byte + name */
+    uint8_t nm[256];
+    nm[0] = 0;                          /* ANSI/ISO-8859-1 */
+    if (name && name_len) memcpy(nm + 1, name, name_len);
+    n += put_tag(apdu + n, true, 3, nm, name_len ? name_len + 1 : 1);
+    if (!sendApdu(l->fd, *peer, apdu, n)) return TPLC_BACNET_E_IO;
     return TPLC_BACNET_OK;
 }
 

@@ -36,22 +36,31 @@
 extern "C" {
 #endif
 
-#define TPLC_BACNET_ABI_VERSION 1u
+#define TPLC_BACNET_ABI_VERSION 2u
 #define TPLC_BACNET_SVC_NAME "tplc-bacnet"
 #define TPLC_BACNET_HANDLE_INVALID 0u
 #define TPLC_BACNET_PORT 47808u
 #define TPLC_BACNET_MAX_VAL 256u
 #define TPLC_BACNET_MAX_RESPONDERS 8u
+#define TPLC_BACNET_COV_MAX_VALS 8u
+#define TPLC_BACNET_COV_VAL_CAP 64u
+#define TPLC_BACNET_COV_MSG_SIZE 740u
 
 /* service functions */
 #define TPLC_BACNET_F_WHO_IS      1u /* unconfirmed Who-Is          */
 #define TPLC_BACNET_F_READ_PROP   2u /* confirmed ReadProperty      */
 #define TPLC_BACNET_F_WRITE_PROP  3u /* confirmed WriteProperty     */
+#define TPLC_BACNET_F_COV_SUB     4u /* SubscribeCOV via listener   */
 
 /* request flags */
 #define TPLC_BACNET_F_HAS_IDX     0x01u /* prop_idx carries an array index */
 #define TPLC_BACNET_F_HAS_PRIO    0x02u /* aux0 carries write priority    */
 #define TPLC_BACNET_F_HAS_RANGE   0x04u /* aux0/aux1 = who-is range      */
+#define TPLC_BACNET_F_ISSUE_CONF  0x08u /* COV: issueConfirmedNotifications */
+
+/* listener-side message kinds (TplcBacnetCovMsg.kind) */
+#define TPLC_BACNET_COV_NOTIFY    1u /* UnconfirmedCOVNotification     */
+#define TPLC_BACNET_COV_IHAVE     2u /* I-Have reply to Who-Has        */
 
 /* poll status (resp->status) */
 #define TPLC_BACNET_ST_PENDING   0 /* still waiting for a response  */
@@ -66,6 +75,7 @@ extern "C" {
 #define TPLC_BACNET_E_IO     -2
 #define TPLC_BACNET_E_STATE  -3   /* bad handle                          */
 #define TPLC_BACNET_E_RANGE  -4   /* request out of range                */
+#define TPLC_BACNET_E_NOMSG   1   /* cov_poll: listener queue empty      */
 
 typedef struct TplcBacnetPeer {
     char     host[16];      /* dotted-quad IPv4 or "255.255.255.255"
@@ -123,6 +133,38 @@ typedef struct TplcBacnetRespInfo {
 
 typedef uint32_t TplcBacnetHandle;
 
+/* ---- listener-side messages (ABI v2) ----
+   A listener handle owns a persistent nonblocking UDP socket.
+   SubscribeCOV requests are sent FROM that socket so devices
+   learn where to push notifications; unconfirmed traffic
+   (COV-Notification, I-Have) arriving on it is decoded into a
+   queue drained by bac_cov_poll. */
+
+typedef struct TplcBacnetCovVal {
+    uint32_t prop_id;       /* BACnet property identifier          */
+    uint32_t prop_idx;      /* array index, 0xFFFFFFFF = absent     */
+    uint32_t val_type;      /* application tag number of value      */
+    uint16_t val_len;       /* payload bytes in val[]               */
+    uint16_t reserved;
+    uint8_t  val[TPLC_BACNET_COV_VAL_CAP];
+} TplcBacnetCovVal;         /* 80 bytes */
+
+typedef struct TplcBacnetCovMsg {
+    uint32_t struct_size;   /* sizeof(TplcBacnetCovMsg) on input     */
+    uint32_t kind;          /* TPLC_BACNET_COV_NOTIFY / _IHAVE       */
+    uint32_t process_id;    /* subscriberProcessIdentifier echo      */
+    uint32_t initiator;     /* packed (type<<22)|inst: device for
+                               IHAVE, monitored device for NOTIFY    */
+    uint32_t monitored;     /* packed object id of monitored object  */
+    uint32_t time_remaining;/* seconds until subscription lapses      */
+    uint32_t peer_ip;       /* sender IPv4, network byte order       */
+    uint32_t nvals;         /* property values available (may exceed
+                               the 8-slot copy)                       */
+    uint32_t name_len;      /* I-Have object name length, else 0     */
+    char     name[64];      /* I-Have object name (ANSI, no NUL req) */
+    TplcBacnetCovVal vals[TPLC_BACNET_COV_MAX_VALS];
+} TplcBacnetCovMsg;         /* 740 bytes */
+
 typedef struct TplcBacnetService {
     uint32_t struct_size;
     uint32_t abi_version;
@@ -147,6 +189,54 @@ typedef struct TplcBacnetService {
                         uint32_t* dev_ids, uint8_t* dev_ips,
                         uint32_t dev_cap);
     int32_t (*bac_abort)(void* svc, TplcBacnetHandle h);
+
+    /* ---- listener surface (ABI v2) ----
+       bac_listen opens a persistent UDP socket (port 0 = ephemeral)
+       and returns a listener handle in a separate namespace from
+       transaction handles.  bac_unlisten closes it and drops all
+       pending subscriptions/messages. */
+    int32_t (*bac_listen)(void* svc, uint16_t port,
+                          uint32_t* out_lh);
+    int32_t (*bac_unlisten)(void* svc, uint32_t lh);
+
+    /* bac_cov_subscribe sends a confirmed SubscribeCOV (service 5)
+       from the listener socket.  req->func must be
+       TPLC_BACNET_F_COV_SUB; peer = target device, obj_type/
+       obj_inst = monitored object, aux0 = lifetime seconds
+       (0 = cancel the subscription: only the mandatory params are
+       sent), flags TPLC_BACNET_F_ISSUE_CONF = issueConfirmed-
+       Notifications.  out_sub receives a subscription handle for
+       bac_cov_sub_poll; timeout_ms bounds the Simple-ACK wait
+       (0 = 1000 ms). */
+    int32_t (*bac_cov_subscribe)(void* svc, uint32_t lh,
+                                 const TplcBacnetReq* req,
+                                 uint32_t timeout_ms,
+                                 uint32_t* out_sub);
+    /* bac_cov_sub_poll drives one pending subscription to its
+       terminal state; info->status uses the TPLC_BACNET_ST_*
+       codes.  The subscription handle is released once a terminal
+       status has been reported. */
+    int32_t (*bac_cov_sub_poll)(void* svc, uint32_t lh,
+                                uint32_t sub,
+                                TplcBacnetRespInfo* info);
+
+    /* bac_cov_poll pops the next queued listener message into msg
+       (fields beyond msg->struct_size are untouched).  Returns
+       TPLC_BACNET_OK with a message, TPLC_BACNET_E_NOMSG when the
+       queue is empty, or a negative error for a bad handle. */
+    int32_t (*bac_cov_poll)(void* svc, uint32_t lh,
+                            TplcBacnetCovMsg* msg);
+
+    /* bac_who_has sends an unconfirmed Who-Has (service 7) from the
+       listener socket: name/name_len is the objectName search
+       (name_len 0 = match all objects on answering devices),
+       aux range via lo/hi (lo > hi or lo == 0xFFFFFFFF = no
+       device-instance bound).  I-Have replies queue for
+       bac_cov_poll as TPLC_BACNET_COV_IHAVE. */
+    int32_t (*bac_who_has)(void* svc, uint32_t lh,
+                           const TplcBacnetPeer* peer,
+                           const uint8_t* name, uint32_t name_len,
+                           uint32_t lo, uint32_t hi);
 } TplcBacnetService;
 
 #ifdef __cplusplus

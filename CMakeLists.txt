@@ -1164,6 +1164,14 @@ if(NOT CMAKE_CROSSCOMPILING)
   set_tests_properties(tc3_bacnet PROPERTIES
     SKIP_RETURN_CODE 77 TIMEOUT 120 RESOURCE_LOCK plc_scan)
 
+  # Tc3_BACnet ABI v2 listener e2e: persistent UDP listener,
+  # SubscribeCOV + Simple-ACK, COV-Notification decode,
+  # Who-Has/I-Have, subscription cancel — unicast only
+  add_test(NAME tc3_bacnet_cov
+    COMMAND bash ${CMAKE_SOURCE_DIR}/tests/compat/tc3_bacnet_cov.sh)
+  set_tests_properties(tc3_bacnet_cov PROPERTIES
+    SKIP_RETURN_CODE 77 TIMEOUT 120 RESOURCE_LOCK plc_scan)
+
   # Tc3_PJLink compat (plan 21 C4): tplc-pjlink PJLink projector
   # client e2e (POWR/INPT/AVMT, MD5 auth, ERRA, ERR1) against a
   # python PJLink peer on TCP 4352
