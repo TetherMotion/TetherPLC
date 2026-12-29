@@ -12,6 +12,12 @@ TPLC=${TPLC:-./compiler/target/debug/tplc}
 [ -x "$TPLC" ] || { echo "SKIP no tplc"; exit 77; }
 [ -x "$BUILD/tether-plc-sim" ] || { echo "SKIP no $BUILD/tether-plc-sim"; exit 77; }
 [ -x "$BUILD/tether-plc" ] || { echo "SKIP no $BUILD/tether-plc"; exit 77; }
+# `tplc sim` shells out to tplcc, which needs LLVM 21 — lanes without it
+# must skip rather than fail on the missing tool.
+TPLCC=${TPLCC:-./compiler/target/release/tplcc}
+[ -x "$TPLCC" ] || TPLCC=./compiler/target/debug/tplcc
+{ [ -x "$TPLCC" ] || command -v tplcc >/dev/null 2>&1; } \
+    || { echo "SKIP no tplcc (needs LLVM 21)"; exit 77; }
 TPLC=$(realpath "$TPLC")
 
 W=$(mktemp -d)
