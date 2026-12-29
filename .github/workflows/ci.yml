@@ -71,8 +71,12 @@ jobs:
       - name: Build Tether automation lib
         working-directory: TetherPLC/Tether
         run: |
+          # Pinned Tether rev uses Threads::Threads without
+          # find_package(Threads) — inject it via CMAKE_PROJECT_INCLUDE.
+          printf 'find_package(Threads REQUIRED)\n' > /tmp/tether-threads.cmake
           cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DTETHER_COMPONENTS=automation
+            -DTETHER_COMPONENTS=automation \
+            -DCMAKE_PROJECT_INCLUDE=/tmp/tether-threads.cmake
           cmake --build build --target tether_automation_shared -j8
 
       - name: Configure + build (C/C++)
@@ -166,10 +170,12 @@ jobs:
       - name: Build Tether automation lib (aarch64)
         working-directory: TetherPLC/Tether
         run: |
+          printf 'find_package(Threads REQUIRED)\n' > /tmp/tether-threads.cmake
           cmake -B build-aarch64 \
             -DCMAKE_TOOLCHAIN_FILE=../cmake/toolchains/aarch64-linux-gnu.cmake \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DTETHER_COMPONENTS=automation
+            -DTETHER_COMPONENTS=automation \
+            -DCMAKE_PROJECT_INCLUDE=/tmp/tether-threads.cmake
           cmake --build build-aarch64 --target tether_automation_shared -j8
 
       # The build/tplc-ctl shim forwards ctl ops to the Rust tplc; the
@@ -274,8 +280,12 @@ jobs:
       - name: Build Tether automation lib
         working-directory: TetherPLC/Tether
         run: |
+          # Pinned Tether rev uses Threads::Threads without
+          # find_package(Threads) — inject it via CMAKE_PROJECT_INCLUDE.
+          printf 'find_package(Threads REQUIRED)\n' > /tmp/tether-threads.cmake
           cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DTETHER_COMPONENTS=automation
+            -DTETHER_COMPONENTS=automation \
+            -DCMAKE_PROJECT_INCLUDE=/tmp/tether-threads.cmake
           cmake --build build --target tether_automation_shared -j8
 
       - name: Configure + build (C/C++)
@@ -381,7 +391,9 @@ jobs:
       - name: Configure + build Tether (automation lib)
         working-directory: TetherPLC/Tether
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          printf 'find_package(Threads REQUIRED)\n' > /tmp/tether-threads.cmake
+          cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_PROJECT_INCLUDE=/tmp/tether-threads.cmake
           cmake --build build --target tether_automation_shared -j8
 
       - name: Configure + build (C/C++)
