@@ -404,7 +404,8 @@ int32_t MqttShimService::journal(uint32_t h, uint32_t idx, TplcMqttJournalEntry*
     w.u32(idx);
     int32_t rc;
     auto r = rpc(w, rc);
-    if (rc == 0 && r.size() >= sizeof(TplcMqttJournalEntry) && out)
+    /* rc is the retained count; entry bytes follow iff idx < count */
+    if (r.size() >= sizeof(TplcMqttJournalEntry) && out)
         memcpy(out, r.data(), sizeof(TplcMqttJournalEntry));
     return rc;
 }

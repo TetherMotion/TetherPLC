@@ -312,7 +312,9 @@ void serve(tplc::MqttService& svc, uint16_t type, uint32_t id,
         TplcMqttJournalEntry e{};
         int32_t rc = t.mqtt_journal((void*)&t, h, idx, &e);
         tx.i32(rc);
-        if (rc == 0) tx.raw(&e, sizeof(e));
+        /* mqtt_journal returns the retained count, not an OK code —
+           the entry is only valid when idx < count */
+        if (rc > 0 && idx < uint32_t(rc)) tx.raw(&e, sizeof(e));
         tx.finish();
         return;
     }
