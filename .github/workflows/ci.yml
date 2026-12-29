@@ -12,6 +12,27 @@ env:
 jobs:
   linux-x86_64:
     runs-on: ubuntu-latest
+    env:
+      # sccache backend: RustFS S3 (Bucket sscache-tether, dedizierter
+      # Service-Account — siehe Repo-Secrets). Deckt C/C++-Compile
+      # (CMAKE_*_COMPILER_LAUNCHER) und Rust (RUSTC_WRAPPER) ab.
+      # Cargo-Incremental muss aus bleiben, sonst cached sccache die
+      # Rust-Compile nicht. Bucket-Quota (1 TB) + Lifecycle (30 Tage)
+      # laufen serverseitig auf RustFS.
+      SCCACHE_BUCKET: sscache-tether
+      SCCACHE_ENDPOINT: https://rustfs.techoverflow.net
+      SCCACHE_REGION: us-east-1
+      SCCACHE_S3_USE_SSL: "true"
+      SCCACHE_S3_ENABLE_VIRTUAL_HOST_STYLE: "false"
+      SCCACHE_S3_KEY_PREFIX: tether
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      CARGO_INCREMENTAL: "0"
+      RUSTC_WRAPPER: sccache
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+      SCCACHE_VERSION: "0.23.0"
+      SCCACHE_SHA256: "14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb"
     steps:
       - uses: actions/checkout@v5
         with:
@@ -24,6 +45,19 @@ jobs:
         run: git submodule update --init dependencies/libSLIPspeed dependencies/blake3 dependencies/eigen
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install sccache
+        run: |
+          SCCACHE_TARBALL="sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL --retry 3 -o "/tmp/$SCCACHE_TARBALL" \
+            "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/$SCCACHE_TARBALL"
+          echo "${SCCACHE_SHA256}  /tmp/${SCCACHE_TARBALL}" | sha256sum -c
+          tar -xzf "/tmp/$SCCACHE_TARBALL" -C /tmp
+          mkdir -p "$HOME/.local/bin"
+          install -m 755 "/tmp/sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl/sccache" \
+            "$HOME/.local/bin/sccache"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          sccache --version
 
       - name: Configure + build (C/C++)
         working-directory: TetherPLC
