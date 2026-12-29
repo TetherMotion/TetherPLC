@@ -67,7 +67,8 @@ jobs:
       - name: Build Tether automation lib
         working-directory: TetherPLC/Tether
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DTETHER_COMPONENTS=automation
           cmake --build build --target tether_automation_shared -j8
 
       - name: Configure + build (C/C++)
@@ -159,7 +160,8 @@ jobs:
         run: |
           cmake -B build-aarch64 \
             -DCMAKE_TOOLCHAIN_FILE=../cmake/toolchains/aarch64-linux-gnu.cmake \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DTETHER_COMPONENTS=automation
           cmake --build build-aarch64 --target tether_automation_shared -j8
 
       # The build/tplc-ctl shim forwards ctl ops to the Rust tplc; the
@@ -260,7 +262,8 @@ jobs:
       - name: Build Tether automation lib
         working-directory: TetherPLC/Tether
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DTETHER_COMPONENTS=automation
           cmake --build build --target tether_automation_shared -j8
 
       - name: Configure + build (C/C++)
@@ -350,7 +353,16 @@ jobs:
           echo "LLVM_SYS_211_PREFIX=/usr/lib/llvm-21" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=/usr/lib/llvm-21/lib" >> "$GITHUB_ENV"
 
-      - name: Build Tether automation lib
+      # Full Tether component set — the beckhoff_slave_chain example
+      # needs ethercat/klipper components, which pull in Boost/fmt/
+      # rapidjson (same dep set as Tether's own CI).
+      - name: Install Tether build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libboost-dev libboost-filesystem-dev \
+                                 libfmt-dev rapidjson-dev
+
+      - name: Configure + build Tether (automation lib)
         working-directory: TetherPLC/Tether
         run: |
           cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
