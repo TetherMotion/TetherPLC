@@ -65,6 +65,22 @@ fn vd(n: &str, ty: Type, init: Option<Expr>) -> VarDecl {
     }
 }
 
+/* STRING shares the WSTRING memory shape ([1+cap x i16], element 0 is the
+length in the element type, chars are i16 units): */
+fn str_len(blob: &[u8], o: usize) -> usize {
+    u16::from_le_bytes([blob[o], blob[o + 1]]) as usize
+}
+fn str_unit(blob: &[u8], o: usize, i: usize) -> u16 {
+    let p = o + 2 + i * 2;
+    u16::from_le_bytes([blob[p], blob[p + 1]])
+}
+fn expect_str(blob: &[u8], o: usize, want: &str) {
+    assert_eq!(str_len(blob, o), want.len(), "str len");
+    for (i, c) in want.bytes().enumerate() {
+        assert_eq!(str_unit(blob, o, i), c as u16, "str unit {i}");
+    }
+}
+
 fn demo_module() -> Module {
     let mut m = Module {
         pous: Vec::new(),
@@ -651,12 +667,10 @@ fn string_assign_and_compare_through_jit() {
         assert_eq!(run(&mut tctx), 0);
 
         let a = scope["a"].0 as usize;
-        assert_eq!(blob[a], 3, "len byte");
-        assert_eq!(&blob[a + 1..a + 4], b"abc");
-        assert_eq!(&blob[a + 4..a + 17], &[0u8; 13], "zero pad");
+        expect_str(&blob, a, "abc");
+        assert_eq!(&blob[a + 8..a + 34], &[0u8; 26], "zero pad");
         let b = scope["b"].0 as usize;
-        assert_eq!(blob[b], 3);
-        assert_eq!(&blob[b + 1..b + 4], b"abd");
+        expect_str(&blob, b, "abd");
 
         assert_eq!(blob[scope["eq1"].0 as usize], 0, "a = b is false");
         assert_eq!(blob[scope["eq2"].0 as usize], 1, "a = 'abc' is true");
@@ -670,8 +684,8 @@ fn string_assign_and_compare_through_jit() {
             "identical capacity-scale strings compare equal"
         );
         let big1 = scope["big1"].0 as usize;
-        assert_eq!(blob[big1], 255, "long len byte");
-        assert_eq!(blob[big1 + 255], b'x', "final live unit");
+        assert_eq!(str_len(&blob, big1), 255, "long len");
+        assert_eq!(str_unit(&blob, big1, 254), b'x' as u16, "final live unit");
     }
 }
 
@@ -990,15 +1004,13 @@ fn string_builtins_through_jit() {
         assert_eq!(run(&mut tctx), 0);
 
         let c = scope["c"].0 as usize;
-        assert_eq!(blob[c], 6);
-        assert_eq!(&blob[c + 1..c + 7], b"abcxyz");
+        expect_str(&blob, c, "abcxyz");
         let wc = scope["wc"].0 as usize;
         assert_eq!(u16::from_le_bytes([blob[wc], blob[wc + 1]]), 4);
         let u = |i: usize| u16::from_le_bytes([blob[wc + 2 + i * 2], blob[wc + 3 + i * 2]]);
         assert_eq!(&[u(0), u(1), u(2), u(3)], &[0x61, 0xE4, 0x61, 0xE4]);
         let small = scope["small"].0 as usize;
-        assert_eq!(blob[small], 8, "truncating store clamps len");
-        assert_eq!(&blob[small + 1..small + 9], b"abcdefgh");
+        expect_str(&blob, small, "abcdefgh");
         assert_eq!(
             (blob.as_ptr().add(scope["n1"].0 as usize) as *const i32).read(),
             4
@@ -1348,8 +1360,10 @@ fn string_functions_through_jit() {
         let s_of = |n: &str| scope[n].0 as usize;
         let chk = |n: &str, want: &str| {
             let o = s_of(n);
-            assert_eq!(blob[o] as usize, want.len(), "{n} len");
-            assert_eq!(&blob[o + 1..o + 1 + want.len()], want.as_bytes(), "{n}");
+            assert_eq!(str_len(&blob, o), want.len(), "{n} len");
+            for (i, c) in want.bytes().enumerate() {
+                assert_eq!(str_unit(&blob, o, i), c as u16, "{n} unit {i}");
+            }
         };
         chk("c1", "abc");
         chk("c2", "def");
