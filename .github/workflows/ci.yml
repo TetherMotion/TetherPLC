@@ -14,59 +14,27 @@ env:
 # (CMAKE_*_COMPILER_LAUNCHER) und Rust (RUSTC_WRAPPER) ab.
 # Cargo-Incremental muss aus bleiben, sonst cached sccache die
 # Rust-Compile nicht. Bucket-Quota (1 TB) + Lifecycle (30 Tage)
-# laufen serverseitig auf RustFS.
-x-sccache-env: &sccache-env
-  SCCACHE_BUCKET: sscache-tether
-  SCCACHE_ENDPOINT: https://rustfs.techoverflow.net
-  SCCACHE_REGION: us-east-1
-  SCCACHE_S3_USE_SSL: "true"
-  SCCACHE_S3_ENABLE_VIRTUAL_HOST_STYLE: "false"
-  SCCACHE_S3_KEY_PREFIX: tether
-  AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-  AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-  CARGO_INCREMENTAL: "0"
-  RUSTC_WRAPPER: sccache
-  CMAKE_C_COMPILER_LAUNCHER: sccache
-  CMAKE_CXX_COMPILER_LAUNCHER: sccache
-  SCCACHE_VERSION: "0.23.0"
-  SCCACHE_SHA256: "14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb"
-
-x-sccache-setup: &sccache-setup
-  name: Install sccache
-  run: |
-      SCCACHE_TARBALL="sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz"
-      curl -fsSL --retry 3 -o "/tmp/$SCCACHE_TARBALL" \
-        "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/$SCCACHE_TARBALL"
-      echo "${SCCACHE_SHA256}  /tmp/${SCCACHE_TARBALL}" | sha256sum -c
-      tar -xzf "/tmp/$SCCACHE_TARBALL" -C /tmp
-      mkdir -p "$HOME/.local/bin"
-      install -m 755 "/tmp/sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl/sccache" \
-        "$HOME/.local/bin/sccache"
-      echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      sccache --version
-
-# tplc_host links Tether's automation shared lib — every lane must
-# prebuild it inside the Tether submodule first (native or aarch64).
-x-tether-automation-native: &tether-automation-native
-  name: Build Tether automation lib
-  working-directory: TetherPLC/Tether
-  run: |
-      cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
-      cmake --build build --target tether_automation_shared -j8
-
-x-tether-automation-aarch64: &tether-automation-aarch64
-  name: Build Tether automation lib (aarch64)
-  working-directory: TetherPLC/Tether
-  run: |
-      cmake -B build-aarch64 \
-        -DCMAKE_TOOLCHAIN_FILE=../cmake/toolchains/aarch64-linux-gnu.cmake \
-        -DCMAKE_BUILD_TYPE=RelWithDebInfo
-      cmake --build build-aarch64 --target tether_automation_shared -j8
+# laufen serverseitig auf RustFS. GitHub Actions unterstuetzt keine
+# YAML-Anchors — die Bloecke sind pro Job absichtlich dupliziert.
 
 jobs:
   linux-x86_64:
     runs-on: ubuntu-latest
-    env: *sccache-env
+    env:
+      SCCACHE_BUCKET: sscache-tether
+      SCCACHE_ENDPOINT: https://rustfs.techoverflow.net
+      SCCACHE_REGION: us-east-1
+      SCCACHE_S3_USE_SSL: "true"
+      SCCACHE_S3_ENABLE_VIRTUAL_HOST_STYLE: "false"
+      SCCACHE_S3_KEY_PREFIX: tether
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      CARGO_INCREMENTAL: "0"
+      RUSTC_WRAPPER: sccache
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+      SCCACHE_VERSION: "0.23.0"
+      SCCACHE_SHA256: "14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb"
     steps:
       - uses: actions/checkout@v5
         with:
@@ -81,9 +49,26 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - <<: *sccache-setup
+      - name: Install sccache
+        run: |
+          SCCACHE_TARBALL="sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL --retry 3 -o "/tmp/$SCCACHE_TARBALL" \
+            "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/$SCCACHE_TARBALL"
+          echo "${SCCACHE_SHA256}  /tmp/${SCCACHE_TARBALL}" | sha256sum -c
+          tar -xzf "/tmp/$SCCACHE_TARBALL" -C /tmp
+          mkdir -p "$HOME/.local/bin"
+          install -m 755 "/tmp/sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl/sccache" \
+            "$HOME/.local/bin/sccache"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          sccache --version
 
-      - <<: *tether-automation-native
+      # tplc_host links Tether's automation shared lib — prebuild it in
+      # the Tether submodule first.
+      - name: Build Tether automation lib
+        working-directory: TetherPLC/Tether
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build --target tether_automation_shared -j8
 
       - name: Configure + build (C/C++)
         working-directory: TetherPLC
@@ -115,7 +100,21 @@ jobs:
 
   linux-aarch64-qemu:
     runs-on: ubuntu-latest
-    env: *sccache-env
+    env:
+      SCCACHE_BUCKET: sscache-tether
+      SCCACHE_ENDPOINT: https://rustfs.techoverflow.net
+      SCCACHE_REGION: us-east-1
+      SCCACHE_S3_USE_SSL: "true"
+      SCCACHE_S3_ENABLE_VIRTUAL_HOST_STYLE: "false"
+      SCCACHE_S3_KEY_PREFIX: tether
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      CARGO_INCREMENTAL: "0"
+      RUSTC_WRAPPER: sccache
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+      SCCACHE_VERSION: "0.23.0"
+      SCCACHE_SHA256: "14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb"
     steps:
       - uses: actions/checkout@v5
         with:
@@ -140,9 +139,28 @@ jobs:
         with:
           targets: aarch64-unknown-linux-gnu
 
-      - <<: *sccache-setup
+      - name: Install sccache
+        run: |
+          SCCACHE_TARBALL="sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL --retry 3 -o "/tmp/$SCCACHE_TARBALL" \
+            "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/$SCCACHE_TARBALL"
+          echo "${SCCACHE_SHA256}  /tmp/${SCCACHE_TARBALL}" | sha256sum -c
+          tar -xzf "/tmp/$SCCACHE_TARBALL" -C /tmp
+          mkdir -p "$HOME/.local/bin"
+          install -m 755 "/tmp/sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl/sccache" \
+            "$HOME/.local/bin/sccache"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          sccache --version
 
-      - <<: *tether-automation-aarch64
+      # tplc_host links Tether's automation shared lib — prebuild the
+      # aarch64 variant; TetherPLC configure gets -DTETHER_BUILD_DIR.
+      - name: Build Tether automation lib (aarch64)
+        working-directory: TetherPLC/Tether
+        run: |
+          cmake -B build-aarch64 \
+            -DCMAKE_TOOLCHAIN_FILE=../cmake/toolchains/aarch64-linux-gnu.cmake \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build-aarch64 --target tether_automation_shared -j8
 
       # The build/tplc-ctl shim forwards ctl ops to the Rust tplc; the
       # ctl/shell tests need an aarch64 tplc (runs under qemu binfmt).
@@ -180,7 +198,21 @@ jobs:
   # end-to-end script suites that need real compiled packages.
   linux-x86_64-llvm:
     runs-on: ubuntu-latest
-    env: *sccache-env
+    env:
+      SCCACHE_BUCKET: sscache-tether
+      SCCACHE_ENDPOINT: https://rustfs.techoverflow.net
+      SCCACHE_REGION: us-east-1
+      SCCACHE_S3_USE_SSL: "true"
+      SCCACHE_S3_ENABLE_VIRTUAL_HOST_STYLE: "false"
+      SCCACHE_S3_KEY_PREFIX: tether
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      CARGO_INCREMENTAL: "0"
+      RUSTC_WRAPPER: sccache
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+      SCCACHE_VERSION: "0.23.0"
+      SCCACHE_SHA256: "14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb"
     steps:
       - uses: actions/checkout@v5
         with:
@@ -193,7 +225,18 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - <<: *sccache-setup
+      - name: Install sccache
+        run: |
+          SCCACHE_TARBALL="sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL --retry 3 -o "/tmp/$SCCACHE_TARBALL" \
+            "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/$SCCACHE_TARBALL"
+          echo "${SCCACHE_SHA256}  /tmp/${SCCACHE_TARBALL}" | sha256sum -c
+          tar -xzf "/tmp/$SCCACHE_TARBALL" -C /tmp
+          mkdir -p "$HOME/.local/bin"
+          install -m 755 "/tmp/sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl/sccache" \
+            "$HOME/.local/bin/sccache"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          sccache --version
 
       # LLVM 21 via apt.llvm.org (same path inkwell's own CI uses for
       # >=19). llvm-sys 211 wants LLVM_SYS_211_PREFIX; inkwell links
@@ -214,7 +257,11 @@ jobs:
           echo "LLVM_SYS_211_PREFIX=/usr/lib/llvm-21" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=/usr/lib/llvm-21/lib" >> "$GITHUB_ENV"
 
-      - <<: *tether-automation-native
+      - name: Build Tether automation lib
+        working-directory: TetherPLC/Tether
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build --target tether_automation_shared -j8
 
       - name: Configure + build (C/C++)
         working-directory: TetherPLC
@@ -244,7 +291,21 @@ jobs:
   linux-x86_64-e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    env: *sccache-env
+    env:
+      SCCACHE_BUCKET: sscache-tether
+      SCCACHE_ENDPOINT: https://rustfs.techoverflow.net
+      SCCACHE_REGION: us-east-1
+      SCCACHE_S3_USE_SSL: "true"
+      SCCACHE_S3_ENABLE_VIRTUAL_HOST_STYLE: "false"
+      SCCACHE_S3_KEY_PREFIX: tether
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      CARGO_INCREMENTAL: "0"
+      RUSTC_WRAPPER: sccache
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+      SCCACHE_VERSION: "0.23.0"
+      SCCACHE_SHA256: "14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb"
     strategy:
       fail-fast: false
       matrix:
@@ -261,7 +322,18 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - <<: *sccache-setup
+      - name: Install sccache
+        run: |
+          SCCACHE_TARBALL="sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL --retry 3 -o "/tmp/$SCCACHE_TARBALL" \
+            "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/$SCCACHE_TARBALL"
+          echo "${SCCACHE_SHA256}  /tmp/${SCCACHE_TARBALL}" | sha256sum -c
+          tar -xzf "/tmp/$SCCACHE_TARBALL" -C /tmp
+          mkdir -p "$HOME/.local/bin"
+          install -m 755 "/tmp/sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl/sccache" \
+            "$HOME/.local/bin/sccache"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          sccache --version
 
       - name: Install LLVM 21
         run: |
@@ -278,7 +350,11 @@ jobs:
           echo "LLVM_SYS_211_PREFIX=/usr/lib/llvm-21" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=/usr/lib/llvm-21/lib" >> "$GITHUB_ENV"
 
-      - <<: *tether-automation-native
+      - name: Build Tether automation lib
+        working-directory: TetherPLC/Tether
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build --target tether_automation_shared -j8
 
       - name: Configure + build (C/C++)
         working-directory: TetherPLC
