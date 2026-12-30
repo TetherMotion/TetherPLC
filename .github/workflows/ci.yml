@@ -49,6 +49,14 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      # libcurl dev — tplc_host's SMTP/FTP services and the in-process
+      # netd engine (HTTP/WS) are compiled only when CURL is found;
+      # without it every netd-backed e2e diverges.
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libcurl4-openssl-dev
+
       - name: Install sccache
         run: |
           SCCACHE_TARBALL="sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz"
@@ -271,7 +279,8 @@ jobs:
           sudo ./llvm.sh 21
           sudo apt-get update
           sudo apt-get install -y libllvm21 llvm-21-dev llvm-21-runtime \
-                                 libpolly-21-dev libsodium-dev
+                                 libpolly-21-dev libsodium-dev \
+                                 libcurl4-openssl-dev
           sudo update-alternatives --install /usr/bin/llvm-config llvm-config \
             /usr/bin/llvm-config-21 100 || true
           echo "LLVM_SYS_211_PREFIX=/usr/lib/llvm-21" >> "$GITHUB_ENV"
@@ -386,15 +395,24 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libboost-dev libboost-filesystem-dev \
-                                 libfmt-dev rapidjson-dev
+                                 libfmt-dev rapidjson-dev \
+                                 libcurl4-openssl-dev
 
-      - name: Configure + build Tether (automation lib)
+      # Build EVERYTHING TetherPLC's configure probes for, upfront:
+      # tplc_host needs tether_automation_shared, and the in-process
+      # EtherCAT master (_ec_pump_ok) only activates when
+      # libtether_ethercat_master_shared.so already exists — building
+      # beckhoff_slave_chain here pulls in the whole ethercat stack
+      # before TetherPLC's cmake runs.  The ec/* e2e scripts also need
+      # the emulated slave chain itself (Tether/build/bin).
+      - name: Configure + build Tether (automation + ethercat libs)
         working-directory: TetherPLC/Tether
         run: |
           printf 'find_package(Threads REQUIRED)\n' > /tmp/tether-threads.cmake
           cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DCMAKE_PROJECT_INCLUDE=/tmp/tether-threads.cmake
-          cmake --build build --target tether_automation_shared -j8
+          cmake --build build --target tether_automation_shared \
+            tether_device_drivers_shared beckhoff_slave_chain -j8
 
       - name: Configure + build (C/C++)
         working-directory: TetherPLC
@@ -405,14 +423,6 @@ jobs:
       - name: Cargo build (tplcc + tplc)
         working-directory: TetherPLC
         run: cargo build -p tplcc -p tplc -j8
-
-      # Emulated Beckhoff chain the ec/* scripts drive via UDP — the
-      # submodule layout puts it at Tether/build/bin which is exactly
-      # where the scripts' TETHER_BIN default looks.
-      - name: Build Tether beckhoff_slave_chain
-        working-directory: TetherPLC/Tether
-        run: |
-          cmake --build build --target beckhoff_slave_chain -j8
 
       # Excluded from the "all" sweep: sanitizers.sh is a build-variant
       # suite (three fresh cmake build dirs — a different gate class,

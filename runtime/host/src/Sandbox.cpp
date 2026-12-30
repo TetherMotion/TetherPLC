@@ -94,6 +94,7 @@ static Status installSandboxImpl(bool monolith) {
         /* UDS plumbing (socket itself is arg-gated below) */
         "bind","listen","accept","accept4","connect","socketpair",
         "shutdown","sendto","recvfrom","sendmsg","recvmsg",
+        "recvmmsg","sendmmsg",
         "getsockname","getpeername","setsockopt","getsockopt",
         /* aio/io_uring-adjacent none; fallocate for retain files */
         "fallocate","posix_fadvise","fadvise64","fadvise64_64",
