@@ -210,6 +210,11 @@ wait_io() {
 }
 
 # ---- start the fleet -------------------------------------------------------
+# Pre-create the simdir as the invoking user: under raw mode the pump
+# runs privileged (sudo/root) and would otherwise create sim/ itself —
+# leaving it root-owned so the unprivileged bridge cannot write the
+# .rx channel files (outputs then stay safe=zero forever).
+mkdir -p "$SIM"
 if [ -n "$EC_IFACE" ]; then
     echo "transport: raw L2 frames on $VETH_SLAVE <-> $VETH_MASTER"
     "${PRIV[@]}" "$TETHER_BIN" --iface "$VETH_SLAVE" --io-port "$SLAVE_IO" \

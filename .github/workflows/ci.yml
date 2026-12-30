@@ -71,8 +71,15 @@ jobs:
           sccache --version
           # Warms the server before the parallel build hammers it —
           # otherwise concurrent first compiles race the startup and
-          # time out ("Timed out waiting for server startup").
-          sccache --start-server
+          # time out ("Timed out waiting for server startup").  The
+          # start itself can exceed the client's ~10 s patience on a
+          # loaded runner (9 jobs warming at once against RustFS), so
+          # retry — a second call returns fast once the server is up.
+          for i in 1 2 3 4 5; do
+            sccache --start-server && break
+            sleep 5
+          done
+          sccache --show-stats >/dev/null
 
       # tplc_host links Tether's automation shared lib — prebuild it in
       # the Tether submodule first.
@@ -170,8 +177,15 @@ jobs:
           sccache --version
           # Warms the server before the parallel build hammers it —
           # otherwise concurrent first compiles race the startup and
-          # time out ("Timed out waiting for server startup").
-          sccache --start-server
+          # time out ("Timed out waiting for server startup").  The
+          # start itself can exceed the client's ~10 s patience on a
+          # loaded runner (9 jobs warming at once against RustFS), so
+          # retry — a second call returns fast once the server is up.
+          for i in 1 2 3 4 5; do
+            sccache --start-server && break
+            sleep 5
+          done
+          sccache --show-stats >/dev/null
 
       # tplc_host links Tether's automation shared lib — prebuild the
       # aarch64 variant; TetherPLC configure gets -DTETHER_BUILD_DIR.
@@ -263,8 +277,15 @@ jobs:
           sccache --version
           # Warms the server before the parallel build hammers it —
           # otherwise concurrent first compiles race the startup and
-          # time out ("Timed out waiting for server startup").
-          sccache --start-server
+          # time out ("Timed out waiting for server startup").  The
+          # start itself can exceed the client's ~10 s patience on a
+          # loaded runner (9 jobs warming at once against RustFS), so
+          # retry — a second call returns fast once the server is up.
+          for i in 1 2 3 4 5; do
+            sccache --start-server && break
+            sleep 5
+          done
+          sccache --show-stats >/dev/null
 
       # LLVM 21 via apt.llvm.org (same path inkwell's own CI uses for
       # >=19). llvm-sys 211 wants LLVM_SYS_211_PREFIX; inkwell links
@@ -370,8 +391,15 @@ jobs:
           sccache --version
           # Warms the server before the parallel build hammers it —
           # otherwise concurrent first compiles race the startup and
-          # time out ("Timed out waiting for server startup").
-          sccache --start-server
+          # time out ("Timed out waiting for server startup").  The
+          # start itself can exceed the client's ~10 s patience on a
+          # loaded runner (9 jobs warming at once against RustFS), so
+          # retry — a second call returns fast once the server is up.
+          for i in 1 2 3 4 5; do
+            sccache --start-server && break
+            sleep 5
+          done
+          sccache --show-stats >/dev/null
 
       - name: Install LLVM 21
         run: |
