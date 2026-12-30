@@ -43,7 +43,11 @@ cleanup() {
     pkill -f "beckhoff_slave_chain.*--iface $VETH_SLAVE" 2>/dev/null
     [ -n "$VETH_SLAVE" ] && "${PRIV[@]:-env}" "$IPBIN" link del "$VETH_SLAVE" 2>/dev/null
     "$BUILD"/tplc-image unlink "$IMG" 2>/dev/null
-    rm -rf "$WORK"
+    if [ -n "${KEEP_WORK:-}" ]; then
+        echo "KEEP_WORK: artifacts left in $WORK"
+    else
+        rm -rf "$WORK"
+    fi
 }
 trap cleanup EXIT
 
@@ -295,4 +299,9 @@ check_out el4104.c1.ao3 50    # -ai0
 
 echo "----"
 echo "ec_fleet_e2e: $pass passed, $fail failed"
+if [ "$fail" -gt 0 ]; then
+    for f in pump.log bridge.log slave.log; do
+        [ -f "$WORK/$f" ] && { echo "===== $f (tail) ====="; tail -30 "$WORK/$f"; }
+    done
+fi
 [ "$fail" -eq 0 ]

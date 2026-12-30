@@ -39,7 +39,11 @@ cleanup() {
     pkill -f "beckhoff_slave_chain.*--iface $VETH_S" 2>/dev/null
     pkill -f "tplc-ec-pump.*$SIM" 2>/dev/null
     "${PRIV[@]:-env}" "$(command -v ip || echo ip)" link del "$VETH_S" 2>/dev/null
-    rm -rf "$WORK"
+    if [ -n "${KEEP_WORK:-}" ]; then
+        echo "KEEP_WORK: artifacts left in $WORK"
+    else
+        rm -rf "$WORK"
+    fi
 }
 trap cleanup EXIT
 
