@@ -68,12 +68,8 @@ fn link_library_bitcode(
     triple: &str,
 ) -> Result<(), String> {
     for lib in libs {
-        /* inkwell's memory-buffer ctors require a trailing NUL
-        (one-past-end sentinel, not part of the buffer) */
-        let mut bc_nul = lib.bitcode.clone();
-        bc_nul.push(0);
         let buf = inkwell::memory_buffer::MemoryBuffer::create_from_memory_range_copy(
-            &bc_nul, "tplc_lib",
+            lib.bitcode.as_slice(), "tplc_lib",
         );
         let libm = inkwell::module::Module::parse_bitcode_from_buffer(&buf, llmod.get_context())
             .map_err(|e| format!("{}: library bitcode parse: {e:?}", lib.path))?;
@@ -1920,4 +1916,52 @@ fn build_library_pkg(
         }
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn library_bitcode_link_uses_exact_buffer() {
+        let ctx = Context::create();
+        let libm = ctx.create_module("tplc_lib_mod");
+        let void = ctx.void_type();
+        let fty = void.fn_type(&[], false);
+        let f = libm.add_function("tplc_test_lib_fn", fty, Some(Linkage::External));
+        let entry = ctx.append_basic_block(f, "entry");
+        let builder = ctx.create_builder();
+        builder.position_at_end(entry);
+        builder.build_return(None).unwrap();
+
+        let dir = std::env::temp_dir().join(format!("tplcc_linklib_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bc_path = dir.join("lib.bc");
+        libm.write_bitcode_to_path(&bc_path);
+        let bitcode = std::fs::read(&bc_path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let exact = inkwell::memory_buffer::MemoryBuffer::create_from_memory_range_copy(
+            bitcode.as_slice(),
+            "exact",
+        );
+        assert!(inkwell::module::Module::parse_bitcode_from_buffer(&exact, &ctx).is_ok());
+
+        let mut with_nul = bitcode.clone();
+        with_nul.push(0);
+        let corrupted = inkwell::memory_buffer::MemoryBuffer::create_from_memory_range_copy(
+            with_nul.as_slice(),
+            "corrupted",
+        );
+        assert!(inkwell::module::Module::parse_bitcode_from_buffer(&corrupted, &ctx).is_err());
+
+        let prog = ctx.create_module("prog");
+        let libs = vec![PrecompiledLib {
+            path: "lib.tplc".into(),
+            bitcode,
+            object: None,
+        }];
+        link_library_bitcode(&prog, &libs, "x86_64-unknown-linux-gnu").unwrap();
+        assert!(prog.get_function("tplc_test_lib_fn").is_some());
+    }
 }

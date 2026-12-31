@@ -10,22 +10,53 @@ fn probe(prog: &str, arg: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+fn llvm_config_candidates() -> Vec<String> {
+    let mut candidates = Vec::new();
+    for var in ["LLVM_CONFIG_PATH", "LLVM_CONFIG"] {
+        if let Ok(path) = std::env::var(var) {
+            candidates.push(path);
+        }
+    }
+    for (var, exe) in [
+        ("LLVM_SYS_231_PREFIX", "llvm-config"),
+        ("LLVM_SYS_211_PREFIX", "llvm-config"),
+    ] {
+        if let Ok(prefix) = std::env::var(var) {
+            candidates.push(format!("{prefix}/bin/{exe}"));
+        }
+    }
+    candidates.extend([
+        "llvm-config-23".to_string(),
+        "llvm-config".to_string(),
+        "llvm-config-21".to_string(),
+    ]);
+    candidates
+}
+
 fn main() {
     // toolchain provenance baked into tplcc so every emitted package can
     // record which rustc/LLVM built the artifact (TOOLCHAIN section).
     let rustc = probe("rustc", "--version").unwrap_or_else(|| "unknown".into());
     println!("cargo:rustc-env=TPLC_RUSTC={rustc}");
 
-    let cfg = std::env::var("LLVM_CONFIG_PATH").unwrap_or_else(|_| "llvm-config".into());
-    let llvm = probe(&cfg, "--version")
-        .or_else(|| probe("llvm-config-21", "--version"))
+    let llvm = llvm_config_candidates()
+        .iter()
+        .find_map(|cfg| probe(cfg, "--version"))
         .unwrap_or_else(|| "unknown".into());
     println!("cargo:rustc-env=TPLC_LLVM={llvm}");
 
     let target = std::env::var("TARGET").unwrap_or_else(|_| "unknown".into());
     println!("cargo:rustc-env=TPLC_HOST={target}");
 
-    println!("cargo:rerun-if-env-changed=LLVM_CONFIG_PATH");
+    for var in [
+        "LLVM_CONFIG_PATH",
+        "LLVM_CONFIG",
+        "LLVM_SYS_231_PREFIX",
+        "LLVM_SYS_211_PREFIX",
+        "PATH",
+    ] {
+        println!("cargo:rerun-if-env-changed={var}");
+    }
 
     // tplc-rt ships as modules (src/*.rs) but deployable artifacts embed
     // it as ONE translation unit — cmd_build.rs rustc's the flattened

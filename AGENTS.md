@@ -18,7 +18,7 @@ Two halves:
   runtime-contract layers; `tplc-pkg` is the .tplc package library;
   `fbd-model`,
   `fbd-lower`, `plcopen-io` are the graphical-language crates; `tplc`
-  is the umbrella binary. Built with **cargo + LLVM 21**.
+  is the umbrella binary. Built with **cargo + LLVM 23** (`LLVM_SYS_231_PREFIX`).
   `tplc` also owns **project workspaces**: `tplc new <dir>`
   scaffolds a self-contained project (`.tplc/project.json` manifest,
   `src/`, `.gitignore`, initial git commit via `git2` — no database).

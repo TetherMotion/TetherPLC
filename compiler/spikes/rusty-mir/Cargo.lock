@@ -405,9 +405,9 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "llvm-sys"
-version = "211.1.1"
+version = "231.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aaee56c721bdfbf4adffffa0756a34bd65df4b0aaf65a2539082a5650e521028"
+checksum = "3e7ca9f3fd66ce943f9a2563eb03fcf246f0ac4f4260d8d48326b8009d4938f3"
 dependencies = [
  "anyhow",
  "cc",
@@ -482,7 +482,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "plc-compiler"
 version = "1.1.0-dev"
-source = "git+https://github.com/PLC-lang/rusty?rev=9c39cd1dba30dd5e962f0baa44f927658840cb35#9c39cd1dba30dd5e962f0baa44f927658840cb35"
+source = "git+https://github.com/TetherMotion/rusty?rev=201c22ec6ec2bec81dd5e699250ec04fc5c3238e#201c22ec6ec2bec81dd5e699250ec04fc5c3238e"
 dependencies = [
  "anyhow",
  "clap",
@@ -514,7 +514,7 @@ dependencies = [
 [[package]]
 name = "plc_ast"
 version = "1.1.0-dev"
-source = "git+https://github.com/PLC-lang/rusty?rev=9c39cd1dba30dd5e962f0baa44f927658840cb35#9c39cd1dba30dd5e962f0baa44f927658840cb35"
+source = "git+https://github.com/TetherMotion/rusty?rev=201c22ec6ec2bec81dd5e699250ec04fc5c3238e#201c22ec6ec2bec81dd5e699250ec04fc5c3238e"
 dependencies = [
  "derive_more",
  "plc_literals",
@@ -528,7 +528,7 @@ dependencies = [
 [[package]]
 name = "plc_derive"
 version = "1.1.0-dev"
-source = "git+https://github.com/PLC-lang/rusty?rev=9c39cd1dba30dd5e962f0baa44f927658840cb35#9c39cd1dba30dd5e962f0baa44f927658840cb35"
+source = "git+https://github.com/TetherMotion/rusty?rev=201c22ec6ec2bec81dd5e699250ec04fc5c3238e#201c22ec6ec2bec81dd5e699250ec04fc5c3238e"
 dependencies = [
  "quote",
  "syn 3.0.9",
@@ -537,7 +537,7 @@ dependencies = [
 [[package]]
 name = "plc_diagnostics"
 version = "1.1.0-dev"
-source = "git+https://github.com/PLC-lang/rusty?rev=9c39cd1dba30dd5e962f0baa44f927658840cb35#9c39cd1dba30dd5e962f0baa44f927658840cb35"
+source = "git+https://github.com/TetherMotion/rusty?rev=201c22ec6ec2bec81dd5e699250ec04fc5c3238e#201c22ec6ec2bec81dd5e699250ec04fc5c3238e"
 dependencies = [
  "anyhow",
  "codespan-reporting",
@@ -553,7 +553,7 @@ dependencies = [
 [[package]]
 name = "plc_index"
 version = "1.1.0-dev"
-source = "git+https://github.com/PLC-lang/rusty?rev=9c39cd1dba30dd5e962f0baa44f927658840cb35#9c39cd1dba30dd5e962f0baa44f927658840cb35"
+source = "git+https://github.com/TetherMotion/rusty?rev=201c22ec6ec2bec81dd5e699250ec04fc5c3238e#201c22ec6ec2bec81dd5e699250ec04fc5c3238e"
 dependencies = [
  "annotate-snippets",
  "encoding_rs",
@@ -567,7 +567,7 @@ dependencies = [
 [[package]]
 name = "plc_lexer"
 version = "1.1.0-dev"
-source = "git+https://github.com/PLC-lang/rusty?rev=9c39cd1dba30dd5e962f0baa44f927658840cb35#9c39cd1dba30dd5e962f0baa44f927658840cb35"
+source = "git+https://github.com/TetherMotion/rusty?rev=201c22ec6ec2bec81dd5e699250ec04fc5c3238e#201c22ec6ec2bec81dd5e699250ec04fc5c3238e"
 dependencies = [
  "logos",
  "plc_ast",
@@ -578,12 +578,12 @@ dependencies = [
 [[package]]
 name = "plc_literals"
 version = "1.1.0-dev"
-source = "git+https://github.com/PLC-lang/rusty?rev=9c39cd1dba30dd5e962f0baa44f927658840cb35#9c39cd1dba30dd5e962f0baa44f927658840cb35"
+source = "git+https://github.com/TetherMotion/rusty?rev=201c22ec6ec2bec81dd5e699250ec04fc5c3238e#201c22ec6ec2bec81dd5e699250ec04fc5c3238e"
 
 [[package]]
 name = "plc_llvm"
 version = "1.1.0-dev"
-source = "git+https://github.com/PLC-lang/rusty?rev=9c39cd1dba30dd5e962f0baa44f927658840cb35#9c39cd1dba30dd5e962f0baa44f927658840cb35"
+source = "git+https://github.com/TetherMotion/rusty?rev=201c22ec6ec2bec81dd5e699250ec04fc5c3238e#201c22ec6ec2bec81dd5e699250ec04fc5c3238e"
 dependencies = [
  "cc",
  "inkwell",
@@ -593,7 +593,7 @@ dependencies = [
 [[package]]
 name = "plc_parser"
 version = "1.1.0-dev"
-source = "git+https://github.com/PLC-lang/rusty?rev=9c39cd1dba30dd5e962f0baa44f927658840cb35#9c39cd1dba30dd5e962f0baa44f927658840cb35"
+source = "git+https://github.com/TetherMotion/rusty?rev=201c22ec6ec2bec81dd5e699250ec04fc5c3238e#201c22ec6ec2bec81dd5e699250ec04fc5c3238e"
 dependencies = [
  "plc_ast",
  "plc_diagnostics",
@@ -605,7 +605,7 @@ dependencies = [
 [[package]]
 name = "plc_source"
 version = "1.1.0-dev"
-source = "git+https://github.com/PLC-lang/rusty?rev=9c39cd1dba30dd5e962f0baa44f927658840cb35#9c39cd1dba30dd5e962f0baa44f927658840cb35"
+source = "git+https://github.com/TetherMotion/rusty?rev=201c22ec6ec2bec81dd5e699250ec04fc5c3238e#201c22ec6ec2bec81dd5e699250ec04fc5c3238e"
 dependencies = [
  "encoding_rs",
  "encoding_rs_io",
@@ -615,7 +615,7 @@ dependencies = [
 [[package]]
 name = "plc_util"
 version = "1.1.0-dev"
-source = "git+https://github.com/PLC-lang/rusty?rev=9c39cd1dba30dd5e962f0baa44f927658840cb35#9c39cd1dba30dd5e962f0baa44f927658840cb35"
+source = "git+https://github.com/TetherMotion/rusty?rev=201c22ec6ec2bec81dd5e699250ec04fc5c3238e#201c22ec6ec2bec81dd5e699250ec04fc5c3238e"
 dependencies = [
  "siphasher",
 ]

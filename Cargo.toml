@@ -19,8 +19,8 @@ members = [
 ]
 # default-members = everything including tplcc: `tplc serve` shells
 # out to the tplcc binary for every compile, so a plain `cargo build`
-# that leaves it stale is a footgun. tplcc needs LLVM 21 +
-# libpolly-21-dev (see ci.yml) — CI's light lane excludes it
+# that leaves it stale is a footgun. tplcc needs LLVM 23 +
+# libpolly-23-dev (see ci.yml) — CI's light lane excludes it
 # explicitly via `--workspace --exclude tplcc`.
 default-members = [
     "compiler/tplcc",

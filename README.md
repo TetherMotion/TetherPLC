@@ -5,7 +5,7 @@ Structured Text, FBD and LD — to native code and runs it on a real-time
 runtime with a cyclic task engine, process image, live debug channel,
 and hot-swap package management.
 
-The compiler (`tplcc`, Rust + LLVM 21) lowers ST/FBD/LD to a Tether
+The compiler (`tplcc`, Rust + LLVM 23) lowers ST/FBD/LD to a Tether
 package; the runtime (`tether-plc`, C++20) executes it against a shared
 memory process image with deterministic scan tasks. Everything is
 scriptable: compile, deploy, monitor and debug from the CLI, CI tests,
@@ -72,10 +72,11 @@ docs/                architecture, per-topic specs, design goals
 - **C++20/23 compiler** — GCC ≥ 13 recommended (the runtime uses
   `<format>`/`<print>`/`<expected>` shims when the stdlib lacks them).
 - **CMake** ≥ 3.16, **pkg-config** not required.
-- **Rust toolchain** (stable, edition 2021) for `tplcc`.
-- **LLVM 21** development files for `tplcc` (`inkwell`/`llvm21-1`).
-  On Ubuntu: `apt install llvm-21-dev libclang-21-dev` or point
-  `LLVM_SYS_211_PREFIX` at an LLVM 21 install.
+- **Rust 1.88+** (stable; the workspace is edition 2021, but current
+  dependencies declare Rust 1.88 as their minimum) for `tplcc`.
+- **LLVM 23** development files for `tplcc` (`inkwell`/`llvm23-1`).
+  On Ubuntu: `apt install llvm-23-dev libclang-23-dev` or point
+  `LLVM_SYS_231_PREFIX` at an LLVM 23 install.
 - **TetherWebUI submodule** (`TetherWebUI/`): the browser IDE — init it
   with `git submodule update --init` (or clone `--recursive`). On first
   `tplc dev`/`tplc serve` its `dist/` is built automatically
@@ -111,11 +112,11 @@ cargo build --release -p tplcc -p tplc-pkg -p tplc -j8
 # → build/{tether-plc,tether-plc-sim,tether-plc-bridge,tplc-image,tplc-io*,tplc-ec-pump}
 ```
 
-`tplcc` needs LLVM 21 visible to `llvm-sys`. If it isn't on the default
+`tplcc` needs LLVM 23 visible to `llvm-sys`. If it isn't on the default
 path:
 
 ```bash
-export LLVM_SYS_211_PREFIX=/path/to/llvm-21   # dir containing bin/llvm-config
+export LLVM_SYS_231_PREFIX=/path/to/llvm-23   # dir containing bin/llvm-config
 ```
 
 ### 2. Runtime (CMake)
