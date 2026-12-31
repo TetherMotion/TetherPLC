@@ -2301,3 +2301,75 @@ Two real bugs the wired test caught:
   `JFIRST[0]` (not 0) and the '#doc' close marker emits nothing.
 
 ctest `tc3_jsonxml_io` green (9 checks: JSON + XML + pretty + DOM).
+
+## D-IMPL-97 — LLVM 23 bitcode compatibility and library rebuild policy
+
+The compiler backend moved from LLVM 21 to LLVM 23 (inkwell 0.11,
+`llvm23-1` / llvm-sys 231, ruSTy fork `TetherMotion/rusty@201c22e`
+with selectable LLVM features). `.tplc` packages carry both a native
+`TargetObj` and canonical LLVM `IrBitcode`; the bitcode is the
+retargetable interchange artifact and the object is a native-link
+optimization.
+
+Measured compatibility matrix (LLVM 21.1.x vs 23.1.9, x86_64 host and
+aarch64 foreign library packages):
+
+| compiler \ library | LLVM-21 artifact | LLVM-23 artifact |
+|---|---|---|
+| LLVM-21 tplcc        | works            | FAILS — "Invalid bitcode signature" |
+| LLVM-23 tplcc        | works            | works |
+
+LLVM 23 reads LLVM-21 bitcode for both the retained-package link and
+the foreign-target bitcode path; LLVM 21 cannot read LLVM-23 bitcode
+at all (verified: `tplcc build --lib` of an LLVM-23 library package
+under the LLVM-21 compiler errors out at `link_library_bitcode`).
+Bitcode forward compatibility is therefore NOT supported: an
+LLVM-23-produced `.tplc` must never be consumed by an LLVM-21
+compiler. Old libraries remain consumable after the upgrade, but
+rebuilding them with the new compiler is the supported path and is
+part of rollout.
+
+Cache identity: `compile_cache::compiler_identity` and
+`libpkg_cache::package_key` hash the compiler executable path, size,
+and mtime, so a toolchain swap always misses the cache — stale
+precompiled libraries cannot be silently reused across the
+migration. `package_uuid` is a SHA-256 of the *source text* only
+(deliberate: it identifies program semantics, not artifact bytes);
+toolchain identity lives in the TOOLCHAIN section (`"llvm":"23.1.9"`)
+and the package content hash. Two toolchains compiling identical
+sources therefore share a uuid while differing in bitcode/object
+bytes — expected, not a collision bug.
+
+## D-IMPL-98 — libLLVM linkage: force static, pinned patchlevel
+
+`tplcc`/`tplc` link LLVM **statically** via inkwell's
+`llvm23-1-force-static` feature (llvm-sys `force-static`). This is now
+explicit rather than the llvm-sys default, so a LLVM install without
+static archives fails the build loudly instead of silently producing
+a dynamically-linked binary.
+
+Rationale:
+
+- **Reproducibility.** A dynamic `libLLVM.so` is resolved at runtime;
+  two machines with different libLLVM-23 patchlevels would run
+  different codegen on identical inputs. Static linking embeds exactly
+  the LLVM that `LLVM_SYS_231_PREFIX`/`llvm-config-23` selected at
+  build time, matching the TOOLCHAIN section's recorded `"llvm"`
+  version.
+- **Distribution.** `tplcc` is invoked directly by ~140 test scripts,
+  `tplc serve`, and the IDE. Requiring a `libLLVM-23` runtime on every
+  consumer adds an undeclared dependency class; build machines already
+  need LLVM 23 *development* files anyway.
+- **Cost accepted.** Debug `tplcc` is ~230 MiB statically linked vs
+  ~89 MiB plus a 154 MB `libLLVM.so.23.1` runtime dependency when
+  built with `prefer-dynamic` (measured on LLVM 23.1.9). Disk footprint
+  is a wash; the binary is a build tool, not a deployed artifact.
+
+Patchlevel policy: release builds should point `LLVM_SYS_231_PREFIX`
+at a known LLVM 23.x (CI installs whatever apt.llvm.org currently
+serves; the recorded `llvm-config --version` in every package's
+TOOLCHAIN section is the audit trail). LLVM patchlevel changes can
+alter codegen bytes, so cross-patchlevel package reproducibility is
+NOT claimed — determinism is per-toolchain (same LLVM + same rustc +
+same sources → identical packages, covered by the shadow/bitidentical
+suites).
