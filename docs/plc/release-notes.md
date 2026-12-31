@@ -453,6 +453,26 @@ live attach over tether_io, and the safety/security envelope.
   scanner, in-process seccomp sandbox, SPDX license gate, durable
   audit journal.
 
+### Compiler backend — LLVM 23
+
+The `tplcc` backend stack moved from LLVM 21/inkwell 0.9 to
+**LLVM 23/inkwell 0.11** (`llvm23-1-force-static`, `llvm-sys` 231;
+ruSTy fork `201c22e`, feature `llvm23`). libLLVM is statically
+linked into `tplcc` — the binary has no `libLLVM.so` dependency.
+Build/test environments point `LLVM_SYS_231_PREFIX` at an LLVM 23
+install (`llvm-config-23`). Generated-code shape is unchanged in
+the ways the custom object scanner and TPLB converter depend on:
+relocation and section inventories for x86_64, AArch64, and
+ARMv7E-M objects are identical to LLVM 21 output, and scan-time /
+compile-time measurements show no regression (see issue #51 for
+the full validation matrix). Bitcode remains readable by older
+LLVM releases in practice, but the supported policy is: bitcode
+is a cache/interop format, not a compatibility contract — rebuild
+library packages with the current compiler. The conditional-FB-
+output retention quirk (D-IMPL-38) is unchanged: differential
+tests show identical LLVM 21/23 behavior and it remains a known
+open bug, not a regression.
+
 ### Measured (perf-evidence.md)
 
 1002 runs/s at 1 kHz, 3974 at 4 kHz on a loaded desktop; swap adds
