@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-# The ruSTy parser adapter is heavy (LLVM-21 via plc-compiler) and LGPL:
+# The ruSTy parser adapter is heavy (LLVM-23 via plc-compiler) and LGPL:
 # it is an opt-in feature so the default workspace build/CI stays light.
 # Default build offers the MIR-side API surface only.
 default = []

@@ -52,10 +52,10 @@ q8 := 16#7777;
 END_PROGRAM
 EOF
 
-if [ -z "${LLVM_SYS_211_PREFIX:-}" ]; then
-    for p in /home/uli/llvm21/usr /opt/llvm21 /usr/lib/llvm-21; do
-        if [ -x "$p/bin/llvm-config-21" ] || [ -x "$p/bin/llvm-config" ]; then
-            export LLVM_SYS_211_PREFIX=$p
+if [ -z "${LLVM_SYS_231_PREFIX:-}" ]; then
+    for p in /home/uli/llvm23root/usr/lib/llvm-23 /home/uli/llvm23/usr /opt/llvm23 /usr/lib/llvm-23; do
+        if [ -x "$p/bin/llvm-config-23" ] || [ -x "$p/bin/llvm-config" ]; then
+            export LLVM_SYS_231_PREFIX=$p
             export PATH="$p/bin:$PATH"
             break
         fi

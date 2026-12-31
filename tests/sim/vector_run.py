@@ -19,7 +19,7 @@ TIME, little-endian ints for the rest). Exit 77 skips when the
 build tree, tplcc, or LLVM is unavailable.
 
 usage: vector_run.py [--vectors FILE] [--build DIR] [--repeat N]
-env:   BUILD (default ./build), TPLCC, LLVM_SYS_211_PREFIX
+env:   BUILD (default ./build), TPLCC, LLVM_SYS_231_PREFIX
 
 --repeat N re-runs both legs N times and requires the normalized
 result (per-case rc + full stderr/stdout text, which carries every
@@ -124,13 +124,14 @@ def to_hex_comma(b):
 
 def llvm_env():
     env = dict(os.environ)
-    if not env.get("LLVM_SYS_211_PREFIX"):
-        for p in ("/home/uli/llvm21/usr", "/opt/llvm21",
-                  "/usr/lib/llvm-21"):
-            for cand in ("llvm-config-21", "llvm-config"):
+    if not env.get("LLVM_SYS_231_PREFIX"):
+        for p in ("/home/uli/llvm23root/usr/lib/llvm-23",
+                  "/home/uli/llvm23/usr", "/opt/llvm23",
+                  "/usr/lib/llvm-23"):
+            for cand in ("llvm-config-23", "llvm-config"):
                 c = os.path.join(p, "bin", cand)
                 if os.path.isfile(c):
-                    env["LLVM_SYS_211_PREFIX"] = p
+                    env["LLVM_SYS_231_PREFIX"] = p
                     env.setdefault("LLVM_CONFIG", c)
                     env["PATH"] = os.path.join(p, "bin",
                                                os.pathsep + env["PATH"])

@@ -35,7 +35,7 @@ default-members = [
     "compiler/tplc",
 ]
 # spikes/ are standalone roots (excluded from the workspace — they pull
-# heavy eval-time deps like ruSTy+LLVM-21 that CI must not build).
+# heavy eval-time deps like ruSTy+LLVM-23 that CI must not build).
 exclude = ["compiler/spikes/rusty-parse", "compiler/spikes/rusty-mir"]
 
 [workspace.package]

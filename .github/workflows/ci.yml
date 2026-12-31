@@ -103,7 +103,7 @@ jobs:
       # tplc's build.rs incrementally builds the C++ tool targets; with
       # build/ already configured+built this is a fast no-op. tplcc IS a
       # default member (serve shells out to it), but this lane has no
-      # LLVM 21 — exclude it explicitly; the llvm job below covers it.
+      # LLVM 23 — exclude it explicitly; the llvm job below covers it.
       - name: Cargo build (Rust tools)
         working-directory: TetherPLC
         run: cargo build --workspace --exclude tplcc -j8
@@ -231,7 +231,7 @@ jobs:
           QEMU_LD_PREFIX: /usr/aarch64-linux-gnu
         run: ctest --test-dir build-aarch64 --output-on-failure
 
-  # Heavy lane: tplcc needs LLVM 21 (inkwell llvm21-1 + the rusty ST
+  # Heavy lane: tplcc needs LLVM 23 (inkwell llvm23-1 + the rusty ST
   # frontend). Builds the full workspace incl. tplcc and runs the
   # end-to-end script suites that need real compiled packages.
   linux-x86_64-llvm:
@@ -287,25 +287,26 @@ jobs:
           done
           sccache --show-stats >/dev/null
 
-      # LLVM 21 via apt.llvm.org (same path inkwell's own CI uses for
-      # >=19). llvm-sys 211 wants LLVM_SYS_211_PREFIX; inkwell links
+      # LLVM 23 via apt.llvm.org (same path inkwell's own CI uses for
+      # >=19). llvm-sys 231 wants LLVM_SYS_231_PREFIX; inkwell links
       # libLLVM dynamically so tests also need its lib dir on
-      # LD_LIBRARY_PATH at runtime.
-      - name: Install LLVM 21
+      # LD_LIBRARY_PATH at runtime. libz3-dev is explicit: llvm-23-dev
+      # does not reliably pull the static-link dependency.
+      - name: Install LLVM 23
         run: |
           sudo apt-get update
           sudo apt-get install -y lsb-release wget software-properties-common gnupg
           wget -q https://apt.llvm.org/llvm.sh
           chmod +x llvm.sh
-          sudo ./llvm.sh 21
+          sudo ./llvm.sh 23
           sudo apt-get update
-          sudo apt-get install -y libllvm21 llvm-21-dev llvm-21-runtime \
-                                 libpolly-21-dev libsodium-dev \
+          sudo apt-get install -y libllvm23 llvm-23-dev llvm-23-runtime \
+                                 libpolly-23-dev libsodium-dev libz3-dev \
                                  libcurl4-openssl-dev
           sudo update-alternatives --install /usr/bin/llvm-config llvm-config \
-            /usr/bin/llvm-config-21 100 || true
-          echo "LLVM_SYS_211_PREFIX=/usr/lib/llvm-21" >> "$GITHUB_ENV"
-          echo "LD_LIBRARY_PATH=/usr/lib/llvm-21/lib" >> "$GITHUB_ENV"
+            /usr/bin/llvm-config-23 100 || true
+          echo "LLVM_SYS_231_PREFIX=/usr/lib/llvm-23" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=/usr/lib/llvm-23/lib" >> "$GITHUB_ENV"
 
       - name: Build Tether automation lib
         working-directory: TetherPLC/Tether
@@ -401,20 +402,20 @@ jobs:
           done
           sccache --show-stats >/dev/null
 
-      - name: Install LLVM 21
+      - name: Install LLVM 23
         run: |
           sudo apt-get update
           sudo apt-get install -y lsb-release wget software-properties-common gnupg
           wget -q https://apt.llvm.org/llvm.sh
           chmod +x llvm.sh
-          sudo ./llvm.sh 21
+          sudo ./llvm.sh 23
           sudo apt-get update
-          sudo apt-get install -y libllvm21 llvm-21-dev llvm-21-runtime \
-                                 libpolly-21-dev libsodium-dev
+          sudo apt-get install -y libllvm23 llvm-23-dev llvm-23-runtime \
+                                 libpolly-23-dev libsodium-dev libz3-dev
           sudo update-alternatives --install /usr/bin/llvm-config llvm-config \
-            /usr/bin/llvm-config-21 100 || true
-          echo "LLVM_SYS_211_PREFIX=/usr/lib/llvm-21" >> "$GITHUB_ENV"
-          echo "LD_LIBRARY_PATH=/usr/lib/llvm-21/lib" >> "$GITHUB_ENV"
+            /usr/bin/llvm-config-23 100 || true
+          echo "LLVM_SYS_231_PREFIX=/usr/lib/llvm-23" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=/usr/lib/llvm-23/lib" >> "$GITHUB_ENV"
 
       # Full Tether component set — the beckhoff_slave_chain example
       # needs ethercat/klipper components, which pull in Boost/fmt/

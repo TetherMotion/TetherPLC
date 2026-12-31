@@ -15,10 +15,10 @@ WORK=$(mktemp -d)
 RT_PID=
 trap '[ -n "$RT_PID" ] && kill "$RT_PID" 2>/dev/null; '"$BUILD"'/tplc-image unlink '"$IMG"' 2>/dev/null; rm -rf "$WORK"' EXIT
 
-if [ -z "${LLVM_SYS_211_PREFIX:-}" ]; then
-    for p in /home/uli/llvm21/usr /opt/llvm21 /usr/lib/llvm-21; do
-        if [ -x "$p/bin/llvm-config-21" ] || [ -x "$p/bin/llvm-config" ]; then
-            export LLVM_SYS_211_PREFIX=$p
+if [ -z "${LLVM_SYS_231_PREFIX:-}" ]; then
+    for p in /home/uli/llvm23root/usr/lib/llvm-23 /home/uli/llvm23/usr /opt/llvm23 /usr/lib/llvm-23; do
+        if [ -x "$p/bin/llvm-config-23" ] || [ -x "$p/bin/llvm-config" ]; then
+            export LLVM_SYS_231_PREFIX=$p
             export PATH="$p/bin:$PATH"
             break
         fi

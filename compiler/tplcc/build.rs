@@ -17,19 +17,10 @@ fn llvm_config_candidates() -> Vec<String> {
             candidates.push(path);
         }
     }
-    for (var, exe) in [
-        ("LLVM_SYS_231_PREFIX", "llvm-config"),
-        ("LLVM_SYS_211_PREFIX", "llvm-config"),
-    ] {
-        if let Ok(prefix) = std::env::var(var) {
-            candidates.push(format!("{prefix}/bin/{exe}"));
-        }
+    if let Ok(prefix) = std::env::var("LLVM_SYS_231_PREFIX") {
+        candidates.push(format!("{prefix}/bin/llvm-config"));
     }
-    candidates.extend([
-        "llvm-config-23".to_string(),
-        "llvm-config".to_string(),
-        "llvm-config-21".to_string(),
-    ]);
+    candidates.extend(["llvm-config-23".to_string(), "llvm-config".to_string()]);
     candidates
 }
 
@@ -52,7 +43,6 @@ fn main() {
         "LLVM_CONFIG_PATH",
         "LLVM_CONFIG",
         "LLVM_SYS_231_PREFIX",
-        "LLVM_SYS_211_PREFIX",
         "PATH",
     ] {
         println!("cargo:rerun-if-env-changed={var}");

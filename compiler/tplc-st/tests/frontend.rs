@@ -1,4 +1,4 @@
-//! Frontend path test — needs the `rusty` feature (LLVM-21 prefix).
+//! Frontend path test — needs the `rusty` feature (LLVM-23 prefix).
 //!   cargo test -p tplc-st --features rusty
 #![cfg(feature = "rusty")]
 

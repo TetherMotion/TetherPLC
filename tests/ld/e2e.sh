@@ -7,11 +7,11 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 
-# tplcc needs an LLVM-21 toolchain — locate one if not already on PATH
-if [ -z "${LLVM_SYS_211_PREFIX:-}" ]; then
-    for p in /home/uli/llvm21/usr/lib/llvm-21 /home/uli/llvm21/usr /opt/llvm21 /usr/lib/llvm-21; do
+# tplcc needs an LLVM-23 toolchain — locate one if not already on PATH
+if [ -z "${LLVM_SYS_231_PREFIX:-}" ]; then
+    for p in /home/uli/llvm23root/usr/lib/llvm-23 /home/uli/llvm23/usr /opt/llvm23 /usr/lib/llvm-23; do
         if [ -x "$p/bin/llvm-config" ]; then
-            export LLVM_SYS_211_PREFIX=$p
+            export LLVM_SYS_231_PREFIX=$p
             export LLVM_CONFIG=$p/bin/llvm-config
             export PATH="$p/bin:$PATH"
             break
