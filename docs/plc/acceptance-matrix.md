@@ -149,6 +149,25 @@ serve/run/dev boot packages into the same universal runtime.
 | Native `hmi_remote --screen FILE` accepts authored `hmi.screen.v1` (absolute layout, control widgets as readouts) | `hmi_parse_test` (parser/round-trip); `hmi_remote` build | green — live-endpoint render is manual |
 | Program `.tplc` embeds complete authoring provenance in `SourceManifest` (0x0040) via `--source-bundle`; `tplc run/dev/serve` and project-aware `tplc build` produce it; screens-only changes invalidate the package cache | `source_bundle.rs` (build → parse → payload equality; cache invalidation on bundle change) | green |
 
+## Compiler backend — LLVM 23 (migration epic #51)
+
+`tplcc` builds against LLVM 23 (`inkwell 0.11`, `llvm23-1-force-static`,
+`llvm-sys` 231; ruSTy fork `201c22e`, feature `llvm23`). libLLVM is
+statically linked; `LLVM_SYS_231_PREFIX` points at the LLVM 23 install.
+Bitcode is a cache/interop format, not a compatibility contract —
+rebuild library packages with the current compiler (policy in
+`DECISIONS.md`).
+
+| criterion | covering test | status |
+|---|---|---|
+| host object/.so emission, dlopen execution, library object localization, ELF post-link audit | `tests/pkg/library.sh` (31/31), `cargo test --workspace` JIT e2e (13), `module_scan`, `abi_conformance` | green |
+| semantic regression: strings/WSTRING, refs, conversions, checked/saturating arithmetic, FP edge cases | `sim_vectors` (31/31), `string_wide_io`, `ref_migration`, `sim_determinism`, `shadow_bitidentical` | green |
+| online-change, layout migration, retain, freeze/resume, restart recovery | `online_change_e2e`, `monolith_restart_handoff` (14), `monolith_hotswap_inprocess` (10), `monolith_update_orchestration` | green |
+| LLVM21↔LLVM23 differential: identical vector pass sets (31/31 both), identical conditional-output retention behavior, identical ARM/AArch64/x86_64 relocation+section inventories | `vector_run.py` under both tplcc builds; `tests/abi/mcu_*` reloc comparison | green — no behavioral difference found |
+| ARM target emission, TPLB blob, qemu execution | `mcu_target` (4/4), `mcu_link` (9/9), `mcu_exec` (2/2), `mcu_shim_arm` (3/3) under qemu-arm | green; `mcu_blob` fails identically under LLVM 21 and 23 packages — pre-existing loader/qemu-env issue, not a regression |
+| compile-time / scan-time / code-size | `tests/perf/compile_bench.py` + `tplc_task_run` harness | neutral-to-faster, no regression (issue #73) |
+| frontend fuzz | `st_fuzz` (840 mutants, 0 crashers), `matiec_fuzz` | green |
+
 ## Pending chapters (not yet implemented — spec exists)
 
 None — all plan chapters are retired; `docs/plc/mcu-path.md` records
