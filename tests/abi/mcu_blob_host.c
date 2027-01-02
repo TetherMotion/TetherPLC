@@ -53,8 +53,8 @@ static const TplbImport imports[] = {
    ITCM (the TPLB loader contract requires exec-capable memory). */
 #define TPLB_RAM_SIZE 65536u
 extern uint8_t ram[TPLB_RAM_SIZE];
-__asm__(".section .tplb_ram,\"awx\",@nobits\n"
-        ".balign 12\n"
+__asm__(".section .tplb_ram,\"awx\",%nobits\n"
+        ".p2align 12\n"
         ".globl ram\n"
         "ram: .space 65536\n"
         ".previous\n");
