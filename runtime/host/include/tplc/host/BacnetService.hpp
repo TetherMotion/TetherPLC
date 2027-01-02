@@ -55,6 +55,13 @@ private:
         bool rpm = false;
         TplcBacnetRpmResult rpm_res[TPLC_BACNET_RPM_MAX_RESULTS]{};
         uint32_t rpm_nres = 0;
+        /* event/alarm query services (ABI v4): summary
+           accumulation for svc-3/29 Complex-ACKs */
+        bool evt = false;
+        uint32_t evt_svc = 0;
+        TplcBacnetEvtSummary evt_res[TPLC_BACNET_EVT_MAX_SUMMARIES]{};
+        uint32_t evt_nres = 0;
+        uint32_t evt_more = 0;
     };
 
     static BacnetService* self(void* p);
@@ -66,6 +73,9 @@ private:
     int32_t rpmBegin(void*, const TplcBacnetRpmReq*,
                      TplcBacnetHandle*);
     int32_t rpmPoll(void*, TplcBacnetHandle, TplcBacnetRpmMsg*);
+    int32_t evtBegin(void*, const TplcBacnetEvtReq*,
+                     TplcBacnetHandle*);
+    int32_t evtPoll(void*, TplcBacnetHandle, TplcBacnetEvtMsg*);
 
     /* ABI v2 listener surface */
     struct CovVal {
@@ -111,7 +121,9 @@ private:
                         const struct sockaddr_in& from);
     void decodeComplexAck(Txn& t, const uint8_t* p, size_t n);
     void decodeRpmAck(Txn& t, const uint8_t* p, size_t n);
+    void decodeEvtAck(Txn& t, const uint8_t* p, size_t n);
     bool encodeRpm(Txn& t, const TplcBacnetRpmReq& req);
+    bool encodeEvt(Txn& t, const TplcBacnetEvtReq& req);
     void handleSegment(Txn& t, uint8_t b0, const uint8_t* p,
                        size_t n, const struct sockaddr_in& from);
     void drain(Txn& t);

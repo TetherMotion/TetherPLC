@@ -7,6 +7,9 @@ VAR
     cov       : FB_BACnet_Cov;
     r         : FB_BACnet_ReadProperty;
     rpm       : FB_BACnet_ReadMultiple;
+    evt       : FB_BACnet_EventQuery;
+    evtSvc    : UDINT;
+    evtGo     : BOOL;
 END_VAR
 
 // ABI v2 listener sequence against tests/compat/bacnet_test_peer.py:
@@ -57,6 +60,18 @@ rpm(bExecute := st = 7, sHost := '127.0.0.1', nPort := 47808,
     nS4ObjType := 0, nS4ObjInst := 1, nS4PropId := 9999,
     bS4HasIdx := FALSE, nS4PropIdx := 0,
     tTimeout := T#1S);
+
+// ABI v4: one event/alarm query per st=9/10/11.  evtGo pulses
+// TRUE for exactly one scan on each state entry so the shared
+// FB sees a fresh EXEC rising edge per service; evtSvc selects
+// 29 (GetEventInformation), 3 (GetAlarmSummary), 0
+// (AcknowledgeAlarm).
+evt(nService := evtSvc, sHost := '127.0.0.1', nPort := 47808,
+    nProcId := 7, nObjType := 0, nObjInst := 1,
+    nEventState := 2, nTod := 16#0B000000, sSource := 'OP',
+    bHasCursor := FALSE, nCurType := 0, nCurInst := 0,
+    bExecute := evtGo, tTimeout := T#1S);
+evtGo := FALSE;
 
 IF st = 0 AND cov.bListening THEN
     IF cov.hListener <> 0 AND cov.nErrId = 0 THEN
@@ -143,7 +158,47 @@ ELSIF st = 7 AND rpm.bDone THEN
        rpm.nRErrCode[3] = 32 THEN
         mask := mask + 128;
     END_IF;
-    st := 8;
+    st := 9;
+    evtSvc := 29;
+    evtGo := TRUE;
+ELSIF st = 9 AND evt.bDone THEN
+    // GetEventInformation Complex-ACK: one analogInput.1
+    // offnormal summary (state 2, acked 0x80, notifyType event,
+    // enable 0x20, timestamp 10:00:00, priority 5) + moreEvents
+    IF evt.nStatus = 1 AND evt.nNSum = 1 AND evt.nMore = 1 AND
+       evt.nErrId = 0 AND evt.nSOType[0] = 0 AND
+       evt.nSOInst[0] = 1 AND evt.nSState[0] = 2 AND
+       evt.nSAcked[0] = 128 AND evt.nSNotifyType[0] = 1 AND
+       evt.nSEnable[0] = 32 AND evt.nSTStampCnt[0] = 1 AND
+       evt.nSTStamp[0] = 16#0A000000 AND evt.nSPRioCnt[0] = 1 AND
+       evt.nSPRio[0] = 5 THEN
+        mask := mask + 256;
+    END_IF;
+    st := 10;
+    evtSvc := 3;
+    evtGo := TRUE;
+ELSIF st = 10 AND evt.bDone THEN
+    // GetAlarmSummary Complex-ACK: two flat summaries —
+    // analogInput.1 offnormal/fault-free and analogOutput.1
+    // fault; notify/enable absent (4294967295)
+    IF evt.nStatus = 1 AND evt.nNSum = 2 AND evt.nMore = 0 AND
+       evt.nErrId = 0 AND evt.nSOType[0] = 0 AND
+       evt.nSOInst[0] = 1 AND evt.nSState[0] = 2 AND
+       evt.nSAcked[0] = 128 AND
+       evt.nSNotifyType[0] = 4294967295 AND
+       evt.nSOType[1] = 1 AND evt.nSOInst[1] = 1 AND
+       evt.nSState[1] = 1 AND evt.nSAcked[1] = 32 THEN
+        mask := mask + 512;
+    END_IF;
+    st := 11;
+    evtSvc := 0;
+    evtGo := TRUE;
+ELSIF st = 11 AND evt.bDone THEN
+    // AcknowledgeAlarm -> Simple-ACK, no summaries
+    IF evt.nStatus = 1 AND evt.nNSum = 0 AND evt.nErrId = 0 THEN
+        mask := mask + 1024;
+    END_IF;
+    st := 12;
 END_IF;
 
 END_PROGRAM

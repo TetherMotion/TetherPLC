@@ -190,6 +190,37 @@ pub(super) fn arm_fb_bacnet(off: u64, m: &mut Members) -> u64 {
     push(&mut off, "RPM_BUSY", Type::Bool);
     push(&mut off, "RPM_DONE", Type::Bool);
     push(&mut off, "__last_rpm_exec", Type::Bool);
+    /* ABI v4: event/alarm query services — request fields,
+       summary outputs, EVT_EXEC/EVT_BUSY/EVT_DONE pins */
+    push(&mut off, "EVT_SVC", udint());
+    push(&mut off, "EVT_PROC", udint());
+    push(&mut off, "EVT_OBJ_TYPE", udint());
+    push(&mut off, "EVT_OBJ_INST", udint());
+    push(&mut off, "EVT_STATE", udint());
+    push(&mut off, "EVT_TOD", udint());
+    push(&mut off, "EVT_SRC", Type::Str { cap: 31 });
+    push(&mut off, "EVT_HAS_CURSOR", Type::Bool);
+    push(&mut off, "EVT_CUR_TYPE", udint());
+    push(&mut off, "EVT_CUR_INST", udint());
+    push(&mut off, "EVT_HANDLE", udint());
+    push(&mut off, "EVT_STATUS", dint());
+    push(&mut off, "EVT_ERRID", udint());
+    push(&mut off, "EVT_NSUM", udint());
+    push(&mut off, "EVT_MORE", udint());
+    push(&mut off, "EVT_S_OTYPE", udint4());
+    push(&mut off, "EVT_S_OINST", udint4());
+    push(&mut off, "EVT_S_STATE", udint4());
+    push(&mut off, "EVT_S_ACKED", udint4());
+    push(&mut off, "EVT_S_NTYPE", udint4());
+    push(&mut off, "EVT_S_NENABLE", udint4());
+    push(&mut off, "EVT_S_NTSTAMP", udint4());
+    push(&mut off, "EVT_S_TSTAMP", udint4());
+    push(&mut off, "EVT_S_NPRIO", udint4());
+    push(&mut off, "EVT_S_PRIO", udint4());
+    push(&mut off, "EVT_EXEC", Type::Bool);
+    push(&mut off, "EVT_BUSY", Type::Bool);
+    push(&mut off, "EVT_DONE", Type::Bool);
+    push(&mut off, "__last_evt_exec", Type::Bool);
     off
 }
 

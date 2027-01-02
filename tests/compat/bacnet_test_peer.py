@@ -261,6 +261,67 @@ def simple_ack(iid, svc):
     return bvll(0x0A, bytes([0x20, iid, svc]))
 
 
+def evt_alarm_ack(iid, svc):
+    """GetAlarmSummaryACK (svc 3): listOfAlarmSummaries is a bare
+    SequenceOf — each GetAlarmSummaryAlarmSummary is flat
+    application tags {app12 objectIdentifier, app9 alarmState,
+    app8 acknowledgedTransitions}.  Two entries: analogInput.1
+    offnormal(2)/to-offnormal, analogOutput.1 fault(1)/to-normal."""
+    p = b""
+    for oid, state, bits in ((AI_OID, 2, b"\x05\x80"),
+                             (AO_OID, 1, b"\x05\x20")):
+        p += put_app(12, oid.to_bytes(4, "big"))
+        p += put_app(9, bytes([state]))
+        p += put_app(8, bits)               # [unused=5][data]
+    return bvll(0x0A, bytes([0x30, iid, svc]) + p)
+
+
+def evt_info_ack(iid, svc):
+    """GetEventInformationACK (svc 29): ctx0-open
+    listOfEventSummaries of flat context-tagged summaries
+    {ctx0 objid, ctx1 eventState, ctx2 ackedTransitions,
+    ctx3 eventTimestamps, ctx4 notifyType, ctx5 eventEnable,
+    ctx6 eventPriorities}, ctx0 close, ctx1 moreEvents.
+    One analogInput.1 offnormal summary + moreEvents=true."""
+    s = put_ctx(0, AI_OID.to_bytes(4, "big"))
+    s += put_ctx(1, b"\x02")                # eventState offnormal
+    s += put_ctx(2, b"\x05\x80")            # acked to-offnormal
+    s += b"\x3e" + put_ctx(0, bytes([10, 0, 0, 0])) + b"\x3f"
+    # eventTimestamps: TimeStamp 'time' choice = ctx0 Time 10:00:00
+    s += put_ctx(4, b"\x01")                # notifyType event
+    s += put_ctx(5, b"\x05\x20")            # eventEnable to-normal
+    s += b"\x6e" + put_app(2, b"\x05") + b"\x6f"  # priorities [5]
+    p = b"\x0e" + s + b"\x0f"               # ctx0 open/close
+    p += put_ctx(1, b"\xff")                # moreEvents true
+    return bvll(0x0A, bytes([0x30, iid, svc]) + p)
+
+
+def parse_ack_alarm_params(raw):
+    """AcknowledgeAlarm params: ctx0 procId, ctx1 objid, ctx2
+    eventState, ctx3 timestamp (constructed), ctx4 source
+    characterString, ctx5 timeOfAck (constructed).  Returns a
+    dict of the scalar fields for logging."""
+    out = {}
+    i = 0
+    while i < len(raw):
+        ctx, num, l, d, j = rd_tagx(raw, i)
+        i = j
+        if l in (6, 7):
+            continue                        # timestamp wrappers
+        if not ctx:
+            continue
+        if num == 0:
+            out["proc"] = u32be(d)
+        elif num == 1 and len(d) == 4:
+            out["obj"] = u32be(d)
+        elif num == 2:
+            out["state"] = u32be(d)
+        elif num == 4 and d:
+            off = 1 if d[0] in (0, 1) else 0
+            out["src"] = d[off:]
+    return out
+
+
 def error_ack(iid, svc):
     # Error: type 5, invoke, service, error-class(enum), error-code(enum)
     p = put_app(9, b"\x01")                    # class: device(1)
@@ -419,6 +480,19 @@ def handle(pkt, addr, sock):
         print(f"rpm specs={[(hex(o), r) for o, r in specs]} "
               f"from={addr}", flush=True)
         sock.sendto(rpm_ack(iid, svc, specs), addr)
+        return
+    if svc == 3:                             # GetAlarmSummary
+        print(f"alarmsum from={addr}", flush=True)
+        sock.sendto(evt_alarm_ack(iid, svc), addr)
+        return
+    if svc == 29:                            # GetEventInformation
+        print(f"evtinfo from={addr}", flush=True)
+        sock.sendto(evt_info_ack(iid, svc), addr)
+        return
+    if svc == 0:                             # AcknowledgeAlarm
+        pa = parse_ack_alarm_params(body[4:])
+        print(f"ackalarm {pa} from={addr}", flush=True)
+        sock.sendto(simple_ack(iid, svc), addr)
         return
     objid = propid = None
     aval = None

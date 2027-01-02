@@ -36,7 +36,7 @@
 extern "C" {
 #endif
 
-#define TPLC_BACNET_ABI_VERSION 3u
+#define TPLC_BACNET_ABI_VERSION 4u
 #define TPLC_BACNET_SVC_NAME "tplc-bacnet"
 #define TPLC_BACNET_HANDLE_INVALID 0u
 #define TPLC_BACNET_PORT 47808u
@@ -53,6 +53,15 @@ extern "C" {
 #define TPLC_BACNET_RPM_VAL_CAP     64u
 #define TPLC_BACNET_RPM_MSG_SIZE    788u
 #define TPLC_BACNET_RPM_F_HAS_IDX   0x01u /* spec prop_idx = array index */
+
+/* Event/alarm query services (ABI v4): up to 4 summary records
+   reported back per query */
+#define TPLC_BACNET_EVT_MAX_SUMMARIES 4u
+#define TPLC_BACNET_EVT_MSG_SIZE      184u
+#define TPLC_BACNET_EVT_GET_ALARM_SUMMARY 3u  /* svc 3  */
+#define TPLC_BACNET_EVT_ACK_ALARM         0u  /* svc 0  */
+#define TPLC_BACNET_EVT_GET_EVENT_INFO   29u  /* svc 29 */
+#define TPLC_BACNET_EVT_F_HAS_CURSOR 0x01u /* cur_* = resume cursor */
 
 /* service functions */
 #define TPLC_BACNET_F_WHO_IS      1u /* unconfirmed Who-Is          */
@@ -222,6 +231,78 @@ typedef struct TplcBacnetRpmMsg {
     TplcBacnetRpmResult results[TPLC_BACNET_RPM_MAX_RESULTS];
 } TplcBacnetRpmMsg;         /* 788 bytes */
 
+/* ---- event/alarm query services (ABI v4) ----
+   bac_evt_begin opens a transaction for one of three confirmed
+   services selected by req->service:
+     TPLC_BACNET_EVT_GET_ALARM_SUMMARY (3) — empty request,
+       Complex-ACK carries listOfAlarmSummaries;
+     TPLC_BACNET_EVT_GET_EVENT_INFO (29) — optional resume cursor
+       (flags & TPLC_BACNET_EVT_F_HAS_CURSOR, cur_type/cur_inst =
+       lastReceivedObjectIdentifier), Complex-ACK carries
+       listOfEventSummaries + moreEvents;
+     TPLC_BACNET_EVT_ACK_ALARM (0) — AcknowledgeAlarm write-style
+       request (proc_id, obj_type/obj_inst, event_state, tod,
+       source), answered by a Simple-ACK: n_summaries stays 0.
+   bac_evt_poll drives the transaction like bac_rpm_poll; on
+   ST_OK the decoded summary list is copied into msg->summaries
+   (up to the slots the caller's struct_size allows, n_summaries
+   reports the total decoded).  bac_abort releases the handle
+   mid-flight. */
+
+typedef struct TplcBacnetEvtReq {
+    TplcBacnetPeer peer;    /* target device                      */
+    uint32_t service;       /* TPLC_BACNET_EVT_*                 */
+    uint32_t timeout_ms;    /* 0 = 1000 ms default                */
+    /* AcknowledgeAlarm request fields (service == _ACK_ALARM):
+       acknowledgingProcessIdentifier, eventObjectIdentifier,
+       eventStateAcknowledged, timestamp/timeOfAcknowledgment as
+       BACnet Time-of-day packed hh<<24|mm<<16|ss<<8|cs (the 'time'
+       TimeStamp choice; 0 = midnight), acknowledgmentSource */
+    uint32_t proc_id;
+    uint32_t obj_type;
+    uint32_t obj_inst;
+    uint32_t event_state;
+    uint32_t tod;
+    uint32_t src_len;       /* acknowledgmentSource length <=31   */
+    uint32_t flags;         /* TPLC_BACNET_EVT_F_*                */
+    char     source[32];
+    /* GetEventInformation resume cursor (flags & _HAS_CURSOR) */
+    uint32_t cur_type;
+    uint32_t cur_inst;
+} TplcBacnetEvtReq;          /* 96 bytes */
+
+typedef struct TplcBacnetEvtSummary {
+    uint32_t obj_type;      /* objectIdentifier of the event obj  */
+    uint32_t obj_inst;
+    uint32_t event_state;   /* alarmState/eventState enumerated   */
+    uint32_t acked;         /* acknowledgedTransitions bitstring:
+                               payload octets packed big-endian,
+                               bit0 of the first octet = the first
+                               transition (to-offnormal)          */
+    uint32_t notify_type;   /* GetEventInformation only;
+                               0xFFFFFFFF = absent (alarm summary) */
+    uint32_t event_enable;  /* same absent convention             */
+    uint32_t n_timestamps;  /* eventTimestamps decoded count      */
+    uint32_t timestamp;     /* first timestamp: 'time' choice as
+                               hh<<24|mm<<16|ss<<8|cs, 'sequence'
+                               choice as the number, datetime
+                               choice reported as 0               */
+    uint32_t n_priorities;  /* eventPriorities decoded count      */
+    uint32_t priority;      /* first priority value               */
+} TplcBacnetEvtSummary;     /* 40 bytes */
+
+typedef struct TplcBacnetEvtMsg {
+    uint32_t struct_size;   /* sizeof(TplcBacnetEvtMsg) on input   */
+    int32_t  status;        /* TPLC_BACNET_ST_*                   */
+    uint32_t service;       /* echoed service choice              */
+    uint32_t apdu_type;     /* last APDU type seen                */
+    uint32_t n_summaries;   /* summaries decoded (may exceed
+                               slots)                             */
+    uint32_t more_events;   /* GetEventInformation moreEvents flag;
+                               0 for the other services            */
+    TplcBacnetEvtSummary summaries[TPLC_BACNET_EVT_MAX_SUMMARIES];
+} TplcBacnetEvtMsg;         /* 184 bytes */
+
 typedef struct TplcBacnetService {
     uint32_t struct_size;
     uint32_t abi_version;
@@ -309,6 +390,20 @@ typedef struct TplcBacnetService {
        Always returns TPLC_BACNET_OK on a live handle. */
     int32_t (*bac_rpm_poll)(void* svc, TplcBacnetHandle h,
                             TplcBacnetRpmMsg* msg);
+
+    /* ---- event/alarm query services (ABI v4) ----
+       bac_evt_begin opens a transaction for GetAlarmSummary (3),
+       GetEventInformation (29), or AcknowledgeAlarm (0); returns
+       TPLC_BACNET_OK and a handle in the same namespace as
+       bac_begin (bac_abort and the bac_*_poll lifecycle apply). */
+    int32_t (*bac_evt_begin)(void* svc, const TplcBacnetEvtReq* req,
+                             TplcBacnetHandle* out);
+    /* bac_evt_poll drives the transaction and fills msg with the
+       latest scalar status plus, once terminal, the decoded
+       summary list (fields beyond msg->struct_size untouched).
+       Always returns TPLC_BACNET_OK on a live handle. */
+    int32_t (*bac_evt_poll)(void* svc, TplcBacnetHandle h,
+                            TplcBacnetEvtMsg* msg);
 } TplcBacnetService;
 
 #ifdef __cplusplus

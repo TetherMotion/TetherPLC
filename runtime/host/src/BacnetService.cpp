@@ -56,6 +56,9 @@ constexpr uint8_t SEG_WIN_OURS = 8;   /* proposed window size */
 constexpr uint32_t SEG_MAX_COUNT = 8; /* = advertised max-segments */
 /* confirmed service choices not (yet) in BacnetIp.hpp */
 constexpr uint8_t SVC_READ_MULTIPLE = 14;
+constexpr uint8_t SVC_ACK_ALARM = 0;
+constexpr uint8_t SVC_GET_ALARM_SUMMARY = 3;
+constexpr uint8_t SVC_GET_EVENT_INFO = 29;
 using Cur = bac::TagCursor;
 inline size_t put_tag(uint8_t* b, bool ctx, uint32_t num, const uint8_t* d, size_t len) {
     return bac::putTag(b, ctx, num, d, len);
@@ -167,6 +170,14 @@ BacnetService::BacnetService(ClockFn clock, void* clock_ctx)
     svc_.bac_rpm_poll = [](void* s, TplcBacnetHandle h,
                            TplcBacnetRpmMsg* m) {
         return self(s)->rpmPoll(s, h, m);
+    };
+    svc_.bac_evt_begin = [](void* s, const TplcBacnetEvtReq* r,
+                            TplcBacnetHandle* o) {
+        return self(s)->evtBegin(s, r, o);
+    };
+    svc_.bac_evt_poll = [](void* s, TplcBacnetHandle h,
+                           TplcBacnetEvtMsg* m) {
+        return self(s)->evtPoll(s, h, m);
     };
 }
 
@@ -288,6 +299,88 @@ bool BacnetService::encodeRpm(Txn& t, const TplcBacnetRpmReq& req) {
             n += put_ctag_u32(b + n, 1, sp.prop_idx);
         if (n + 1 > cap) return false;
         b[n++] = 0x1F;              /* ctx1 close */
+    }
+    if (n > cap) return false;
+    t.pkt_len = uint32_t(n);
+    uint16_t L = uint16_t(n);
+    t.pkt[len_off] = uint8_t(L >> 8);
+    t.pkt[len_off + 1] = uint8_t(L);
+    return true;
+}
+
+/* event/alarm query request (confirmed svc 0/3/29).  Param layouts
+   verified against bacpypes3 apdu/basetypes:
+     GetAlarmSummary (3): no parameters;
+     GetEventInformation (29): optional ctx0
+       lastReceivedObjectIdentifier;
+     AcknowledgeAlarm (0): ctx0 acknowledgingProcessIdentifier,
+       ctx1 eventObjectIdentifier, ctx2 eventStateAcknowledged,
+       ctx3 timestamp (TimeStamp choice 'time' = open ctx3 {
+       ctx0 Time } close), ctx4 acknowledgmentSource
+       characterString, ctx5 timeOfAcknowledgment (same TimeStamp
+       shape). */
+bool BacnetService::encodeEvt(Txn& t, const TplcBacnetEvtReq& req) {
+    uint8_t* b = t.pkt;
+    size_t cap = sizeof(t.pkt);
+    size_t n = 0;
+
+    if (n + 4 > cap) return false;
+    b[n++] = BVLL_TYPE;
+    struct in_addr da{};
+    if (!parse_v4(req.peer.host, &da)) return false;
+    const bool bcast = da.s_addr == htonl(INADDR_BROADCAST);
+    b[n++] = bcast ? BVLL_BCAST : BVLL_UCAST;
+    size_t len_off = n;
+    n += 2;
+    b[n++] = NPDU_VER;
+    b[n++] = NPDU_CTRL_REPLY;
+
+    uint8_t svc =
+        req.service == TPLC_BACNET_EVT_GET_ALARM_SUMMARY
+            ? SVC_GET_ALARM_SUMMARY
+        : req.service == TPLC_BACNET_EVT_GET_EVENT_INFO
+            ? SVC_GET_EVENT_INFO
+        : req.service == TPLC_BACNET_EVT_ACK_ALARM
+            ? SVC_ACK_ALARM
+            : 0xFF;
+    if (svc == 0xFF || n + 4 > cap) return false;
+    b[n++] = APDU_CONF_REQ;
+    b[n++] = APDU_MAXSEG_MAXRESP;
+    b[n++] = uint8_t(t.invoke_id & 0xFF);
+    b[n++] = svc;
+
+    if (req.service == TPLC_BACNET_EVT_GET_EVENT_INFO &&
+        (req.flags & TPLC_BACNET_EVT_F_HAS_CURSOR)) {
+        uint32_t oid = objid_bytes(req.cur_type, req.cur_inst);
+        uint8_t ob[4] = {uint8_t(oid >> 24), uint8_t(oid >> 16),
+                         uint8_t(oid >> 8), uint8_t(oid)};
+        n += put_tag(b + n, true, 0, ob, 4);
+    } else if (req.service == TPLC_BACNET_EVT_ACK_ALARM) {
+        n += put_ctag_u32(b + n, 0, req.proc_id);
+        uint32_t oid = objid_bytes(req.obj_type, req.obj_inst);
+        uint8_t ob[4] = {uint8_t(oid >> 24), uint8_t(oid >> 16),
+                         uint8_t(oid >> 8), uint8_t(oid)};
+        n += put_tag(b + n, true, 1, ob, 4);
+        n += put_ctag_u32(b + n, 2, req.event_state);
+        /* ctx3/ctx5 TimeStamp 'time' choice: open ctx, ctx0 Time
+           (hh mm ss centiseconds), close ctx */
+        uint8_t tb[4] = {uint8_t(req.tod >> 24),
+                         uint8_t(req.tod >> 16),
+                         uint8_t(req.tod >> 8),
+                         uint8_t(req.tod)};
+        if (n + 8 > cap) return false;
+        b[n++] = 0x3E;                  /* ctx3 open */
+        n += put_tag(b + n, true, 0, tb, 4);
+        b[n++] = 0x3F;                  /* ctx3 close */
+        uint32_t sl = req.src_len > 31 ? 31 : req.src_len;
+        uint8_t cs[33];
+        cs[0] = 0;                      /* ANSI characterString */
+        memcpy(cs + 1, req.source, sl);
+        n += put_tag(b + n, true, 4, cs, sl + 1);
+        if (n + 8 > cap) return false;
+        b[n++] = 0x5E;                  /* ctx5 open */
+        n += put_tag(b + n, true, 0, tb, 4);
+        b[n++] = 0x5F;                  /* ctx5 close */
     }
     if (n > cap) return false;
     t.pkt_len = uint32_t(n);
@@ -472,6 +565,7 @@ void BacnetService::handleDatagram(Txn& t, const uint8_t* d,
     }
     if (atype == 3) { /* ComplexACK */
         if (t.rpm) decodeRpmAck(t, c.p, c.n);
+        else if (t.evt) decodeEvtAck(t, c.p, c.n);
         else decodeComplexAck(t, c.p, c.n);
         return;
     }
@@ -634,6 +728,161 @@ void BacnetService::decodeRpmAck(Txn& t, const uint8_t* p,
     finish(t, TPLC_BACNET_ST_OK);
 }
 
+/* pack a BACnet bitstring payload ([unused-count][data octets])
+   into a u32, first data octet most significant; capped at 4
+   octets (these fields are 3-bit transition masks) */
+static uint32_t bitstr_pack(const uint8_t* d, uint32_t len) {
+    if (len < 2) return 0;
+    uint32_t nb = len - 1;
+    if (nb > 4) nb = 4;
+    uint32_t v = 0;
+    for (uint32_t i = 0; i < nb; i++) v = (v << 8) | d[1 + i];
+    return v;
+}
+
+/* event/alarm Complex-ACK bodies: p = [invoke][service][params].
+   svc 3 (GetAlarmSummary): listOfAlarmSummaries is a bare
+   SequenceOf — elements are flat application tags
+   {app12 objectIdentifier, app9 alarmState, app8
+   acknowledgedTransitions}, element boundary = app12.
+   svc 29 (GetEventInformation): ctx0-open listOfEventSummaries of
+   flat context-tagged summaries {ctx0 objid, ctx1 eventState,
+   ctx2 acknowledgedTransitions, ctx3 eventTimestamps,
+   ctx4 notifyType, ctx5 eventEnable, ctx6 eventPriorities},
+   then ctx1 moreEvents.  Element boundary = ctx0 objectIdentifier.
+   svc 0 (AcknowledgeAlarm) is answered by Simple-ACK, handled in
+   handleDatagram — never reaches here. */
+void BacnetService::decodeEvtAck(Txn& t, const uint8_t* p,
+                                 size_t n) {
+    TplcBacnetRespInfo& r = t.info;
+    Cur c{p, n, 0};
+    if (c.i + 2 > c.n) return;
+    uint8_t iid = c.p[c.i++];
+    if (iid != t.invoke_id) return;
+    r.service = c.p[c.i++];
+
+    TplcBacnetEvtSummary cur{};
+    bool have_cur = false;
+    auto fresh = [&]() {
+        cur = TplcBacnetEvtSummary{};
+        cur.notify_type = 0xFFFFFFFFu;
+        cur.event_enable = 0xFFFFFFFFu;
+        cur.timestamp = 0;
+    };
+    fresh();
+    auto flush = [&]() {
+        if (!have_cur) return;
+        t.evt_nres++;
+        if (t.evt_nres <= TPLC_BACNET_EVT_MAX_SUMMARIES)
+            t.evt_res[t.evt_nres - 1] = cur;
+        have_cur = false;
+    };
+
+    if (t.evt_svc == TPLC_BACNET_EVT_GET_ALARM_SUMMARY) {
+        bool ctx;
+        uint32_t num;
+        const uint8_t* pd;
+        uint32_t pl;
+        while (c.tag(&ctx, &num, &pd, &pl)) {
+            if (ctx) continue;
+            if (num == TAG_OBJID && pl == 4) {
+                flush();
+                fresh();
+                have_cur = true;
+                uint32_t oid = rd32(pd);
+                cur.obj_type = oid >> 22;
+                cur.obj_inst = oid & OBJ_DEV_MAX;
+            } else if (have_cur && num == TAG_ENUM) {
+                cur.event_state = u32_from_min_be(pd, pl);
+            } else if (have_cur && num == 8) {
+                cur.acked = bitstr_pack(pd, pl);
+            }
+        }
+        flush();
+        finish(t, TPLC_BACNET_ST_OK);
+        return;
+    }
+
+    /* svc 29: sec 0 = outside the list (moreEvents), 1 = inside
+       listOfEventSummaries, 2 = inside eventTimestamps, 3 =
+       inside eventPriorities; depth counts nested constructed
+       tags (e.g. a 'datetime' TimeStamp choice) */
+    uint8_t sec = 0;
+    uint8_t depth = 0;
+    bool ctx;
+    uint32_t num;
+    const uint8_t* pd;
+    uint32_t pl;
+    uint8_t kind;
+    while (c.tagx(&ctx, &num, &pd, &pl, &kind)) {
+        if (kind == Cur::TAG_OPEN) {
+            if (sec == 0 && ctx && num == 0) sec = 1;
+            else if (sec == 1 && ctx && num == 3) sec = 2;
+            else if (sec == 1 && ctx && num == 6) sec = 3;
+            else depth++;
+            continue;
+        }
+        if (kind == Cur::TAG_CLOSE) {
+            if (depth) { depth--; continue; }
+            if (ctx && num == 6 && sec == 3) sec = 1;
+            else if (ctx && num == 3 && sec == 2) sec = 1;
+            else if (ctx && num == 0 && sec == 1) sec = 0;
+            continue;
+        }
+        if (sec == 0) {
+            if (ctx && num == 1 && pl >= 1)
+                t.evt_more = pd[0] != 0 ? 1 : 0;
+            continue;
+        }
+        if (sec == 2) {
+            /* TimeStamp choice: ctx0 'time' (4-octet Time),
+               ctx1 'sequenceNumber' (unsigned); 'datetime' is a
+               constructed ctx2 skipped via depth */
+            if (ctx && num == 0 && pl == 4) {
+                cur.n_timestamps++;
+                if (cur.n_timestamps == 1)
+                    cur.timestamp = (uint32_t(pd[0]) << 24) |
+                                    (uint32_t(pd[1]) << 16) |
+                                    (uint32_t(pd[2]) << 8) |
+                                    uint32_t(pd[3]);
+            } else if (ctx && num == 1) {
+                cur.n_timestamps++;
+                if (cur.n_timestamps == 1)
+                    cur.timestamp = u32_from_min_be(pd, pl);
+            }
+            continue;
+        }
+        if (sec == 3) {
+            if (!ctx && num == TAG_UNSIGNED) {
+                cur.n_priorities++;
+                if (cur.n_priorities == 1)
+                    cur.priority = u32_from_min_be(pd, pl);
+            }
+            continue;
+        }
+        /* sec == 1: flat context-tagged summary fields */
+        if (!ctx) continue;      /* stray app tag: ignore */
+        if (num == 0 && pl == 4) {
+            flush();
+            fresh();
+            have_cur = true;
+            uint32_t oid = rd32(pd);
+            cur.obj_type = oid >> 22;
+            cur.obj_inst = oid & OBJ_DEV_MAX;
+        } else if (have_cur && num == 1) {
+            cur.event_state = u32_from_min_be(pd, pl);
+        } else if (have_cur && num == 2) {
+            cur.acked = bitstr_pack(pd, pl);
+        } else if (have_cur && num == 4) {
+            cur.notify_type = u32_from_min_be(pd, pl);
+        } else if (have_cur && num == 5) {
+            cur.event_enable = bitstr_pack(pd, pl);
+        }
+    }
+    flush();
+    finish(t, TPLC_BACNET_ST_OK);
+}
+
 /* one segment of a segmented Complex-ACK:
    p = [invoke][seq][win][service][param chunk] */
 void BacnetService::handleSegment(Txn& t, uint8_t b0,
@@ -698,6 +947,7 @@ void BacnetService::handleSegment(Txn& t, uint8_t b0,
         memcpy(apdu + 2, t.seg_buf, t.seg_len);
         t.seg_active = false;
         if (t.rpm) decodeRpmAck(t, apdu, 2 + t.seg_len);
+        else if (t.evt) decodeEvtAck(t, apdu, 2 + t.seg_len);
         else decodeComplexAck(t, apdu, 2 + t.seg_len);
     }
 }
@@ -886,6 +1136,112 @@ int32_t BacnetService::rpmPoll(void*, TplcBacnetHandle h,
         for (uint32_t i = 0; i < cp; i++) {
             memcpy(reinterpret_cast<uint8_t*>(msg) + 20 + i * 96,
                    &t.rpm_res[i], 96);
+        }
+    }
+    if (t.finished) {
+        if (t.fd >= 0) close(t.fd);
+        txns_.erase(it);
+    }
+    return TPLC_BACNET_OK;
+}
+
+int32_t BacnetService::evtBegin(void*, const TplcBacnetEvtReq* req,
+                                TplcBacnetHandle* out) {
+    if (!req || !out) return TPLC_BACNET_E_PARAM;
+    if (req->service != TPLC_BACNET_EVT_GET_ALARM_SUMMARY &&
+        req->service != TPLC_BACNET_EVT_GET_EVENT_INFO &&
+        req->service != TPLC_BACNET_EVT_ACK_ALARM)
+        return TPLC_BACNET_E_PARAM;
+    if (req->service == TPLC_BACNET_EVT_ACK_ALARM &&
+        (req->obj_inst > OBJ_DEV_MAX || req->obj_type > 1023))
+        return TPLC_BACNET_E_RANGE;
+    if (req->service == TPLC_BACNET_EVT_GET_EVENT_INFO &&
+        (req->flags & TPLC_BACNET_EVT_F_HAS_CURSOR) &&
+        (req->cur_inst > OBJ_DEV_MAX || req->cur_type > 1023))
+        return TPLC_BACNET_E_RANGE;
+
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    if (fd < 0) return TPLC_BACNET_E_IO;
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &one, sizeof(one));
+    sockaddr_in la{};
+    la.sin_family = AF_INET;
+    la.sin_addr.s_addr = htonl(INADDR_ANY);
+    la.sin_port = 0;
+    if (bind(fd, reinterpret_cast<sockaddr*>(&la), sizeof(la)) < 0) {
+        close(fd);
+        return TPLC_BACNET_E_IO;
+    }
+
+    uint32_t h = next_handle_++;
+    if (h == 0) h = next_handle_++;
+    Txn t;
+    t.fd = fd;
+    t.evt = true;
+    t.evt_svc = req->service;
+    t.req.peer = req->peer;
+    t.req.func = TPLC_BACNET_F_READ_PROP; /* non-WHO_IS for drive() */
+    t.invoke_id = next_invoke_ = (next_invoke_ + 1) & 0xFF;
+    if (t.invoke_id == 0) t.invoke_id = next_invoke_++;
+    uint32_t to = req->timeout_ms ? req->timeout_ms : 1000;
+    if (to > 60000) to = 60000;
+    t.deadline_ns = clock_(clock_ctx_) + uint64_t(to) * NS_PER_MS;
+    t.info.status = TPLC_BACNET_ST_PENDING;
+    if (!encodeEvt(t, *req)) {
+        close(fd);
+        txns_.erase(h);
+        return TPLC_BACNET_E_PARAM;
+    }
+    txns_.emplace(h, std::move(t));
+    Txn& tt = txns_[h];
+    struct in_addr da{};
+    if (!parse_v4(req->peer.host, &da)) {
+        txns_.erase(h);
+        close(fd);
+        return TPLC_BACNET_E_PARAM;
+    }
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_addr = da;
+    dst.sin_port = htons(req->peer.port ? req->peer.port
+                                        : TPLC_BACNET_PORT);
+    ssize_t w = sendto(tt.fd, tt.pkt, tt.pkt_len, 0,
+                       reinterpret_cast<sockaddr*>(&dst),
+                       sizeof(dst));
+    tt.sent = w == ssize_t(tt.pkt_len);
+    *out = h;
+    return TPLC_BACNET_OK;
+}
+
+int32_t BacnetService::evtPoll(void*, TplcBacnetHandle h,
+                               TplcBacnetEvtMsg* msg) {
+    auto it = txns_.find(h);
+    if (it == txns_.end()) return TPLC_BACNET_E_STATE;
+    Txn& t = it->second;
+    if (!t.finished) drive(t);
+    if (msg) {
+        uint32_t ss = msg->struct_size;
+        auto put32 = [&](size_t off, uint32_t v) {
+            if (ss >= off + 4)
+                memcpy(reinterpret_cast<uint8_t*>(msg) + off,
+                       &v, 4);
+        };
+        put32(0, ss);                        /* echo struct_size */
+        put32(4, uint32_t(t.info.status));
+        put32(8, t.info.service);
+        put32(12, t.info.apdu_type);
+        put32(16, t.evt_nres);
+        put32(20, t.evt_more);
+        /* summaries[] at offset 24, each 40 bytes; cap by
+           struct_size like bac_rpm_poll */
+        uint32_t sc = ss >= 24 + TPLC_BACNET_EVT_MAX_SUMMARIES * 40
+                          ? TPLC_BACNET_EVT_MAX_SUMMARIES
+                          : (ss > 24 ? (ss - 24) / 40 : 0);
+        uint32_t cp = t.evt_nres < sc ? t.evt_nres : sc;
+        for (uint32_t i = 0; i < cp; i++) {
+            memcpy(reinterpret_cast<uint8_t*>(msg) + 24 + i * 40,
+                   &t.evt_res[i], 40);
         }
     }
     if (t.finished) {

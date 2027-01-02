@@ -9,11 +9,13 @@
 // docs/plc/compat/README.md:
 //   - Who-Is/ReadProperty/WriteProperty plus ABI v2 listener
 //     services: persistent UDP listener, SubscribeCOV with
-//     Simple-ACK polling, COV notifications and I-Have replies
-//     drained as messages, and Who-Has requests. No RPM, no
-//     segmentation, no confirmed COV notifications (issueConf
-//     requests are sent but incoming confirmed notifications are
-//     not decoded).
+//     Simple-ACK polling, COV notifications (unconfirmed and
+//     confirmed) and I-Have replies drained as messages, and
+//     Who-Has requests. ABI v3 adds ReadPropertyMultiple; ABI v4
+//     adds the GetAlarmSummary/GetEventInformation/
+//     AcknowledgeAlarm query services. Segmented Complex-ACK
+//     responses are reassembled; request-side segmentation is
+//     not implemented.
 //   - Values cross as raw BACnet application-tag payload bytes:
 //     nValueType selects the tag (1=boolean, 2=unsigned, 3=integer,
 //     4=real, 5=double, 6=octetString, 7=characterString,
@@ -464,4 +466,94 @@ END_VAR
         i := i + 1;
     END_WHILE;
     bError := (bac.RPM_ERRID <> 0) OR (bac.RPM_STATUS >= 2);
+END_FUNCTION_BLOCK
+
+// ---- ABI v4 event/alarm query wrapper ----
+// One confirmed event/alarm service per bExecute rising edge,
+// selected by nService: 3 = GetAlarmSummary, 29 =
+// GetEventInformation (bHasCursor/nCurType/nCurInst = resume
+// cursor), 0 = AcknowledgeAlarm (nProcId/nObjType/nObjInst/
+// nEventState/nTod/sSource).  On ST_OK the Complex-ACK summary
+// list lands in the EVT_S_* arrays (4 slots); AcknowledgeAlarm's
+// Simple-ACK reports nNSum = 0.  Summary fields: nSState =
+// eventState/alarmState enum, nSAcked = acknowledgedTransitions
+// bitstring (packed big-endian, bit0 of first octet =
+// to-offnormal), nSNotifyType/nSEnable = 4294967295 when absent,
+// nSTStamp/nSPRio = first timestamp/priority with their counts.
+FUNCTION_BLOCK FB_BACnet_EventQuery
+VAR_INPUT
+    sHost : STRING[15];
+    nPort : UDINT := 47808;
+    nService : UDINT;            // 3 / 29 / 0
+    // AcknowledgeAlarm fields
+    nProcId : UDINT;
+    nObjType : UDINT;  nObjInst : UDINT;
+    nEventState : UDINT;
+    nTod : UDINT;                // hh<<24|mm<<16|ss<<8|cs
+    sSource : STRING[31];
+    // GetEventInformation resume cursor
+    bHasCursor : BOOL;
+    nCurType : UDINT;  nCurInst : UDINT;
+    bExecute : BOOL;
+    tTimeout : TIME := T#1S;
+END_VAR
+VAR_OUTPUT
+    bBusy : BOOL;
+    bDone : BOOL;
+    bError : BOOL;
+    nErrId : UDINT;
+    nStatus : DINT;
+    nNSum : UDINT;               // summaries decoded (may exceed 4)
+    nMore : UDINT;               // GetEventInformation moreEvents
+    nSOType : ARRAY[0..3] OF UDINT;
+    nSOInst : ARRAY[0..3] OF UDINT;
+    nSState : ARRAY[0..3] OF UDINT;
+    nSAcked : ARRAY[0..3] OF UDINT;
+    nSNotifyType : ARRAY[0..3] OF UDINT;  // 4294967295 = absent
+    nSEnable : ARRAY[0..3] OF UDINT;
+    nSTStampCnt : ARRAY[0..3] OF UDINT;
+    nSTStamp : ARRAY[0..3] OF UDINT;
+    nSPRioCnt : ARRAY[0..3] OF UDINT;
+    nSPRio : ARRAY[0..3] OF UDINT;
+END_VAR
+VAR
+    bac : FB_Bacnet;
+    i : UDINT;
+END_VAR
+    bac.HOST := sHost;
+    bac.PORT := nPort;
+    bac.EVT_SVC := nService;
+    bac.EVT_PROC := nProcId;
+    bac.EVT_OBJ_TYPE := nObjType;
+    bac.EVT_OBJ_INST := nObjInst;
+    bac.EVT_STATE := nEventState;
+    bac.EVT_TOD := nTod;
+    bac.EVT_SRC := sSource;
+    bac.EVT_HAS_CURSOR := bHasCursor;
+    bac.EVT_CUR_TYPE := nCurType;
+    bac.EVT_CUR_INST := nCurInst;
+    bac.TIMEOUT := tTimeout;
+    bac.EVT_EXEC := bExecute;
+    bac();
+    bBusy := bac.EVT_BUSY;
+    bDone := bac.EVT_DONE;
+    nStatus := bac.EVT_STATUS;
+    nErrId := bac.EVT_ERRID;
+    nNSum := bac.EVT_NSUM;
+    nMore := bac.EVT_MORE;
+    i := 0;
+    WHILE i < 4 DO
+        nSOType[i] := bac.EVT_S_OTYPE[i];
+        nSOInst[i] := bac.EVT_S_OINST[i];
+        nSState[i] := bac.EVT_S_STATE[i];
+        nSAcked[i] := bac.EVT_S_ACKED[i];
+        nSNotifyType[i] := bac.EVT_S_NTYPE[i];
+        nSEnable[i] := bac.EVT_S_NENABLE[i];
+        nSTStampCnt[i] := bac.EVT_S_NTSTAMP[i];
+        nSTStamp[i] := bac.EVT_S_TSTAMP[i];
+        nSPRioCnt[i] := bac.EVT_S_NPRIO[i];
+        nSPRio[i] := bac.EVT_S_PRIO[i];
+        i := i + 1;
+    END_WHILE;
+    bError := (bac.EVT_ERRID <> 0) OR (bac.EVT_STATUS >= 2);
 END_FUNCTION_BLOCK
