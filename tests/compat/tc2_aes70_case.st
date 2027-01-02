@@ -40,7 +40,7 @@ END_VAR
             cal.Execute := TRUE;
             cal.ConnectionHdl := hdl;
             cal.TargetONo := 1000;    // an OCA object number
-            cal.MethodID := 260;      // defLevel=1, methodIndex=4
+            cal.MethodID := 65540;   // packed (defLevel<<16)|index = 1.4
             cal.Params := '{"gain":0.5}';
             st := 3;
         END_IF;

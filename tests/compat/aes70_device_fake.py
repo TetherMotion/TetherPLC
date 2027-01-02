@@ -1,74 +1,121 @@
 #!/usr/bin/env python3
 """aes70_device_fake.py — minimal AES70/OCA device fake for the
-tplc-aes70 e2e.  Parses OCP1 frames and answers every OcaCommand PDU
-with an OcaResponse echoing handle+targetONo+methodID — a real
-OSCP+OCP peer, not a stub."""
+tplc-aes70 e2e.  Speaks real OCP.1 (Tether
+tether/automation/aes70/Ocp.hpp): 10-byte sync frame
+(0x3B + ver u16 + pduSize u32 + pduType u8 + msgCount u16)
+carrying OCA messages.  Answers every command message
+(pduType 0/1) with an OcaResponse (pduType 3) echoing
+handle + paramCount + params, and answers KeepAlive (pduType 4)
+with a KeepAlive frame — a real OSCP+OCP peer, not a stub."""
 import socket, struct, sys, threading
 
-def read_ocp(s):
-    # OCP1 sync header: 'OCP' + ver(1) + dataLen(2) + pduType(1) + nrPdus(2)
-    hdr = b''
-    while len(hdr) < 9:
-        c = s.recv(9 - len(hdr))
-        if not c: return None
-        hdr += c
-    if hdr[:3] != b'OCP' or hdr[3] != 1: return None
-    dlen = struct.unpack('>H', hdr[4:6])[0]
-    ptype = hdr[6]; npdus = struct.unpack('>H', hdr[7:9])[0]
-    body = b''
-    while len(body) < dlen:
-        c = s.recv(dlen - len(body))
-        if not c: return None
-        body += c
-    return ptype, npdus, body
+PDU_CMD, PDU_CMDRRQ, PDU_NTF, PDU_RSP, PDU_KA = 0, 1, 2, 3, 4
+SYNC = 0x3B
+VER = 1
 
-def send_ocp(s, ptype, pdus):
-    body = b''.join(pdus)
-    hdr = b'OCP' + bytes([1]) + struct.pack('>H', len(body)) + bytes([ptype]) + struct.pack('>H', len(pdus))
+
+def recvn(s, n):
+    b = b''
+    while len(b) < n:
+        c = s.recv(n - len(b))
+        if not c:
+            return None
+        b += c
+    return b
+
+
+def read_frame(s):
+    hdr = recvn(s, 10)
+    if hdr is None or hdr[0] != SYNC:
+        return None
+    ver, psize = struct.unpack('>HI', hdr[1:7])
+    ptype, mcount = hdr[7], struct.unpack('>H', hdr[8:10])[0]
+    if ver != VER:
+        return None
+    body = recvn(s, psize) if psize else b''
+    if body is None:
+        return None
+    return ptype, mcount, body
+
+
+def send_frame(s, ptype, msgs):
+    body = b''.join(msgs)
+    hdr = (bytes([SYNC]) + struct.pack('>H', VER) +
+           struct.pack('>I', len(body)) + bytes([ptype]) +
+           struct.pack('>H', len(msgs)))
     s.sendall(hdr + body)
+
+
+def parse_command(msg):
+    """OcaCommand message: msgSize u32 | handle u32 | targetONo u32 |
+    level u16 | index u16 | paramCount u8 | params.  Returns
+    (handle, paramCount, params) or None."""
+    if len(msg) < 4:
+        return None
+    msize = struct.unpack('>I', msg[:4])[0]
+    if msize < 4 + 4 + 4 + 2 + 2 + 1 or msize > len(msg):
+        return None
+    handle = msg[4:8]
+    pcount = msg[16]
+    params = msg[17:msize]
+    return handle, pcount, params
+
+
+def build_response(handle, pcount, params):
+    """OcaResponse message: msgSize u32 | handle u32 | status u8 |
+    paramCount u8 | params.  msgSize includes itself."""
+    body = handle + b'\x01' + bytes([pcount]) + params
+    return struct.pack('>I', 4 + len(body)) + body
+
 
 def handle(conn):
     try:
         while True:
-            pkt = read_ocp(conn)
-            if pkt is None: break
-            ptype, npdus, body = pkt
-            if ptype == 1:   # keepalive — answer with keepalive back
-                send_ocp(conn, 1, [])
+            pkt = read_frame(conn)
+            if pkt is None:
+                break
+            ptype, mcount, body = pkt
+            if ptype == PDU_KA:
+                # KeepAlive answer: pduType 4 + u32 heartbeat, no
+                # messages (mirrors the codec's buildKeepaliveFrame)
+                conn.sendall(bytes([SYNC]) + struct.pack('>H', VER) +
+                             struct.pack('>I', 4) + bytes([PDU_KA]) +
+                             struct.pack('>H', 0) + struct.pack('>I', 1))
                 continue
-            if ptype != 0:   # not a command
+            if ptype not in (PDU_CMD, PDU_CMDRRQ):
                 continue
-            # each PDU: pduSize(2)+hdrLen(1)+msgType(1)+handle(4)+targetONo(4)+methodID(2)+params
-            off = 0; resps = []
-            for _ in range(npdus):
-                pdu_size = struct.unpack('>H', body[off:off+2])[0]
-                hdr_len  = body[off+2]; msg_type = body[off+3]
-                handle   = body[off+4:off+8]; target = body[off+8:off+12]
-                method   = body[off+12:off+14]
-                params   = body[off+14:off+pdu_size]
-                # OcaResponse: pduSize+hdrLen(10? we use 15: +status+params)
-                resp_hdr_len = 15
-                status = b'\x01'  # OcaStatus OK=1
-                rpdu_size = 2 + hdr_len + 1 + len(params)
-                # echo: same handle/target/method + status + echo params
-                rpdu = struct.pack('>H', rpdu_size) + bytes([hdr_len]) + bytes([3]) + handle + target + method + status + params
-                resps.append(rpdu)
-                off += pdu_size
+            resps = []
+            off = 0
+            for _ in range(mcount):
+                if off + 4 > len(body):
+                    break
+                msize = struct.unpack('>I', body[off:off + 4])[0]
+                if msize < 4 or off + msize > len(body):
+                    break
+                cmd = parse_command(body[off:off + msize])
+                if cmd is not None:
+                    handle_b, pcount, params = cmd
+                    resps.append(build_response(handle_b, pcount,
+                                                params))
+                off += msize
             if resps:
-                send_ocp(conn, 3, resps)   # pduType response=3
+                send_frame(conn, PDU_RSP, resps)
     except Exception:
         pass
     conn.close()
+
 
 def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 65000
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    s.bind(('127.0.0.1', port)); s.listen(4)
+    s.bind(('127.0.0.1', port))
+    s.listen(4)
     print(f'aes70_device_fake on {port}', flush=True)
     while True:
         c, _ = s.accept()
         threading.Thread(target=handle, args=(c,), daemon=True).start()
+
 
 if __name__ == '__main__':
     main()

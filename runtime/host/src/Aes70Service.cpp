@@ -1,8 +1,11 @@
 /* Aes70Service.cpp — tplc-aes70 OCA client: OSCP+OCP codec over
- * TCP.  Frame: sync "OCP1" + version + dataLen + pduType + nrPdus +
- * PDUs; each PDU is an OcaMessageHeader (pduSize + headerLen +
- * msgType + handle + targetONo + methodID) + parameter bytes.
- * All socket IO nonblocking + poll-bounded under the watchdog.
+ * TCP.  Wire format is real OCP.1 (Tether
+ * tether/automation/aes70/Ocp.hpp): 10-byte sync frame
+ * (0x3B + ver + pduSize + pduType + msgCount) carrying OCA
+ * messages — command = msgSize+handle+targetONo+level+index+
+ * paramCount+params, response = msgSize+handle+status+
+ * paramCount+params.  All socket IO nonblocking + poll-bounded
+ * under the watchdog.
  * SPDX-License-Identifier: Apache-2.0 OR MPL-2.0 */
 
 #include <tplc/host/Aes70Service.hpp>
@@ -62,21 +65,25 @@ bool recvN(int fd, uint8_t* p, size_t n) {
     return true;
 }
 
-inline uint16_t rd16(const uint8_t* p) { return a7c::rd16be(p); }
-inline uint32_t rd32(const uint8_t* p) { return a7c::rd32be(p); }
-
-using a7c::PDU_CMD;
 using a7c::PDU_KA;
 using a7c::PDU_NTF;
 using a7c::PDU_RSP;
-using a7c::be16;
-using a7c::be32;
-using a7c::rd16be;
-using a7c::rd32be;
+/* OCP.1 command parameter section = u8 paramCount + raw params.
+   The ABI hands us one opaque parameter blob, so it goes out as
+   a single parameter (count 1, or 0 when empty). */
+inline std::vector<uint8_t> paramSection(const uint8_t* params,
+                                         uint32_t plen) {
+    std::vector<uint8_t> s;
+    s.reserve(plen + 1);
+    s.push_back(plen ? 1 : 0);
+    if (plen) s.insert(s.end(), params, params + plen);
+    return s;
+}
 inline std::vector<uint8_t> buildCmd(uint32_t handle, uint32_t target_ono,
-                                     uint32_t method_id, const uint8_t* params,
-                                     uint32_t plen) {
-    return a7c::buildCmdFrame(handle, target_ono, method_id, params, plen);
+                                     uint32_t method_id,
+                                     const std::vector<uint8_t>& psec) {
+    return a7c::buildCmdFrame(handle, target_ono, method_id,
+                              psec.data(), psec.size());
 }
 inline std::vector<uint8_t> buildKeepalive() {
     return a7c::buildKeepaliveFrame();
@@ -182,7 +189,8 @@ int32_t Aes70Service::call(void*, uint32_t h, uint32_t target_ono,
     if (!params && plen) return TPLC_AES70_E_PARAM;
     auto& c = impl_->conns[h - 1];
     uint32_t handle = c.next_handle++;
-    auto frame = buildCmd(handle, target_ono, method_id, params, plen);
+    auto psec = paramSection(params, plen);
+    auto frame = buildCmd(handle, target_ono, method_id, psec);
     if (!sendAll(c.fd, frame.data(), frame.size())) {
         c.last_error = errno; return TPLC_AES70_E_PROTO;
     }
@@ -210,41 +218,46 @@ int32_t Aes70Service::receive(void*, uint32_t h, uint32_t* out_handle2,
         return TPLC_AES70_E_HANDLE;
     auto& c = impl_->conns[h - 1];
     if (!waitFd(c.fd, POLLIN, 0)) return TPLC_AES70_E_NOMSG;
-    /* OCP1 sync header: 3+1+2+1+2 = 9 bytes */
-    uint8_t hdr[9];
-    if (!recvN(c.fd, hdr, 9)) { c.last_error = errno; return TPLC_AES70_E_PROTO; }
-    if (hdr[0] != 'O' || hdr[1] != 'C' || hdr[2] != 'P' || hdr[3] != 1) {
+    /* OCP.1 sync header: 0x3B + ver(2) + pduSize(4) + pduType(1) +
+       msgCount(2) = 10 bytes */
+    uint8_t hdr[a7c::OCP1_HDR_LEN];
+    if (!recvN(c.fd, hdr, sizeof(hdr))) {
+        c.last_error = errno; return TPLC_AES70_E_PROTO;
+    }
+    a7c::Ocp1Header fh;
+    if (!a7c::parseOcp1Header(hdr, fh)) {
         c.last_error = -1; return TPLC_AES70_E_PROTO;
     }
-    uint16_t dlen = rd16(hdr + 4);
-    uint8_t ptype = hdr[6];
-    uint16_t npdus = rd16(hdr + 7);
     c.rx_total++;
-    if (ptype == PDU_KA || npdus == 0) {
-        if (dlen > 0) { uint8_t skip[64]; if (!recvN(c.fd, skip, dlen)) return TPLC_AES70_E_PROTO; }
+    if (fh.pduSize > (1u << 20)) return TPLC_AES70_E_PROTO;
+    std::vector<uint8_t> body(fh.pduSize);
+    if (fh.pduSize && !recvN(c.fd, body.data(), fh.pduSize)) {
+        c.last_error = errno; return TPLC_AES70_E_PROTO;
+    }
+    if (fh.pduType == PDU_KA || fh.pduSize == 0) {
         return TPLC_AES70_E_NOMSG;
     }
-    /* read the PDU payload (dlen bytes) */
-    if (dlen > 65535) return TPLC_AES70_E_PROTO;
-    std::vector<uint8_t> pdu(dlen);
-    if (!recvN(c.fd, pdu.data(), dlen)) { c.last_error = errno; return TPLC_AES70_E_PROTO; }
-    /* OcaMessageHeader: pduSize(2)+hdrLen(1)+msgType(1)+handle(4)+
-       targetONo(4)+methodID(2)+status(1)+params */
-    if (dlen < 14) return TPLC_AES70_E_PROTO;
-    uint16_t hdrLen = pdu[2];
-    uint8_t msgType = pdu[3];
-    uint32_t handle = rd32(pdu.data() + 4);
-    /* status code is the byte after the 2B methodID at hdrLen */
-    uint8_t status = pdu[hdrLen - 1];   /* last byte of header = status? */
-    /* params start after the header */
-    uint32_t plen = dlen > hdrLen ? dlen - hdrLen : 0;
-    const uint8_t* params = pdu.data() + hdrLen;
-    if (msgType != 3 && msgType != 2) return TPLC_AES70_E_NOMSG;
-    if (out_handle2) *out_handle2 = handle;
-    if (out_status) *out_status = status;
-    uint32_t n = plen < cap ? plen : cap;
-    if (payload && n) std::memcpy(payload, params, n);
-    return int32_t(n);
+    /* walk the frame's messages; each starts with a u32 msgSize
+       (inclusive).  Surface the first response/notification. */
+    const bool want = fh.pduType == PDU_RSP || fh.pduType == PDU_NTF;
+    size_t off = 0;
+    while (off + 4 <= body.size()) {
+        uint32_t msize = a7c::rd32be(body.data() + off);
+        if (msize < 4 || off + msize > body.size()) break;
+        if (want) {
+            a7c::OcaMessage msg;
+            if (a7c::parseOcaMessage(fh.pduType, body.data() + off,
+                                     msize, msg)) {
+                if (out_handle2) *out_handle2 = msg.handle;
+                if (out_status) *out_status = msg.status;
+                uint32_t n = msg.paramsLen < cap ? msg.paramsLen : cap;
+                if (payload && n) std::memcpy(payload, msg.params, n);
+                return int32_t(n);
+            }
+        }
+        off += msize;
+    }
+    return TPLC_AES70_E_NOMSG;
 }
 
 } // namespace tplc

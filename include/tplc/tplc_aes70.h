@@ -38,7 +38,9 @@ typedef struct TplcAes70Service {
     int32_t (*aes70_status)(void*, uint32_t h, TplcAes70Status* out);
 
     /* OcaCommand on an object: targetONo (object number) +
-     * methodID (defLevel<<8 + methodIndex) + parameter bytes.
+     * methodID packed as (defLevel<<16)|methodIndex (the OCP.1
+     * level/index u16 pair) + parameter bytes delivered as a
+     * single opaque OCA parameter.
      * returns the result handle (for status/response correlation)
      * or a negative error. */
     int32_t (*aes70_call)(void*, uint32_t h, uint32_t target_ono,
