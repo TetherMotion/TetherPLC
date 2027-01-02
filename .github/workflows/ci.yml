@@ -9,12 +9,12 @@ on:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
-# sccache backend: RustFS S3 (Bucket sscache-tether, dedizierter
-# Service-Account via Repo-Secrets). Deckt C/C++-Compile
+# sccache backend: Hetzner Object Storage S3 (Bucket sscache-tether,
+# dedizierter Service-Account via Repo-Secrets). Deckt C/C++-Compile
 # (CMAKE_*_COMPILER_LAUNCHER) und Rust (RUSTC_WRAPPER) ab.
 # Cargo-Incremental muss aus bleiben, sonst cached sccache die
-# Rust-Compile nicht. Bucket-Quota (1 TB) + Lifecycle (30 Tage)
-# laufen serverseitig auf RustFS. GitHub Actions unterstuetzt keine
+# Rust-Compile nicht. Bucket-Lifecycle (30 Tage) laeuft serverseitig
+# auf Hetzner. GitHub Actions unterstuetzt keine
 # YAML-Anchors — die Bloecke sind pro Job absichtlich dupliziert.
 
 jobs:
@@ -22,10 +22,10 @@ jobs:
     runs-on: ubuntu-latest
     env:
       SCCACHE_BUCKET: sscache-tether
-      SCCACHE_ENDPOINT: https://rustfs.techoverflow.net
-      SCCACHE_REGION: us-east-1
+      SCCACHE_ENDPOINT: https://fsn1.your-objectstorage.com
+      SCCACHE_REGION: fsn1
       SCCACHE_S3_USE_SSL: "true"
-      SCCACHE_S3_ENABLE_VIRTUAL_HOST_STYLE: "false"
+      SCCACHE_S3_ENABLE_VIRTUAL_HOST_STYLE: "true"
       SCCACHE_S3_KEY_PREFIX: tether
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -73,7 +73,7 @@ jobs:
           # otherwise concurrent first compiles race the startup and
           # time out ("Timed out waiting for server startup").  The
           # start itself can exceed the client's ~10 s patience on a
-          # loaded runner (9 jobs warming at once against RustFS), so
+          # loaded runner (9 jobs warming at once against Hetzner), so
           # retry — a second call returns fast once the server is up.
           for i in 1 2 3 4 5; do
             sccache --start-server && break
@@ -126,10 +126,10 @@ jobs:
     runs-on: ubuntu-latest
     env:
       SCCACHE_BUCKET: sscache-tether
-      SCCACHE_ENDPOINT: https://rustfs.techoverflow.net
-      SCCACHE_REGION: us-east-1
+      SCCACHE_ENDPOINT: https://fsn1.your-objectstorage.com
+      SCCACHE_REGION: fsn1
       SCCACHE_S3_USE_SSL: "true"
-      SCCACHE_S3_ENABLE_VIRTUAL_HOST_STYLE: "false"
+      SCCACHE_S3_ENABLE_VIRTUAL_HOST_STYLE: "true"
       SCCACHE_S3_KEY_PREFIX: tether
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -179,7 +179,7 @@ jobs:
           # otherwise concurrent first compiles race the startup and
           # time out ("Timed out waiting for server startup").  The
           # start itself can exceed the client's ~10 s patience on a
-          # loaded runner (9 jobs warming at once against RustFS), so
+          # loaded runner (9 jobs warming at once against Hetzner), so
           # retry — a second call returns fast once the server is up.
           for i in 1 2 3 4 5; do
             sccache --start-server && break
@@ -238,10 +238,10 @@ jobs:
     runs-on: ubuntu-latest
     env:
       SCCACHE_BUCKET: sscache-tether
-      SCCACHE_ENDPOINT: https://rustfs.techoverflow.net
-      SCCACHE_REGION: us-east-1
+      SCCACHE_ENDPOINT: https://fsn1.your-objectstorage.com
+      SCCACHE_REGION: fsn1
       SCCACHE_S3_USE_SSL: "true"
-      SCCACHE_S3_ENABLE_VIRTUAL_HOST_STYLE: "false"
+      SCCACHE_S3_ENABLE_VIRTUAL_HOST_STYLE: "true"
       SCCACHE_S3_KEY_PREFIX: tether
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -279,7 +279,7 @@ jobs:
           # otherwise concurrent first compiles race the startup and
           # time out ("Timed out waiting for server startup").  The
           # start itself can exceed the client's ~10 s patience on a
-          # loaded runner (9 jobs warming at once against RustFS), so
+          # loaded runner (9 jobs warming at once against Hetzner), so
           # retry — a second call returns fast once the server is up.
           for i in 1 2 3 4 5; do
             sccache --start-server && break
@@ -349,10 +349,10 @@ jobs:
     timeout-minutes: 60
     env:
       SCCACHE_BUCKET: sscache-tether
-      SCCACHE_ENDPOINT: https://rustfs.techoverflow.net
-      SCCACHE_REGION: us-east-1
+      SCCACHE_ENDPOINT: https://fsn1.your-objectstorage.com
+      SCCACHE_REGION: fsn1
       SCCACHE_S3_USE_SSL: "true"
-      SCCACHE_S3_ENABLE_VIRTUAL_HOST_STYLE: "false"
+      SCCACHE_S3_ENABLE_VIRTUAL_HOST_STYLE: "true"
       SCCACHE_S3_KEY_PREFIX: tether
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -394,7 +394,7 @@ jobs:
           # otherwise concurrent first compiles race the startup and
           # time out ("Timed out waiting for server startup").  The
           # start itself can exceed the client's ~10 s patience on a
-          # loaded runner (9 jobs warming at once against RustFS), so
+          # loaded runner (9 jobs warming at once against Hetzner), so
           # retry — a second call returns fast once the server is up.
           for i in 1 2 3 4 5; do
             sccache --start-server && break
