@@ -67,8 +67,8 @@ inline uint32_t rd32(const uint8_t* p) { return a7c::rd32be(p); }
 
 using a7c::PDU_CMD;
 using a7c::PDU_KA;
-using a7c::PDU_NOTIF;
-using a7c::PDU_RESP;
+using a7c::PDU_NTF;
+using a7c::PDU_RSP;
 using a7c::be16;
 using a7c::be32;
 using a7c::rd16be;
