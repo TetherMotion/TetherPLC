@@ -313,6 +313,7 @@ VAR_OUTPUT
     // nMsgKind manually or treat bMsgNew as "last poll got one")
     bMsgNew : BOOL;
     nMsgKind : UDINT;             // 1=COV-Notification 2=I-Have
+                                  // 3=ConfirmedCOV-Notification
     nMsgProcessId : UDINT;
     nMsgInitiator : UDINT;        // packed (type<<22)|inst
     nMsgMonitored : UDINT;        // packed object id

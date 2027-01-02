@@ -97,8 +97,8 @@ private:
     void drainListener(Listener& l);
     void handleListenerDatagram(Listener& l, const uint8_t* d,
                                 size_t n, const struct sockaddr_in& from);
-    void decodeCovNotify(Listener& l, const uint8_t* p, size_t n,
-                         uint32_t peer_ip);
+    bool decodeCovNotify(Listener& l, const uint8_t* p, size_t n,
+                         uint32_t peer_ip, uint32_t msg_kind);
     void decodeIHave(Listener& l, const uint8_t* p, size_t n,
                      uint32_t peer_ip);
     void queueMsg(Listener& l, const CovMsg& m);

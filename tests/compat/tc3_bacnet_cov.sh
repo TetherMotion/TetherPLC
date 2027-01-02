@@ -5,9 +5,11 @@
 # autonomous BACnet/IP exchange through tether-plc-sim against
 # the real tplc-bacnet transport. tests/compat/
 # bacnet_test_peer.py answers the SubscribeCOV with a Simple-ACK,
-# emits one COV-Notification ~0.4 s later, answers Who-Has with an
-# I-Have, and ACKs the lifetime-0 cancel. The program packs 5
-# checks into %QD0; the last step expects 0x1f. Unicast only
+# emits one COV-Notification ~0.4 s later plus a
+# ConfirmedCOV-Notification (issueConfirmedNotifications was set)
+# and verifies the DUT's Simple-ACK, answers Who-Has with an
+# I-Have, and ACKs the lifetime-0 cancel. The program packs 6
+# checks into %QD0; the last step expects 0x3f. Unicast only
 # (127.0.0.1) — no broadcast probe needed. Runs without --scan:
 # the PLC free-runs at its task period and each step samples the
 # next committed scan.
@@ -50,7 +52,7 @@ sleep 0.3   # let the peer bind 47808 before the first datagram
     for i in $(seq 0 1499); do
         t=$((i * 10000000))
         if [ "$i" -eq 1499 ]; then
-            echo "step $i time=$t in 0=00 expect 0=1f000000"
+            echo "step $i time=$t in 0=00 expect 0=3f000000"
         else
             echo "step $i time=$t in 0=00"
         fi
@@ -63,12 +65,14 @@ IMG=/tplc_tc3baccov_$$; CTL="$WORK/bacnet_cov.ctl"
     --ctl "$CTL" --settle-ms 800 >"$WORK/sim.log" 2>&1
 rc=$?
 if [ $rc -eq 0 ] && grep -q "all matched" "$WORK/sim.log"; then
-    ok "sim replay: listen/cov-sub/notify/who-has/cancel"
+    ok "sim replay: listen/cov-sub/notify/cov-conf/who-has/cancel"
     grep -q "covsub" "$WORK/peer.log" \
         && grep -q "covnotify" "$WORK/peer.log" \
+        && grep -q "covconfnotify" "$WORK/peer.log" \
+        && grep -q "covconfack" "$WORK/peer.log" \
         && grep -q "whohas" "$WORK/peer.log" \
         && grep -q "ihave" "$WORK/peer.log" \
-        && ok "peer saw subscribe/notify/who-has/ihave" \
+        && ok "peer saw subscribe/notify/cov-conf-ack/who-has/ihave" \
         || bad "peer log incomplete"
 else
     bad "sim replay"

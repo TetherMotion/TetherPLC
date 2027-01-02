@@ -11,10 +11,11 @@ END_VAR
 // open an ephemeral-port listener, SubscribeCOV analogInput.1 with
 // issueConfirmed + 600 s lifetime -> Simple-ACK; the peer emits one
 // COV-Notification ~0.4 s later -> MSG_KIND 1 with present-value
-// REAL 21.5; Who-Has 'TETH-PLC' -> I-Have MSG_KIND 2; then a
-// lifetime-0 SubscribeCOV cancels -> Simple-ACK again.
-// bPollMsg is level-held from st=2 on so the rt drains one queued
-// message per scan.
+// REAL 21.5, then a ConfirmedCOV-Notification (the DUT Simple-ACKs
+// it) -> MSG_KIND 3 with REAL 22.5; Who-Has 'TETH-PLC' -> I-Have
+// MSG_KIND 2; then a lifetime-0 SubscribeCOV cancels -> Simple-ACK
+// again.  bPollMsg is level-held from st=2 on so the rt drains one
+// queued message per scan.
 
 nLife := 600;
 IF st = 5 THEN
@@ -53,6 +54,17 @@ ELSIF st = 2 AND cov.nMsgKind = 1 THEN
        cov.nMsgVal[0][2] = 16#00 AND cov.nMsgVal[0][3] = 16#00 AND
        cov.nMsgProcessId <> 0 THEN
         mask := mask + 4;
+    END_IF;
+    st := 8;
+ELSIF st = 8 AND cov.nMsgKind = 3 THEN
+    // ConfirmedCOV-Notification: same monitored analogInput.1,
+    // present-value(85) REAL 22.5 = 41 B4 00 00
+    IF cov.nMsgNVals >= 1 AND cov.nMsgMonitored = 1 AND
+       cov.nMsgValProp[0] = 85 AND cov.nMsgValIdx[0] = 4294967295 AND
+       cov.nMsgValType[0] = 4 AND cov.nMsgValLen[0] = 4 AND
+       cov.nMsgVal[0][0] = 16#41 AND cov.nMsgVal[0][1] = 16#B4 AND
+       cov.nMsgVal[0][2] = 16#00 AND cov.nMsgVal[0][3] = 16#00 THEN
+        mask := mask + 32;
     END_IF;
     st := 3;
     settle := 0;

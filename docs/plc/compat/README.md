@@ -1032,7 +1032,10 @@ library object keeps relocatable `__tplc_pou_*` symbols for it.
   `COV_LIFE` = lifetime seconds, `COV_CONF` =
   issueConfirmedNotifications, lifetime 0 = cancel) and polls
   its Simple-ACK via `SUB_BUSY`/`SUB_DONE`/`SUB_STATUS`/
-  `SUB_HANDLE`. Unconfirmed COV-Notification (svc 2) and I-Have
+  `SUB_HANDLE`. Unconfirmed COV-Notification (svc 2), confirmed
+  COV-Notification (confirmed svc 1 — decoded with the same
+  parameter list and queued as `MSG_KIND` 3, answered with a
+  Simple-ACK or Reject to the sender), and I-Have
   (svc 1) datagrams are decoded into a queue drained by the
   level-held `COVPOLL` input; each pop fills `MSG_*` (kind,
   process id, initiator/monitored packed object ids, time
@@ -1063,16 +1066,16 @@ library object keeps relocatable `__tplc_pou_*` symbols for it.
   Complex-ACK, WriteProperty Simple-ACK, object-name
   characterString, BACnet Error on unknown object, and directed
   unicast Who-Is. `tc3_bacnet_cov` replays 1500 steps through
-  the listener path (`0x1f`): ephemeral-port listen,
-  SubscribeCOV Simple-ACK, COV-Notification decode (REAL
-  present-value), Who-Has → I-Have with object name, and
-  lifetime-0 subscription cancel.
+  the listener path (`0x3f`): ephemeral-port listen,
+  SubscribeCOV Simple-ACK, unconfirmed COV-Notification decode
+  (REAL present-value), ConfirmedCOV-Notification decode +
+  Simple-ACK (REAL 22.5), Who-Has → I-Have with object name,
+  and lifetime-0 subscription cancel.
 - **Honest gaps**:
   - No RPM (ReadPropertyMultiple), no event/alarm services
     (GetEventInformation etc.), no segmentation (max-APDU 1476
-    assumed), no confirmed COV notifications (issueConf is
-    sent but incoming confirmed notifications are not
-    decoded), no router (BBMD/FD) support.
+    assumed; segmented confirmed notifications are not
+    reassembled), no router (BBMD/FD) support.
   - ReadProperty returns only the first application-tagged
     value; multi-value properties and array-element reads beyond
     a single optional index are not exposed.

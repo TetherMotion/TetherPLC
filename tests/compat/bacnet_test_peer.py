@@ -9,6 +9,10 @@ the tc3_bacnet e2e. Binds UDP 47808 and answers:
     device.1234, an UNSIGNED for analogOutput.1, and a BACnet
     Error for instance 9999.
   - WriteProperty (svc 15): Simple-ACK.
+  - SubscribeCOV with issueConfirmedNotifications set: after the
+    unconfirmed COV-Notification also emits a ConfirmedCOV-
+    Notification (confirmed svc 1, own invoke id) and verifies the
+    DUT's Simple-ACK.
 BVLC 0x81 ucast 0x0A / bcast 0x0B, NPDU v1, APDU encodings mirror
 runtime/host/src/BacnetService.cpp (verified against bacpypes3).
 Usage: bacnet_test_peer.py [PORT]"""
@@ -137,8 +141,11 @@ def error_ack(iid, svc):
     return bvll(0x0A, bytes([0x50, iid, svc]) + p)
 
 
-SUBS = {}          # addr -> {"proc": int, "mon": int, "emit_at": float}
+SUBS = {}          # addr -> {"proc": int, "mon": int, "conf": bool,
+                   #         "emit_at": float}
 REAL_215_F = REAL_215
+CONF_INVOKE = [0]  # next invoke id for confirmed COV notifications
+PENDING_ACK = {}   # invoke id -> addr awaiting the DUT's Simple-ACK
 
 
 def cov_notify(addr):
@@ -158,6 +165,31 @@ def cov_notify(addr):
     pkt = bvll(0x0A, bytes([0x10, 2]) + p)
     sock_g.sendto(pkt, addr)
     print(f"covnotify -> {addr} mon={sub['mon']}", flush=True)
+
+
+def cov_notify_conf(addr):
+    """ConfirmedCOVNotification (confirmed svc 1) for the stored
+    subscription — the DUT must answer with a Simple-ACK."""
+    sub = SUBS.get(addr)
+    if not sub:
+        return
+    CONF_INVOKE[0] = (CONF_INVOKE[0] + 1) & 0xFF or 1
+    inv = CONF_INVOKE[0]
+    PENDING_ACK[inv] = addr
+    p = put_ctx(0, _min_be(sub["proc"]))
+    p += put_ctx(1, DEV_OID.to_bytes(4, "big"))
+    p += put_ctx(2, sub["mon"].to_bytes(4, "big"))
+    p += put_ctx(3, _min_be(600))
+    vals = put_ctx(0, _min_be(85))             # present-value
+    vals += b"\x2e"                            # ctx2 open
+    vals += put_app(4, REAL_225)               # REAL 22.5 value
+    vals += b"\x2f"                            # ctx2 close
+    p += b"\x4e" + vals + b"\x4f"              # ctx4 open/close
+    # confirmed request: type 0, unsegmented/1476, invoke, svc 1
+    pkt = bvll(0x0A, bytes([0x00, 0x04, inv, 1]) + p)
+    sock_g.sendto(pkt, addr)
+    print(f"covconfnotify -> {addr} invoke={inv} "
+          f"mon={sub['mon']}", flush=True)
 
 
 def ihave(addr):
@@ -236,6 +268,13 @@ def handle(pkt, addr, sock):
                 ihave(addr)
         return
 
+    if atype == 2:                             # Simple-ACK
+        if len(body) >= 3 and body[2] == 1 \
+                and body[1] in PENDING_ACK:
+            print(f"covconfack <- {PENDING_ACK.pop(body[1])}",
+                  flush=True)
+        return
+
     if atype != 0:                             # only confirmed reqs left
         return
     parsed = parse_confirmed(body)
@@ -246,6 +285,7 @@ def handle(pkt, addr, sock):
     aval = None
     proc = life = None
     mon = None
+    conf = False
     for ctx, num, d in params:
         if ctx and num == 0 and len(d) <= 4:
             if svc == 5:
@@ -257,12 +297,14 @@ def handle(pkt, addr, sock):
                 mon = u32be(d) if len(d) == 4 else mon
             else:
                 propid = u32be(d)
+        elif ctx and num == 2 and svc == 5:
+            conf = bool(d) and d[0] != 0     # issueConfirmedNotifications
         elif ctx and num == 3 and svc == 5:
             life = u32be(d)
         elif not ctx:
             aval = (num, d)
     if svc == 5:                              # SubscribeCOV
-        print(f"covsub proc={proc} mon={mon} life={life} "
+        print(f"covsub proc={proc} mon={mon} life={life} conf={conf} "
               f"from={addr}", flush=True)
         if mon is None:
             sock.sendto(error_ack(iid, svc), addr)
@@ -270,7 +312,7 @@ def handle(pkt, addr, sock):
             SUBS.pop(addr, None)
             sock.sendto(simple_ack(iid, svc), addr)
         else:
-            SUBS[addr] = {"proc": proc or 0, "mon": mon,
+            SUBS[addr] = {"proc": proc or 0, "mon": mon, "conf": conf,
                           "emit_at": __import__("time").time() + 0.4}
             sock.sendto(simple_ack(iid, svc), addr)
     elif svc == 12:                              # ReadProperty
@@ -311,6 +353,8 @@ def main():
                 s["emit_at"] = now + 30.0   # one-shot; re-arm far out
                 try:
                     cov_notify(a)
+                    if s.get("conf"):
+                        cov_notify_conf(a)
                 except Exception as e:
                     print(f"covnotify error: {e}", flush=True)
         try:

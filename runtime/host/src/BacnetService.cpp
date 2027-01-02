@@ -26,6 +26,7 @@ using bac::APDU_UNCONF_REQ;
 using bac::SVC_I_AM;
 using bac::SVC_I_HAVE;
 using bac::SVC_COV_NOTIFY;
+using bac::SVC_COV_NOTIFY_CONF;
 using bac::SVC_SUBSCRIBE_COV;
 using bac::SVC_WHO_IS;
 using bac::SVC_WHO_HAS;
@@ -603,12 +604,15 @@ void BacnetService::queueMsg(Listener& l, const CovMsg& m) {
     l.msgs.push_back(m);
 }
 
-void BacnetService::decodeCovNotify(Listener& l, const uint8_t* p,
-                                    size_t n, uint32_t peer_ip) {
-    /* p = APDU payload after the type octet (unconfirmed svc 2) */
+bool BacnetService::decodeCovNotify(Listener& l, const uint8_t* p,
+                                    size_t n, uint32_t peer_ip,
+                                    uint32_t msg_kind) {
+    /* p = APDU payload after the service octet; Confirmed and
+       Unconfirmed COV-Notification share the parameter list, only
+       the queued kind differs */
     Cur c{p, n, 0};
     CovMsg m;
-    m.kind = TPLC_BACNET_COV_NOTIFY;
+    m.kind = msg_kind;
     m.peer_ip = peer_ip;
     bool ctx;
     uint32_t num;
@@ -695,8 +699,9 @@ void BacnetService::decodeCovNotify(Listener& l, const uint8_t* p,
         }
     }
     flush();
-    if (m.nvals == 0 && field < 4) return;   /* not a cov notify */
+    if (m.nvals == 0 && field < 4) return false;  /* not a cov notify */
     queueMsg(l, m);
+    return true;
 }
 
 void BacnetService::decodeIHave(Listener& l, const uint8_t* p,
@@ -735,6 +740,33 @@ void BacnetService::decodeIHave(Listener& l, const uint8_t* p,
     queueMsg(l, m);
 }
 
+/* reply to a confirmed request on the listener socket: Simple-ACK
+   (0x20 invoke svc) on success, Reject-PDU (0x60 invoke reason)
+   with inconsistentParameters when the parameters do not decode */
+static void sendConfirmAck(int fd, const struct sockaddr_in& to,
+                           uint8_t invoke, uint8_t svc, bool ok) {
+    uint8_t pkt[32];
+    size_t m = 0;
+    pkt[m++] = BVLL_TYPE;
+    pkt[m++] = BVLL_UCAST;
+    size_t loff = m;
+    m += 2;
+    pkt[m++] = NPDU_VER;
+    pkt[m++] = 0x00;
+    pkt[m++] = ok ? 0x20 : 0x60;            /* Simple-ACK / Reject */
+    pkt[m++] = invoke;
+    if (ok) {
+        pkt[m++] = svc;
+    } else {
+        pkt[m++] = 0x02;                    /* inconsistentParameters */
+    }
+    uint16_t L = uint16_t(m);
+    pkt[loff] = uint8_t(L >> 8);
+    pkt[loff + 1] = uint8_t(L);
+    sendto(fd, pkt, m, MSG_DONTWAIT,
+           reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+}
+
 void BacnetService::handleListenerDatagram(Listener& l,
                                            const uint8_t* d, size_t n,
                                            const struct sockaddr_in& from) {
@@ -747,11 +779,28 @@ void BacnetService::handleListenerDatagram(Listener& l,
         uint8_t svc = d[off];
         Cur body{d + off + 1, n - off - 1, 0};
         if (svc == SVC_COV_NOTIFY) {
-            decodeCovNotify(l, body.p, body.n, from.sin_addr.s_addr);
+            decodeCovNotify(l, body.p, body.n, from.sin_addr.s_addr,
+                            TPLC_BACNET_COV_NOTIFY);
         } else if (svc == SVC_I_HAVE) {
             decodeIHave(l, body.p, body.n, from.sin_addr.s_addr);
         }
         return;
+    }
+    if (atype == 0) {            /* confirmed request: notification? */
+        /* unsegmented only: [maxseg/maxresp][invoke][svc][params];
+           segmented confirmed requests wait for the segmentation
+           tranche */
+        if ((b0 & 0x08) || off + 2 >= n) return;
+        uint8_t invoke = d[off + 1];
+        uint8_t svc = d[off + 2];
+        if (svc == SVC_COV_NOTIFY_CONF) {
+            Cur body{d + off + 3, n - off - 3, 0};
+            bool ok = decodeCovNotify(l, body.p, body.n,
+                                      from.sin_addr.s_addr,
+                                      TPLC_BACNET_COV_NOTIFY_CONF);
+            sendConfirmAck(l.fd, from, invoke, svc, ok);
+        }
+        return;                 /* other confirmed services: not ours */
     }
     /* confirmed response APDUs: [type][invoke][service]... —
        match pending subscriptions by invoke id */

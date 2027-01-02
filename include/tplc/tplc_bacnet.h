@@ -61,6 +61,7 @@ extern "C" {
 /* listener-side message kinds (TplcBacnetCovMsg.kind) */
 #define TPLC_BACNET_COV_NOTIFY    1u /* UnconfirmedCOVNotification     */
 #define TPLC_BACNET_COV_IHAVE     2u /* I-Have reply to Who-Has        */
+#define TPLC_BACNET_COV_NOTIFY_CONF 3u /* ConfirmedCOVNotification    */
 
 /* poll status (resp->status) */
 #define TPLC_BACNET_ST_PENDING   0 /* still waiting for a response  */
@@ -137,8 +138,10 @@ typedef uint32_t TplcBacnetHandle;
    A listener handle owns a persistent nonblocking UDP socket.
    SubscribeCOV requests are sent FROM that socket so devices
    learn where to push notifications; unconfirmed traffic
-   (COV-Notification, I-Have) arriving on it is decoded into a
-   queue drained by bac_cov_poll. */
+   (COV-Notification, I-Have) and confirmed COV-Notification
+   requests arriving on it are decoded into a queue drained by
+   bac_cov_poll — confirmed notifications are acknowledged with a
+   Simple-ACK (or Reject) back to the sender. */
 
 typedef struct TplcBacnetCovVal {
     uint32_t prop_id;       /* BACnet property identifier          */
@@ -151,7 +154,8 @@ typedef struct TplcBacnetCovVal {
 
 typedef struct TplcBacnetCovMsg {
     uint32_t struct_size;   /* sizeof(TplcBacnetCovMsg) on input     */
-    uint32_t kind;          /* TPLC_BACNET_COV_NOTIFY / _IHAVE       */
+    uint32_t kind;          /* TPLC_BACNET_COV_NOTIFY / _IHAVE /
+                               _COV_NOTIFY_CONF                 */
     uint32_t process_id;    /* subscriberProcessIdentifier echo      */
     uint32_t initiator;     /* packed (type<<22)|inst: device for
                                IHAVE, monitored device for NOTIFY    */
