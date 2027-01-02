@@ -650,7 +650,7 @@ library object keeps relocatable `__tplc_pou_*` symbols for it.
 | C0 | Library package format | done (`f912616`) |
 | C1 | T0 core | tranches 1+2 done: Tc2_Math (8/8), Tc2_Standard W* (9/9) + L* timers (3/3), Tc2_Utilities BCD pair + FB_EnumStringNumbers |
 | C2 | T1 services I | `tplc-net` done (FB_Socket + POSIX sockets + Tc2_TcpIp, loopback e2e); `tplc-serial` done (FB_Serial + termios + Tc2_SerialCom, pty e2e); `tplc-ads` done (FB_Ads + AMS/TCP ADS client + Tc2_System ADS FBs, wire-protocol e2e) |
-| C3 | T1 services II | `tplc-rtmon` done (FB_RtMon + Tc3_RealtimeMonitoring, in-process e2e); Tc3_DynamicMemory blocked (needs PVOID/REFERENCE TO PVOID); Tc3_Module blocked (TwinCAT COM object model); Tc3_JsonXml blocked (METHOD/interface/POINTER/REFERENCE/HRESULT pervade all 8 FBs); Tc3_EventLogger blocked (I_Tc* interfaces, methods, HRESULT, GUID type) |
+| C3 | T1 services II | `tplc-rtmon` done (FB_RtMon + Tc3_RealtimeMonitoring, in-process e2e); `tplc-dynmem` done (bounded arena + FB_DynMem + Tc3_DynamicMemory wrappers, tc3_dynmem_io 0x01ff); `tplc-eventlog` done (128-entry journal + FB_EventLog + Tc3_EventLogger subset, tc3_eventlog_io 0x7f); Tc3_JsonXml done (pure-ST JSON/XML codec subset, tc3_jsonxml_io 0x03ff); Tc3_Module still blocked (TwinCAT COM object model — issue #12) |
 | C4 | Connectivity wave 1 | `tplc-modbus` done (Tc2_ModbusSrv 20/20 TCP+UDP + Tc2_ModbusRTU V2-master subset, pty e2e); `tplc-sacn` done (Tc3_sACN source/receiver + pure-IEC helpers, multicast e2e); `tplc-bacnet` done (BACnet/IP Who-Is/I-Am, Read/WriteProperty, ABI v2 listener: SubscribeCOV + COV notifications + Who-Has/I-Have + wrappers, UDP e2e); `tplc-pjlink` done (PJLink TCP client + auth + wrappers, TCP e2e); `tplc-s7` done (S7comm RFC1006 client + session/io FBs + wrappers, TCP e2e); `tplc-ftp` done (FTP PASV client + conn/cmd/xfer FBs + wrappers, TCP e2e); `tplc-smtp` + GSM AT SMS done (RFC 5321 client + AUTH LOGIN, AT state machine over tplc-serial, pty/TCP e2e); `tplc-iec870` done (IEC 60870-5-104 client + conn/tx/rx FBs + pure helpers, TCP e2e). C4 complete |
 | C5 | Motion core | `tplc-motion` backend done (simulated CiA402/DS402 axis pool + `FB_MotionAxis` builtin); Tether-IO-backed backend done (`MotionIoService` maps object ops to `mc.<slave>.<index>` params on `tether_io_motion_server`/`SimulatedCiA402Drive`, deterministic via `mc.time` + `--clock sim`, in-process fallback retained); `compat/tc2/tc2_mc2.st` axis-management + command wrappers done (MC_Power/MC_Reset/MC_SetPosition abs+rel/MC_Read* plus MC_MoveAbsolute/Relative/Modulo/Velocity/MC_Stop/MC_Halt/MC_Home/MC_Jog/MC_SetOverride/MC_Read|WriteParameter(+Bool), an 8-state PLCopen operating state, and coupling/probe blocks (MC_TouchProbe cycle-level latch + MC_AbortTrigger via drive object 0x2001, MC_GearIn velocity-ratio coupling, MC_GearOut; e2e on both backends); **Tc3_McCoordinatedMotion group admin done**: `tplc-mcgroup` service + `FB_McGroup` builtin + `compat/tc3/tc3_mcgroup.st` (14 of 36 TF5410 APIs: membership, enable/disable/reset, status/error readback, override, setpoint source, coordinate transform, `MC_GroupStop`/`MC_GroupHalt` per-axis stop over the membership snapshot; e2e `tc3_mcgroup` mask `0xfff`, `tc3_mcgroup_stop{,_io}` mask `0x3f`); **Tc3_McCoordinatedMotion linear/dwell paths done**: `compat/tc3/tc3_mcpath.st` (`MC_MoveLinearAbsolutePreparation`/`MC_MoveDirectPreparation`/`MC_DwellTimePreparation`/`MC_MovePath` over `tplc-path` + `FB_Path`, CSP 0x607A streaming to group members, e2e `tc3_mcpath{,_io}` mask `0x3f`); **Tc3_Mc3Ptp done**: `compat/tc3/tc3_mc3ptp.st` (8 APIs: torque read, hw-param r/w, wait-for-stable, error inject via 0x200D sim-ext, 3 accepted no-ops; e2e `tc3_mc3ptp{,_io}` mask `0x1ff`); exact hardware-latch touch-probe pending; **Tc3_Mc3Camming phasing + cam-table set done**: `compat/tc3/tc3_mc3cam.st` (`MC_PhasingAbsolute`/`MC_PhasingRelative`/`MC_GearInPos`/`MC_HaltPhasing` finite convergence commands, e2e `tc3_mc3cam{,_io}` mask `0x3f`; `FB_CamTable` + `MC_CamTableSelect`/`MC_CamIn`/`MC_CamAdd`/`MC_CamExchange`/`MC_CamRemove`/`MC_CamScaling`/`MC_ReadCamInfo` over the `tplc-cam` service, one binding per slave, e2e `tc3_mc3camtbl{,_io}` mask `0xff`); `compat/tc3/tc3_nccam.st` single-table cam coupling done (e2e `tc3_nccam{,_io}`) |
 | C6 | NC interpolation | `compat/tc2/tc2_nci.st` interpolation core done (`FB_NciLine` coordinated 3-axis linear CSP move, `F_NciSqrt`, `FB_NciEStop`, e2e on both backends); **Tether-owned G-code channel done**: `tether_io_motion_server` compiles program text/files with `GCode::PlanningSegmentBuilder`, builds a `MotionPlanner::MotionPlan` (corner blending, jerk-limited profile, linear/arc/dwell), and streams CSP `0x607A` setpoints to slaves 0-2 on the `mc.time` clock — PLC side is the `tplc-nci` service + `FB_NciChan` builtin + `FB_ItpLoadText`/`ItpLoadProg`/`ItpStartStop`/`ItpReset`/`ItpEStop`/`ItpStatus`/`ItpFiFoWrite`/`ItpConfirmHsk`/`ItpWriteRParam`/`ItpReadRParam`/`ItpZeroShift` wrappers (e2e `tc2_nci_gcode_io` mask `0x7fffff`: FIFO queue + run-from-idle + chained blocks, R-param roundtrip, zero-shift, M8 pause→confirm→resume); **Tc2_NcFifoAxes done**: `tplc-fifo` service + `FB_Fifo` builtin + `compat/tc2/tc2_ncfifoaxes.st` FiFo* wrappers over `fifo.*` params (numeric LREAL setpoint streaming, e2e `tc2_ncfifoaxes{,_io}`); **Tc2_NcKinematicTransformation done**: `tplc-kin` service + `FB_Kin` builtin + `compat/tc2/tc2_nckin.st` over `kin.*` params and the shared Tether `ForwardKinematics` engine (forward + position IK, e2e `tc2_nckin{,_io}`); cyclic-channel offsets pending |
@@ -820,31 +820,31 @@ library object keeps relocatable `__tplc_pou_*` symbols for it.
     code, not a real COM HRESULT.
   - Marks are consumed in-process only; there is no realtime-monitor
     server, trace export, or marker-group naming.
-- **Blocked siblings**: `Tc3_DynamicMemory` needs `PVOID` /
-  `REFERENCE TO PVOID` (no pointer type in the language — same blocker
-  as the Tc2_Utilities heap/buffer FBs). `Tc3_Module` is the TwinCAT
-  COM-like object model (`ITcUnknown`, `Fw_ObjMgr_*`, interface
-  pointers) — not expressible without an object/interface runtime.
-- **Tc3_JsonXml blocked**: all 8 FBs are unusable in the current
-  dialect — `FB_JsonDomParser`/`FB_JsonDynDomParser` are ~150
-  `METHOD`s over opaque `SJsonValue` handles with `REFERENCE TO BOOL`
-  exec params; `FB_JsonSaxReader` needs the `ITcJsonSaxHandler`
-  interface; `FB_JsonSaxWriter`/`FB_JsonSaxPrettyWriter` take
-  `POINTER TO BYTE`; `FB_JsonReadWriteDataType` needs symbol-address
-  introspection; `FB_XmlDomParser` shares the DOM/method model;
-  `FB_JwtEncode` is an `ITcJsonSaxHandler` implementation. A faithful
-  port needs METHOD syntax, interface types, and pointers — a
-  JSON "subset" would be a new API, not TwinCAT compatibility.
-- **Tc3_EventLogger blocked**: the core is an object model —
-  `FB_TcEventBase`/`FB_TcEvent`/`FB_TcAlarm`/`FB_TcMessage` expose
-  `I_TcEventBase`/`I_TcArguments`/`I_TcMessage`/`I_TcSourceInfo`
-  interface properties and METHODs returning `HRESULT`; the remote
-  listener needs ADS device notifications (not implemented in
-  `tplc-ads`). The only plain functions, the four
-  `*TcEventEntry*`/`AdsErr` converters, lack documented mapping
-  semantics in the manual (which GUID/event-ID/severity each ADS
-  error produces is unspecified) and `TcEventEntry` needs a `GUID`
-  type the dialect does not have.
+- **Shipped siblings**: `Tc3_DynamicMemory` landed as the
+  `tplc-dynmem` bounded arena (64 blocks / 64 KiB max / 1 MiB,
+  integer handles + `FB_DynMem_Access` byte I/O — no PVOID needed);
+  METHOD-style calls are edge-triggered `nCmd` inputs. `Tc3_Module`
+  remains blocked — the TwinCAT COM-like object model (`ITcUnknown`,
+  `Fw_ObjMgr_*`, interface pointers, `POINTER TO PVOID` parameters)
+  has no flattened equivalent (issue #12).
+- **Tc3_JsonXml done (subset)**: shipped as a pure-ST codec —
+  `FB_JsonSaxWriter`/`FB_JsonSaxReader` (+ `FB_JsonWriter`/
+  `FB_JsonReader` aliases), `FB_JsonSaxPrettyWriter`/
+  `FB_JsonPrettyWriter`, `FB_XmlDomParser`/`FB_XmlDom`, and
+  `FB_JsonDomParser`/`FB_JsonDom` (fixed-table DOMs). Not ported:
+  `FB_JsonDynDomParser` (heap DOM over `SJsonValue` handles),
+  `ITcJsonSaxHandler` interface impls (`FB_JsonSaxReader` handler
+  side, `FB_JwtEncode`), `POINTER TO BYTE` writer params,
+  `FB_JsonReadWriteDataType` symbol introspection — those need
+  METHOD/interface/pointer semantics the dialect lacks.
+- **Tc3_EventLogger done (subset)**: `FB_TcEvent`/`FB_TcMessage`/
+  `FB_TcAlarm`/`FB_TcEventQuery`/`FB_TcEventBase` map onto the
+  `tplc-eventlog` 128-entry journal (raise/clear/confirm lifecycle,
+  severity, dropped counter). METHODs are edge-triggered `nCmd`
+  inputs, event classes are UDINT ids (no GUID), and the async
+  text-request / `FB_TcRemoteEventLogger` ADS-notification families
+  are documented reductions — the remote listener needs ADS device
+  notifications not implemented in `tplc-ads`.
 
 ### C4 coverage notes (tplc-modbus / Tc2_ModbusSrv + Tc2_ModbusRTU)
 
@@ -970,7 +970,7 @@ library object keeps relocatable `__tplc_pou_*` symbols for it.
   `F_UNIVERSE_TO_MulticastAdr`, `FB_UINT_TO_HighLowArr`). The
   `I_sAcnCommunicator`/`I_sAcnSource`/`I_sAcnReceiver` interface
   methods and the five interface-callback FBs remain unimplemented
-  (same blocker class as Tc3_EventLogger).
+  (same documented-reduction class as the Tc3_EventLogger port).
 - **Verified**: `tc3_sacn` ctest builds the library and a
   consumer program, then replays 600 free-running sim steps
   against `tests/compat/sacn_test_peer.py` — a python E1.31 peer
