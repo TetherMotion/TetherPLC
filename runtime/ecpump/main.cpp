@@ -55,7 +55,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -181,6 +183,133 @@ struct PumpStateWriter {
     }
 };
 
+/* ---- VoE mailbox transport ---------------------------------------------- */
+
+/* PumpVoeTransport — vendor-specific mailbox (VoE, MbxHeader type
+   nibble 0x0F) over the master's register R/W.  Mailbox frames are
+   APWR/APRD to the SM data areas with a 6-byte MbxHeader {u16 len,
+   u16 addr, u8 prio, u8 type|cnt}; the VoE PDU payload is
+   {u32 vendorId, u16 vendorType, u8 flags, u8 reserved} + opaque
+   vendor data.  SM0 status @0x0805 gates writes (mailbox-out not
+   full), SM1 @0x080D gates reads (mailbox-in full); an AL_STATUS
+   read nudges the slave's PDI like SDOMailboxIO does. */
+class PumpVoeTransport {
+public:
+    explicit PumpVoeTransport(EtherCAT::Master& m) : m_(m) {}
+
+    /* One VoE request/response round-trip.  req/res are the opaque
+       payloads AFTER the 8-byte VoE header — this transport builds
+       and strips the header itself.  Returns 0 on a well-formed reply
+       whose vendorType echoes the request, else a stage code:
+       1=no mailbox SMs, 2=frame too big, 3=SM0 busy, 4=write failed,
+       5=SM1 timeout, 6=bad reply. */
+    uint32_t transact(uint16_t slavePos, uint32_t vendorId, uint16_t vtype,
+                      const uint8_t* req, size_t reqLen,
+                      uint8_t* res, size_t resCap, size_t* resLen,
+                      uint32_t timeoutMs = 2000, size_t smBytes = 128) {
+        EtherCAT::SlaveAddress addr(slavePos);
+        /* SM0/SM1 physical addresses come from the ESC sync-manager
+           registers — the bring-up path programs them from SII, so
+           hardcoding 0x1000/0x1080 would break on slaves with other
+           layouts.  The SM length field is not reliable on all ESC
+           images, so the caller passes the SII mailbox size as the
+           capacity hint instead. */
+        uint8_t sm0[2] = {}, sm1[2] = {};
+        if (!m_.readRegister(addr, 0x0800, sm0, sizeof sm0, 200) ||
+            !m_.readRegister(addr, 0x0808, sm1, sizeof sm1, 200))
+            return 6;
+        const uint16_t wrAddr = uint16_t(sm0[0]) | (uint16_t(sm0[1]) << 8);
+        const uint16_t rdAddr = uint16_t(sm1[0]) | (uint16_t(sm1[1]) << 8);
+        if (wrAddr == 0 || rdAddr == 0) return 1;   /* no mailbox SMs */
+        if (smBytes < 32) return 1;
+        /* MbxHeader(6) + VoE header(8) leave smBytes-14 for vendor data;
+           the staged params cap at kMaxPayload anyway. */
+        if (reqLen + 14 > smBytes || reqLen > kMaxPayload) return 2;
+        if (!waitSm(addr, 0x0805, false, timeoutMs)) return 3;
+        const uint8_t c = uint8_t(mbxCnt_++ & 7);
+        uint8_t buf[288];
+        const uint16_t pduLen = uint16_t(8 + reqLen);
+        const uint16_t ml = pduLen;   /* MbxHeader len = PDU length */
+        buf[0] = uint8_t(ml); buf[1] = uint8_t(ml >> 8);
+        buf[2] = 0x00; buf[3] = 0x10; /* addr 0x1000 */
+        buf[4] = 0;
+        buf[5] = uint8_t(((c & 7) << 4) | 0x0F);
+        /* VoE header (LE, matches slave-side memcpy layout) */
+        buf[6]  = uint8_t(vendorId);
+        buf[7]  = uint8_t(vendorId >> 8);
+        buf[8]  = uint8_t(vendorId >> 16);
+        buf[9]  = uint8_t(vendorId >> 24);
+        buf[10] = uint8_t(vtype);
+        buf[11] = uint8_t(vtype >> 8);
+        buf[12] = 0;                  /* flags */
+        buf[13] = 0;                  /* reserved */
+        if (reqLen) std::memcpy(buf + 14, req, reqLen);
+        if (!m_.writeRegister(addr, wrAddr, buf,
+                              uint16_t(6 + pduLen), 500))
+            return 4;
+        /* SM1 read: poll for mailbox-in full, then read the full SM
+           (the slave clears SM1-full only for reads fully contained
+           in the SM range). */
+        if (!waitSm(addr, 0x080D, true, timeoutMs)) return 5;
+        uint8_t rb[288];
+        const uint16_t rdLen = uint16_t(std::min<size_t>(smBytes, sizeof rb));
+        if (!m_.readRegister(addr, rdAddr, rb, rdLen,
+                             timeoutMs ? timeoutMs : 1000))
+            return 6;
+        if ((rb[5] & 0x0F) != 0x0F) return 6;
+        const size_t pay = std::min<size_t>(
+            size_t(uint16_t(rb[0]) | (uint16_t(rb[1]) << 8)),
+            size_t(rdLen) - 6);
+        if (pay < 8) return 6;        /* need at least the VoE header */
+        const uint8_t* p = rb + 6;
+        /* VoE header: vendorId u32 @0, vendorType u16 @4, flags @6,
+           reserved @7 — payload follows at +8 */
+        if ((uint16_t(p[4]) | (uint16_t(p[5]) << 8)) != vtype)
+            return 6;                 /* vendorType echo mismatch */
+        const size_t n = std::min(pay - 8, resCap);
+        if (n) std::memcpy(res, p + 8, n);
+        *resLen = n;
+        return 0;
+    }
+
+    static constexpr size_t kMaxPayload = 114; /* 128 - 6 - 8 */
+
+private:
+    /* poll an SM status register until the mailbox-full bit reaches
+       the wanted state; wantFull=true waits for SM1 full (read side),
+       false waits for SM0 drained (write side). */
+    bool waitSm(EtherCAT::SlaveAddress addr, uint16_t smStatusAddr,
+                bool wantFull, uint32_t timeoutMs) {
+        const auto deadline = std::chrono::steady_clock::now() +
+            std::chrono::milliseconds(timeoutMs);
+        for (;;) {
+            uint16_t al = 0;
+            m_.readRegister(addr, 0x0130, al, 100);   /* PDI nudge */
+            uint8_t st = 0;
+            if (m_.readRegister(addr, smStatusAddr, st, 100) &&
+                ((st & 0x08) != 0) == wantFull)
+                return true;
+            if (std::chrono::steady_clock::now() > deadline)
+                return false;
+            std::this_thread::sleep_for(
+                std::chrono::milliseconds(5));
+        }
+    }
+
+    EtherCAT::Master& m_;
+    uint8_t mbxCnt_ = 0;
+};
+
+/* ec.voe.slave accepts the chain index (0..N-1) or a real station
+   address (Slave::adp()) — same contract as ec.coediag.slave. */
+uint32_t voeChainIndex(EtherCAT::Master& m, uint16_t sel) {
+    const uint16_t n = m.getDiscoveredSlaveCount();
+    if (sel < n) return sel;
+    for (uint16_t i = 0; i < n; ++i)
+        if (m.slave(i).adp() == sel) return i;
+    return n;   /* out of range — callers treat as no slave */
+}
+
 /* ---- Tether IO surface (master-side PDO views) --------------------------- */
 
 struct IoSchemas {
@@ -208,6 +337,11 @@ struct IoSchemas {
 struct PendingSignal {
     SignalEntry signal;
     SchemaRef    ref;
+};
+
+struct PendingParam {
+    ParamEntry param;
+    SchemaRef  ref;
 };
 
 /* ---- discovery artifacts (.topology v2 + .bus) ------------------------- */
@@ -1016,6 +1150,232 @@ int main(int argc, char** argv) {
                });
     }
 
+    /* ---- ec.voe.* — vendor-specific mailbox transact ---------------
+       One blocking request/response per ec.voe.op write: the pump
+       wraps the staged payload in the 8-byte VoE header (vendorId
+       from the discovered slave, vendorType from ec.voe.vtype),
+       sends it as a MbxHeader type-0x0F frame to SM0, and reads the
+       SM1 reply.  ec.voe.res returns the response payload after the
+       VoE header.  The exchange runs on the IO session thread —
+       mailbox round-trips are register R/W, not cyclic FMMU traffic. */
+    struct VoeSt {
+        std::mutex mu;
+        uint16_t   slave = 0;
+        uint16_t   vtype = 0;
+        std::vector<uint8_t> up;              /* staged request   */
+        std::vector<uint8_t> down;            /* last response    */
+        uint8_t    op = 0, result = 0;
+        uint32_t   code = 0, xfer = 0;
+        char       info[64] = {};
+    };
+    VoeSt voeSt;
+    std::unique_ptr<PumpVoeTransport> voeTransport;
+    /* the op writeFn is stored in the param table and invoked on the
+       IO session thread long after this scope exits — the exchange
+       callable must live at function scope too (a block-local lambda
+       would dangle). */
+    std::function<bool(std::vector<uint8_t>&, uint32_t&)> voeExchange;
+    std::vector<PendingParam> pendingParams;
+    uint8_t voeParamIdx = 0;
+    auto addEcParam = [&](const char* name, const char* group,
+                          const char* desc, ValueType vt,
+                          ReadFn rd, WriteFn wr,
+                          VarReadFn vr = nullptr,
+                          uint16_t maxSz = 0,
+                          VarWriteFn vw = nullptr) {
+        PendingParam e;
+        e.param.id = nextId++;
+        e.param.name = name;
+        e.param.description = desc;
+        e.param.group = group;
+        e.param.valueType = vt;
+        e.param.readFn = rd;
+        e.param.writeFn = wr;
+        e.param.varReadFn = vr;
+        e.param.varWriteFn = vw;
+        e.param.maxValueSize = maxSz;
+        /* variable-length Binary params carry no schema — an empty
+           SchemaRef key makes the session skip catalog validation. */
+        if (vt != ValueType::Binary)
+            e.ref = ioSchemas.addScalar(0xFE, 5, voeParamIdx, vt, name);
+        ++voeParamIdx;
+        pendingParams.push_back(std::move(e));
+    };
+
+    if (ioPort != 0) {
+        voeTransport = std::make_unique<PumpVoeTransport>(fm.master());
+
+        /* runs the blocking mailbox round-trip; caller must NOT hold
+           voeSt.mu (the exchange can take seconds on a dead slave) */
+        voeExchange = [&](std::vector<uint8_t>& resp,
+                          uint32_t& errCode) -> bool {
+            uint16_t sel = 0, vtype = 0;
+            std::vector<uint8_t> req;
+            {
+                std::lock_guard<std::mutex> lk(voeSt.mu);
+                sel = voeSt.slave; vtype = voeSt.vtype;
+                req = voeSt.up;
+            }
+            errCode = 0;
+            const uint32_t idx = voeChainIndex(fm.master(), sel);
+            if (idx >= fm.master().getDiscoveredSlaveCount() ||
+                !voeTransport) {
+                errCode = 0xFF01;
+                return false;
+            }
+            if (req.size() > PumpVoeTransport::kMaxPayload) {
+                errCode = 0x100E;   /* too big */
+                return false;
+            }
+            /* vendorId: the slave's discovered vendor, 0 = wildcard
+               (the slave-side VoEHandler accepts either). */
+            uint32_t vendorId = 0;
+            if (idx < discovered.size() && discovered[idx].vendor_id)
+                vendorId = *discovered[idx].vendor_id;
+            uint8_t buf[PumpVoeTransport::kMaxPayload];
+            size_t rlen = 0;
+            /* mailbox capacity from the slave's SII config (std_rx is
+               the M->S SM0, std_tx the S->M SM1); 128 is the common
+               Beckhoff default when SII data is absent. */
+            size_t smBytes = 128;
+            if (idx < discovered.size() && discovered[idx].mailbox_config) {
+                const auto& mc = *discovered[idx].mailbox_config;
+                const size_t rx = mc.std_rx_size, tx = mc.std_tx_size;
+                if (rx && tx) smBytes = std::min(rx, tx);
+            }
+            /* keep the whole exchange well under the IO client's
+               2 s request timeout (two waitSm phases + register R/W);
+               transact's stage code becomes ec.voe.code on failure */
+            const uint32_t stage = voeTransport->transact(
+                uint16_t(idx), vendorId, vtype,
+                req.data(), req.size(),
+                buf, sizeof buf, &rlen, 800, smBytes);
+            if (stage != 0) {
+                errCode = stage;
+                return false;
+            }
+            resp.assign(buf, buf + rlen);
+            return true;
+        };
+
+        addEcParam("ec.voe.slave", "ec.voe",
+                   "VoE target slave (chain index or station address)",
+                   ValueType::U16,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(voeSt.mu);
+                       std::memcpy(dst, &voeSt.slave, 2);
+                   },
+                   [&](const void* src) {
+                       std::lock_guard<std::mutex> lk(voeSt.mu);
+                       std::memcpy(&voeSt.slave, src, 2);
+                   });
+        addEcParam("ec.voe.vtype", "ec.voe",
+                   "VoE vendorType sub-code (e.g. 0x0001 echo, "
+                   "0x0002 device info on the emulated fleet)",
+                   ValueType::U16,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(voeSt.mu);
+                       std::memcpy(dst, &voeSt.vtype, 2);
+                   },
+                   [&](const void* src) {
+                       std::lock_guard<std::mutex> lk(voeSt.mu);
+                       std::memcpy(&voeSt.vtype, src, 2);
+                   });
+        addEcParam("ec.voe.req", "ec.voe",
+                   "VoE request payload after the 8-byte VoE header "
+                   "(max 114 bytes)",
+                   ValueType::Binary, nullptr, nullptr,
+                   [&](void* dst, size_t maxLen) -> size_t {
+                       std::lock_guard<std::mutex> lk(voeSt.mu);
+                       /* echo the staged request back for diagnostics */
+                       const size_t n = voeSt.up.size();
+                       if (n > maxLen) return 0;
+                       if (n) std::memcpy(dst, voeSt.up.data(), n);
+                       return n;
+                   }, PumpVoeTransport::kMaxPayload,
+                   [&](const void* src, size_t len) {
+                       std::lock_guard<std::mutex> lk(voeSt.mu);
+                       const size_t n =
+                           len > PumpVoeTransport::kMaxPayload
+                               ? PumpVoeTransport::kMaxPayload : len;
+                       voeSt.up.assign(
+                           static_cast<const uint8_t*>(src),
+                           static_cast<const uint8_t*>(src) + n);
+                   });
+        addEcParam("ec.voe.op", "ec.voe",
+                   "Trigger VoE exchange: write 1 to run one "
+                   "request/response (blocking)",
+                   ValueType::U8,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(voeSt.mu);
+                       std::memcpy(dst, &voeSt.op, 1);
+                   },
+                   [&](const void* src) {
+                       uint8_t op = 0;
+                       std::memcpy(&op, src, 1);
+                       if (op != 1) return;
+                       std::vector<uint8_t> resp;
+                       uint32_t errCode = 0;
+                       const bool ok = voeExchange(resp, errCode);
+                       std::lock_guard<std::mutex> lk(voeSt.mu);
+                       voeSt.op = op;
+                       voeSt.result = ok ? 1 : 2;
+                       voeSt.code = errCode;
+                       voeSt.xfer = ok ? uint32_t(resp.size()) : 0;
+                       if (ok) voeSt.down = std::move(resp);
+                       std::memset(voeSt.info, 0,
+                                   sizeof voeSt.info);
+                       if (!ok)
+                           std::snprintf(voeSt.info,
+                               sizeof voeSt.info,
+                               "VoE exchange failed (code %u)",
+                               unsigned(errCode));
+                   });
+        addEcParam("ec.voe.result", "ec.voe",
+                   "VoE result: 0=idle 1=ok 2=fail",
+                   ValueType::U8,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(voeSt.mu);
+                       std::memcpy(dst, &voeSt.result, 1);
+                   }, nullptr);
+        addEcParam("ec.voe.code", "ec.voe",
+                   "VoE error code of the last exchange",
+                   ValueType::U32,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(voeSt.mu);
+                       std::memcpy(dst, &voeSt.code, 4);
+                   }, nullptr);
+        addEcParam("ec.voe.xfer", "ec.voe",
+                   "Response payload bytes of the last exchange",
+                   ValueType::U32,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(voeSt.mu);
+                       std::memcpy(dst, &voeSt.xfer, 4);
+                   }, nullptr);
+        addEcParam("ec.voe.res", "ec.voe",
+                   "VoE response payload after the 8-byte VoE header "
+                   "(max 114 bytes)",
+                   ValueType::Binary, nullptr, nullptr,
+                   [&](void* dst, size_t maxLen) -> size_t {
+                       std::lock_guard<std::mutex> lk(voeSt.mu);
+                       const size_t n = voeSt.down.size();
+                       if (n > maxLen) return 0;
+                       if (n) std::memcpy(dst, voeSt.down.data(), n);
+                       return n;
+                   }, PumpVoeTransport::kMaxPayload, nullptr);
+        addEcParam("ec.voe.info", "ec.voe",
+                   "VoE error text (NUL-terminated)",
+                   ValueType::Binary, nullptr, nullptr,
+                   [&](void* dst, size_t maxLen) -> size_t {
+                       std::lock_guard<std::mutex> lk(voeSt.mu);
+                       const size_t n = strnlen(voeSt.info,
+                                                sizeof voeSt.info);
+                       if (n > maxLen) return 0;
+                       std::memcpy(dst, voeSt.info, n);
+                       return n;
+                   }, 64, nullptr);
+    }
+
     // catalog/registry/ioSchemas must outlive the server — declare at
     // function scope like beckhoff_slave_chain does.
     SchemaCatalog catalog;
@@ -1046,12 +1406,33 @@ int main(int argc, char** argv) {
                 return 1;
             }
         }
+        for (auto& e : pendingParams) {
+            if (e.ref.key != SchemaKey{}) {
+                const auto slot = catalog.slotFor(e.ref);
+                if (!slot) {
+                    TETHER_LOGE(TAG,
+                        "IO slot resolve failed for an ec.* param — "
+                        "pump-internal inconsistency, please report");
+                    return 1;
+                }
+                e.param.schema = e.ref;
+                e.param.schemaSlot = *slot;
+            }
+            if (!registry.addParam(e.param)) {
+                TETHER_LOGE(TAG,
+                    "IO param registration failed — pump-internal "
+                    "inconsistency, please report");
+                return 1;
+            }
+        }
         ServerConfig ioCfg;
         ioCfg.framing = Framing::Slip;
         ioCfg.timestampFn = nowUs;
         ioCfg.logFn = pumpLog;
         ioCfg.schemaCatalog = &catalog;
-        ioCfg.maxClients = 4;
+        /* each TPLC_EC_IO host service holds its own connection
+           (ecsync/ecdiag/voe/…), so leave headroom */
+        ioCfg.maxClients = 16;
         ioServer = std::make_unique<Server>(
             registry, std::make_unique<TcpTransportServer>(ioPort, ioBind),
             ioCfg);

@@ -330,6 +330,12 @@ void* HostServices::getService(const char* name, uint32_t len) {
             return const_cast<TplcSoeService*>(&soe_.table());
         return nullptr;
     }
+    if (len == 10 && memcmp(name, "tplc-ecvoe", 10) == 0) {
+        /* EtherCAT VoE vendor mailbox: only when ec.voe.* live. */
+        if (voe_.active())
+            return const_cast<TplcEcVoeService*>(&voe_.table());
+        return nullptr;
+    }
     if (len == 8 && memcmp(name, "tplc-sym", 8) == 0) {
         /* By-name symbol access (Tc2_DataExchange). */
         return const_cast<TplcSymService*>(&sym_.table());

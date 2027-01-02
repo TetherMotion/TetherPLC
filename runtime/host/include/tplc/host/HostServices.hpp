@@ -53,6 +53,7 @@
 #include <tplc/host/S7Service.hpp>
 #include <tplc/host/S5Service.hpp>
 #include <tplc/host/SoeService.hpp>
+#include <tplc/host/VoeService.hpp>
 #include <tplc/host/SmtpService.hpp>
 #include <tplc/host/SerialService.hpp>
 #include <tplc/host/SymService.hpp>
@@ -185,6 +186,8 @@ private:
     ProfinetService profinet_;
     /* EtherCAT SoE mailbox over Tether IO ec.soe.* params. */
     SoeService   soe_;
+    /* EtherCAT VoE vendor mailbox over Tether IO ec.voe.* params. */
+    VoeService   voe_;
     /* OCPP-J client (WebSocket + JSON-RPC); always available. */
     OcppService   ocpp_;
     /* AES70/OCA audio-control client; always available. */

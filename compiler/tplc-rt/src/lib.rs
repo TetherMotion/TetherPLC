@@ -230,6 +230,7 @@ mod soe;
 mod std_fb;
 mod sym;
 mod ua_client;
+mod voe;
 mod xml_srv;
 
 #[allow(unused_imports)]
@@ -323,5 +324,7 @@ pub use std_fb::*;
 pub use sym::*;
 #[allow(unused_imports)]
 pub use ua_client::*;
+#[allow(unused_imports)]
+pub use voe::*;
 #[allow(unused_imports)]
 pub use xml_srv::*;

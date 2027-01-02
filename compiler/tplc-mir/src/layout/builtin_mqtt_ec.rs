@@ -203,3 +203,43 @@ pub(super) fn arm_fb_ec_diag_read(off: u64, m: &mut Members) -> u64 {
     );
     off
 }
+
+/* FB_Voe — tplc-ecvoe service bridge (EtherCAT VoE vendor-specific
+mailbox transact over Tether IO ec.voe.* params).  REQ/RSP are the
+opaque payloads after the 8-byte VoE header, max 114 bytes. */
+pub(super) fn arm_fb_voe(off: u64, m: &mut Members) -> u64 {
+    let mut push = |o: &mut u64, n: &str, t: Type| {
+        let a = t.align();
+        *o = (*o + a - 1) & !(a - 1);
+        m.insert(n.to_string(), (*o, t.clone()));
+        *o += t.size();
+    };
+    let mut off = off;
+    let udint = || Type::Int {
+        signed: false,
+        bits: 32,
+    };
+    let dint = || Type::Int {
+        signed: true,
+        bits: 32,
+    };
+    let byte = || Type::Int {
+        signed: false,
+        bits: 8,
+    };
+    let payload = || Type::Array {
+        elem: Box::new(byte()),
+        lo: 0,
+        hi: 113,
+    };
+    push(&mut off, "OP", udint());
+    push(&mut off, "SLAVE", udint());
+    push(&mut off, "VTYPE", udint());
+    push(&mut off, "RLEN", udint());
+    push(&mut off, "STATUS", dint());
+    push(&mut off, "ERRID", udint());
+    push(&mut off, "XLEN", udint());
+    push(&mut off, "REQ", payload());
+    push(&mut off, "RSP", payload());
+    off
+}
