@@ -92,6 +92,34 @@ pub(crate) const BAC_MSG_VVAL: usize = 1052;
 pub(crate) const BAC_WHONAME_LEN: usize = 1564;
 pub(crate) const BAC_WHONAME: usize = 1566;
 
+/* ABI v3 ReadPropertyMultiple members */
+pub(crate) const BAC_RPM_N: usize = 1692;
+pub(crate) const BAC_RPM_OBJ_TYPE: usize = 1696;
+pub(crate) const BAC_RPM_OBJ_INST: usize = 1712;
+pub(crate) const BAC_RPM_PROP_ID: usize = 1728;
+pub(crate) const BAC_RPM_HAS_IDX: usize = 1744;
+pub(crate) const BAC_RPM_PROP_IDX: usize = 1760;
+pub(crate) const BAC_RPM_HANDLE: usize = 1776;
+pub(crate) const BAC_RPM_STATUS: usize = 1780;
+pub(crate) const BAC_RPM_ERRID: usize = 1784;
+pub(crate) const BAC_RPM_NRES: usize = 1788;
+pub(crate) const BAC_RPM_R_OTYPE: usize = 1792;
+pub(crate) const BAC_RPM_R_OINST: usize = 1824;
+pub(crate) const BAC_RPM_R_PROP: usize = 1856;
+pub(crate) const BAC_RPM_R_IDX: usize = 1888;
+pub(crate) const BAC_RPM_R_ERR: usize = 1920;
+pub(crate) const BAC_RPM_R_ERRC: usize = 1952;
+pub(crate) const BAC_RPM_R_VTYPE: usize = 1984;
+pub(crate) const BAC_RPM_R_VLEN: usize = 2016;
+pub(crate) const BAC_RPM_R_VAL: usize = 2048;
+pub(crate) const BAC_RPM_EXEC: usize = 2560;
+pub(crate) const BAC_RPM_BUSY: usize = 2561;
+pub(crate) const BAC_RPM_DONE: usize = 2562;
+pub(crate) const BAC_RPM_LAST_EXEC: usize = 2563;
+
+pub(crate) const BAC_SVC_RPM_BEGIN: usize = 88;
+pub(crate) const BAC_SVC_RPM_POLL: usize = 96;
+
 /// service lookup for "tplc-bacnet" (11 chars)
 pub(crate) unsafe fn bacnet_service(ctx: *const u8) -> *const u8 {
     let svcs = (ctx.add(CTX_SVC) as *const *const u8).read();
@@ -365,6 +393,136 @@ pub unsafe extern "C" fn __tplc_rt_FB_Bacnet(this: *mut u8, ctx: *mut u8) -> i32
             }
         }
         /* E_NOMSG (rc==1) leaves MSG_* untouched */
+    }
+
+    /* ---- ABI v3 RPM_EXEC transaction ---- */
+    let rpm_exec = rb(this.add(BAC_RPM_EXEC));
+    let rpm_last = rb(this.add(BAC_RPM_LAST_EXEC));
+    wb(this.add(BAC_RPM_LAST_EXEC), rpm_exec);
+    if !rb(this.add(BAC_RPM_BUSY)) {
+        if rpm_exec && !rpm_last {
+            wb(this.add(BAC_RPM_DONE), false);
+            wu32(this.add(BAC_RPM_ERRID), 0);
+            wi32(this.add(BAC_RPM_STATUS), 0);
+            wb(this.add(BAC_RPM_BUSY), true);
+
+            let svc = bacnet_service(ctx);
+            if svc.is_null() {
+                wb(this.add(BAC_RPM_BUSY), false);
+                wb(this.add(BAC_RPM_DONE), true);
+                wu32(this.add(BAC_RPM_HANDLE), 0);
+                wu32(this.add(BAC_RPM_ERRID), 99);
+                wi32(this.add(BAC_RPM_STATUS), -1);
+            } else {
+                /* TplcBacnetRpmReq (108 bytes): peer @0 (20B),
+                   n_specs @20, timeout_ms @24, specs @28
+                   (4 x 20B: obj_type@0 obj_inst@4 prop_id@8
+                   prop_idx@12 flags@16) */
+                let mut req = [0u8; 108];
+                let hn = crate::rslen(this, BAC_HOST_LEN).min(15);
+                crate::sunits_to_bytes(
+                    this,
+                    BAC_HOST,
+                    req.as_mut_ptr(),
+                    hn,
+                );
+                let port = ru32(this.add(BAC_PORT)) as u16;
+                req[16..18].copy_from_slice(&port.to_le_bytes());
+                let ns = ru32(this.add(BAC_RPM_N)).min(4);
+                req[20..24].copy_from_slice(&ns.to_le_bytes());
+                let tns = ri(this.add(BAC_TIMEOUT));
+                let tms = if tns > 0 {
+                    (tns / 1_000_000).min(60000) as u32
+                } else {
+                    0
+                };
+                req[24..28].copy_from_slice(&tms.to_le_bytes());
+                for i in 0..ns as usize {
+                    let s = req.as_mut_ptr().add(28 + i * 20);
+                    wu32(s, ru32(this.add(BAC_RPM_OBJ_TYPE + i * 4)));
+                    wu32(s.add(4), ru32(this.add(BAC_RPM_OBJ_INST + i * 4)));
+                    wu32(s.add(8), ru32(this.add(BAC_RPM_PROP_ID + i * 4)));
+                    let mut fl: u32 = 0;
+                    if ru32(this.add(BAC_RPM_HAS_IDX + i * 4)) != 0 {
+                        fl |= 1;
+                    }
+                    wu32(s.add(12), ru32(this.add(BAC_RPM_PROP_IDX + i * 4)));
+                    wu32(s.add(16), fl);
+                }
+                let mut h: u32 = 0;
+                let f: unsafe extern "C" fn(*const u8, *const u8, *mut u32) -> i32 =
+                    core::mem::transmute(bacfn(svc, BAC_SVC_RPM_BEGIN));
+                let rc = f(svc, req.as_ptr(), &mut h);
+                if rc != 0 {
+                    wb(this.add(BAC_RPM_BUSY), false);
+                    wb(this.add(BAC_RPM_DONE), true);
+                    wu32(this.add(BAC_RPM_HANDLE), 0);
+                    wu32(this.add(BAC_RPM_ERRID), (-rc) as u32);
+                    wi32(this.add(BAC_RPM_STATUS), -1);
+                } else {
+                    wu32(this.add(BAC_RPM_HANDLE), h);
+                }
+            }
+        }
+    }
+    if rb(this.add(BAC_RPM_BUSY)) {
+        let svc = bacnet_service(ctx);
+        if svc.is_null() {
+            wb(this.add(BAC_RPM_BUSY), false);
+            wb(this.add(BAC_RPM_DONE), true);
+            wu32(this.add(BAC_RPM_HANDLE), 0);
+            wu32(this.add(BAC_RPM_ERRID), 99);
+            wi32(this.add(BAC_RPM_STATUS), -1);
+        } else {
+            /* TplcBacnetRpmMsg (788 bytes): struct_size @0, status
+               @4, service @8, apdu @12, n_results @16,
+               results @20 (8 x 96: obj_type@0 obj_inst@4
+               prop_id@8 prop_idx@12 err_class@16 err_code@20
+               val_type@24 val_len@28 val@32) */
+            let mut msg = [0u8; 788];
+            msg[0..4].copy_from_slice(&788u32.to_le_bytes());
+            let f: unsafe extern "C" fn(*const u8, u32, *mut u8) -> i32 =
+                core::mem::transmute(bacfn(svc, BAC_SVC_RPM_POLL));
+            let rc = f(
+                svc,
+                ru32(this.add(BAC_RPM_HANDLE)),
+                msg.as_mut_ptr(),
+            );
+            if rc != 0 {
+                wb(this.add(BAC_RPM_BUSY), false);
+                wb(this.add(BAC_RPM_DONE), true);
+                wu32(this.add(BAC_RPM_HANDLE), 0);
+                wu32(this.add(BAC_RPM_ERRID), (-rc) as u32);
+                wi32(this.add(BAC_RPM_STATUS), -1);
+            } else {
+                let st = ri32(msg.as_ptr().add(4));
+                wi32(this.add(BAC_RPM_STATUS), st);
+                wu32(this.add(BAC_RPM_NRES), ru32(msg.as_ptr().add(16)));
+                for i in 0..8usize {
+                    let rbase = msg.as_ptr().add(20 + i * 96);
+                    let dst = this.add(BAC_RPM_R_OTYPE + i * 4);
+                    wu32(dst, ru32(rbase));
+                    wu32(this.add(BAC_RPM_R_OINST + i * 4), ru32(rbase.add(4)));
+                    wu32(this.add(BAC_RPM_R_PROP + i * 4), ru32(rbase.add(8)));
+                    wu32(this.add(BAC_RPM_R_IDX + i * 4), ru32(rbase.add(12)));
+                    wu32(this.add(BAC_RPM_R_ERR + i * 4), ru32(rbase.add(16)));
+                    wu32(this.add(BAC_RPM_R_ERRC + i * 4), ru32(rbase.add(20)));
+                    wu32(this.add(BAC_RPM_R_VTYPE + i * 4), ru32(rbase.add(24)));
+                    wu32(this.add(BAC_RPM_R_VLEN + i * 4), ru32(rbase.add(28)));
+                    let vl = ru32(rbase.add(28)).min(64) as usize;
+                    core::ptr::copy_nonoverlapping(
+                        rbase.add(32),
+                        this.add(BAC_RPM_R_VAL + i * 64),
+                        vl,
+                    );
+                }
+                if st != 0 {
+                    wb(this.add(BAC_RPM_BUSY), false);
+                    wb(this.add(BAC_RPM_DONE), true);
+                    wu32(this.add(BAC_RPM_HANDLE), 0);
+                }
+            }
+        }
     }
     let exec = rb(this.add(BAC_EXEC));
     let last = rb(this.add(BAC_LAST_EXEC));

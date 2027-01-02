@@ -50,6 +50,11 @@ private:
         uint8_t seg_count = 0;
         bool seg_active = false;
         struct sockaddr_in seg_from{};
+        /* ReadPropertyMultiple (ABI v3): result accumulation for
+           svc-14 Complex-ACKs */
+        bool rpm = false;
+        TplcBacnetRpmResult rpm_res[TPLC_BACNET_RPM_MAX_RESULTS]{};
+        uint32_t rpm_nres = 0;
     };
 
     static BacnetService* self(void* p);
@@ -58,6 +63,9 @@ private:
     int32_t poll(void*, TplcBacnetHandle, TplcBacnetRespInfo*,
                  uint8_t*, uint32_t, uint32_t*, uint8_t*, uint32_t);
     int32_t abort(void*, TplcBacnetHandle);
+    int32_t rpmBegin(void*, const TplcBacnetRpmReq*,
+                     TplcBacnetHandle*);
+    int32_t rpmPoll(void*, TplcBacnetHandle, TplcBacnetRpmMsg*);
 
     /* ABI v2 listener surface */
     struct CovVal {
@@ -102,9 +110,12 @@ private:
     void handleDatagram(Txn& t, const uint8_t* d, size_t n,
                         const struct sockaddr_in& from);
     void decodeComplexAck(Txn& t, const uint8_t* p, size_t n);
+    void decodeRpmAck(Txn& t, const uint8_t* p, size_t n);
+    bool encodeRpm(Txn& t, const TplcBacnetRpmReq& req);
     void handleSegment(Txn& t, uint8_t b0, const uint8_t* p,
                        size_t n, const struct sockaddr_in& from);
     void drain(Txn& t);
+    void drive(Txn& t);
     void finish(Txn& t, int32_t status);
 
     /* listener helpers */

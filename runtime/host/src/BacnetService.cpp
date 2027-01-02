@@ -54,6 +54,8 @@ constexpr uint8_t APDU_MAXSEG_MAXRESP = 0x35;
 /* segmentation receive parameters (ASHRAE 135 20.1.3) */
 constexpr uint8_t SEG_WIN_OURS = 8;   /* proposed window size */
 constexpr uint32_t SEG_MAX_COUNT = 8; /* = advertised max-segments */
+/* confirmed service choices not (yet) in BacnetIp.hpp */
+constexpr uint8_t SVC_READ_MULTIPLE = 14;
 using Cur = bac::TagCursor;
 inline size_t put_tag(uint8_t* b, bool ctx, uint32_t num, const uint8_t* d, size_t len) {
     return bac::putTag(b, ctx, num, d, len);
@@ -158,6 +160,14 @@ BacnetService::BacnetService(ClockFn clock, void* clock_ctx)
                           uint32_t nl, uint32_t lo, uint32_t hi) {
         return self(s)->whoHas(s, lh, p, n, nl, lo, hi);
     };
+    svc_.bac_rpm_begin = [](void* s, const TplcBacnetRpmReq* r,
+                            TplcBacnetHandle* o) {
+        return self(s)->rpmBegin(s, r, o);
+    };
+    svc_.bac_rpm_poll = [](void* s, TplcBacnetHandle h,
+                           TplcBacnetRpmMsg* m) {
+        return self(s)->rpmPoll(s, h, m);
+    };
 }
 
 /* ---- request encoding ---- */
@@ -232,6 +242,55 @@ bool BacnetService::encode(Txn& t) {
     if (n > cap) return false;
     t.pkt_len = uint32_t(n);
     /* patch BVLC length (includes the 4-byte header) */
+    uint16_t L = uint16_t(n);
+    t.pkt[len_off] = uint8_t(L >> 8);
+    t.pkt[len_off + 1] = uint8_t(L);
+    return true;
+}
+
+/* ReadPropertyMultiple request (confirmed svc 14): the params are
+   the concatenated ReadAccessSpecification blocks — per spec
+   ctx0 objectIdentifier, ctx1 open listOfPropertyReferences {
+   ctx0 propertyIdentifier, [ctx1 arrayIndex] } ctx1 close.
+   Verified against bacpypes3 apdu/basetypes encodings. */
+bool BacnetService::encodeRpm(Txn& t, const TplcBacnetRpmReq& req) {
+    uint8_t* b = t.pkt;
+    size_t cap = sizeof(t.pkt);
+    size_t n = 0;
+
+    if (n + 4 > cap) return false;
+    b[n++] = BVLL_TYPE;
+    struct in_addr da{};
+    if (!parse_v4(req.peer.host, &da)) return false;
+    const bool bcast = da.s_addr == htonl(INADDR_BROADCAST);
+    b[n++] = bcast ? BVLL_BCAST : BVLL_UCAST;
+    size_t len_off = n;
+    n += 2;
+    b[n++] = NPDU_VER;
+    b[n++] = NPDU_CTRL_REPLY;
+
+    if (n + 4 > cap) return false;
+    b[n++] = APDU_CONF_REQ;
+    b[n++] = APDU_MAXSEG_MAXRESP;
+    b[n++] = uint8_t(t.invoke_id & 0xFF);
+    b[n++] = SVC_READ_MULTIPLE;
+    for (uint32_t s = 0; s < req.n_specs &&
+                    s < TPLC_BACNET_RPM_MAX_SPECS; s++) {
+        const TplcBacnetRpmSpec& sp = req.specs[s];
+        uint32_t oid = objid_bytes(sp.obj_type, sp.obj_inst);
+        uint8_t ob[4] = {uint8_t(oid >> 24), uint8_t(oid >> 16),
+                         uint8_t(oid >> 8), uint8_t(oid)};
+        n += put_tag(b + n, true, 0, ob, 4);
+        if (n + 2 > cap) return false;
+        b[n++] = 0x1E;              /* ctx1 open: prop refs list */
+        n += put_ctag_u32(b + n, 0, sp.prop_id);
+        if (sp.flags & TPLC_BACNET_RPM_F_HAS_IDX)
+            n += put_ctag_u32(b + n, 1, sp.prop_idx);
+        if (n + 1 > cap) return false;
+        b[n++] = 0x1F;              /* ctx1 close */
+    }
+    if (n > cap) return false;
+    t.pkt_len = uint32_t(n);
     uint16_t L = uint16_t(n);
     t.pkt[len_off] = uint8_t(L >> 8);
     t.pkt[len_off + 1] = uint8_t(L);
@@ -412,7 +471,8 @@ void BacnetService::handleDatagram(Txn& t, const uint8_t* d,
         return;
     }
     if (atype == 3) { /* ComplexACK */
-        decodeComplexAck(t, c.p, c.n);
+        if (t.rpm) decodeRpmAck(t, c.p, c.n);
+        else decodeComplexAck(t, c.p, c.n);
         return;
     }
     if (atype == 5 || atype == 6 || atype == 7) { /* Error/Reject/Abort */
@@ -483,6 +543,97 @@ void BacnetService::decodeComplexAck(Txn& t, const uint8_t* p,
     }
 }
 
+/* ReadPropertyMultiple Complex-ACK body: p = [invoke][service]
+   [params].  Params are concatenated ReadAccessResult blocks —
+   ctx0 objectIdentifier, ctx1 open listOfResults { per element:
+   ctx2 propertyIdentifier, [ctx3 arrayIndex], then ctx4 open
+   propertyValue | ctx5 open propertyAccessError } ctx1 close.
+   Verified against bacpypes3 basetypes/apdu encodings. */
+void BacnetService::decodeRpmAck(Txn& t, const uint8_t* p,
+                                 size_t n) {
+    TplcBacnetRespInfo& r = t.info;
+    Cur c{p, n, 0};
+    if (c.i + 2 > c.n) return;
+    uint8_t iid = c.p[c.i++];
+    if (iid != t.invoke_id) return;
+    r.service = c.p[c.i++];
+
+    TplcBacnetRpmResult cur{};
+    bool have_cur = false;
+    uint32_t cur_obj_type = 0, cur_obj_inst = 0;
+    /* sec: 0 between result-objects, 1 in listOfResults,
+       2 in propertyValue, 3 in propertyAccessError */
+    uint8_t sec = 0;
+    auto flush = [&]() {
+        if (!have_cur) return;
+        t.rpm_nres++;
+        if (t.rpm_nres <= TPLC_BACNET_RPM_MAX_RESULTS)
+            t.rpm_res[t.rpm_nres - 1] = cur;
+        have_cur = false;
+    };
+    bool ctx;
+    uint32_t num;
+    const uint8_t* pd;
+    uint32_t pl;
+    uint8_t kind;
+    while (c.tagx(&ctx, &num, &pd, &pl, &kind)) {
+        if (kind == Cur::TAG_OPEN) {
+            if (!ctx) continue;      /* constructed app value: skip */
+            if (sec == 0 && num == 1) sec = 1;
+            else if (sec == 1 && num == 4) sec = 2;
+            else if (sec == 1 && num == 5) sec = 3;
+            continue;
+        }
+        if (kind == Cur::TAG_CLOSE) {
+            if (ctx && num == 4 && sec == 2) sec = 1;
+            else if (ctx && num == 5 && sec == 3) {
+                sec = 1;
+                flush();
+            } else if (ctx && num == 1 && sec == 1) sec = 0;
+            continue;
+        }
+        if (!ctx) {
+            /* application tag: the Any value inside ctx4, or the
+               errorClass/errorCode enums inside ctx5 */
+            if (sec == 2 && have_cur && cur.val_len == 0) {
+                cur.val_type = num;
+                uint32_t cp = pl > TPLC_BACNET_RPM_VAL_CAP
+                                  ? TPLC_BACNET_RPM_VAL_CAP : pl;
+                memcpy(cur.val, pd, cp);
+                cur.val_len = cp;
+            } else if (sec == 3 && have_cur) {
+                uint32_t v = u32_from_min_be(pd, pl);
+                if (cur.err_class == 0) cur.err_class = v;
+                else cur.err_code = v;
+            }
+            continue;
+        }
+        /* context primitive tags */
+        if (sec == 0 && num == 0 && pl == 4) {
+            uint32_t oid = rd32(pd);
+            cur_obj_type = oid >> 22;
+            cur_obj_inst = oid & OBJ_DEV_MAX;
+            continue;
+        }
+        if (sec == 1 && num == 2) {
+            /* propertyIdentifier: start a new result element */
+            flush();
+            cur = TplcBacnetRpmResult{};
+            cur.obj_type = cur_obj_type;
+            cur.obj_inst = cur_obj_inst;
+            cur.prop_id = u32_from_min_be(pd, pl);
+            cur.prop_idx = 0xFFFFFFFFu;
+            have_cur = true;
+            continue;
+        }
+        if (sec == 1 && num == 3 && have_cur) {
+            cur.prop_idx = u32_from_min_be(pd, pl);
+        }
+    }
+    flush();
+    finish(t, TPLC_BACNET_ST_OK);
+}
+
 /* one segment of a segmented Complex-ACK:
    p = [invoke][seq][win][service][param chunk] */
 void BacnetService::handleSegment(Txn& t, uint8_t b0,
@@ -546,7 +697,8 @@ void BacnetService::handleSegment(Txn& t, uint8_t b0,
         apdu[1] = t.seg_svc;
         memcpy(apdu + 2, t.seg_buf, t.seg_len);
         t.seg_active = false;
-        decodeComplexAck(t, apdu, 2 + t.seg_len);
+        if (t.rpm) decodeRpmAck(t, apdu, 2 + t.seg_len);
+        else decodeComplexAck(t, apdu, 2 + t.seg_len);
     }
 }
 
@@ -559,6 +711,44 @@ void BacnetService::drain(Txn& t) {
                              reinterpret_cast<sockaddr*>(&from), &fl);
         if (n <= 0) break;
         handleDatagram(t, buf, size_t(n), from);
+    }
+}
+
+/* shared per-poll transaction drive: retry a failed send once,
+   drain datagrams, enforce the deadline */
+void BacnetService::drive(Txn& t) {
+    /* retry the send once if the first attempt hit EAGAIN */
+    if (!t.sent) {
+        struct in_addr da{};
+        if (parse_v4(t.req.peer.host, &da)) {
+            sockaddr_in dst{};
+            dst.sin_family = AF_INET;
+            dst.sin_addr = da;
+            dst.sin_port = htons(t.req.peer.port
+                                     ? t.req.peer.port
+                                     : TPLC_BACNET_PORT);
+            ssize_t w = sendto(t.fd, t.pkt, t.pkt_len,
+                               MSG_DONTWAIT,
+                               reinterpret_cast<sockaddr*>(&dst),
+                               sizeof(dst));
+            if (w == ssize_t(t.pkt_len)) t.sent = true;
+        }
+    }
+    drain(t);
+    if (t.finished) return;
+    uint64_t now = clock_(clock_ctx_);
+    if (now >= t.deadline_ns) {
+        if (t.req.func == TPLC_BACNET_F_WHO_IS) {
+            /* discovery window elapsed: report what we saw */
+            t.info.status = t.dev_total
+                                ? TPLC_BACNET_ST_OK
+                                : TPLC_BACNET_ST_TIMEOUT;
+        } else {
+            t.info.status = TPLC_BACNET_ST_TIMEOUT;
+        }
+        t.finished = true;
+    } else {
+        t.info.status = TPLC_BACNET_ST_PENDING;
     }
 }
 
@@ -575,42 +765,7 @@ int32_t BacnetService::poll(void*, TplcBacnetHandle h,
     auto it = txns_.find(h);
     if (it == txns_.end()) return TPLC_BACNET_E_STATE;
     Txn& t = it->second;
-    if (!t.finished) {
-        /* retry the send once if the first attempt hit EAGAIN */
-        if (!t.sent) {
-            struct in_addr da{};
-            if (parse_v4(t.req.peer.host, &da)) {
-                sockaddr_in dst{};
-                dst.sin_family = AF_INET;
-                dst.sin_addr = da;
-                dst.sin_port = htons(t.req.peer.port
-                                         ? t.req.peer.port
-                                         : TPLC_BACNET_PORT);
-                ssize_t w = sendto(t.fd, t.pkt, t.pkt_len,
-                                   MSG_DONTWAIT,
-                                   reinterpret_cast<sockaddr*>(&dst),
-                                   sizeof(dst));
-                if (w == ssize_t(t.pkt_len)) t.sent = true;
-            }
-        }
-        drain(t);
-        if (!t.finished) {
-            uint64_t now = clock_(clock_ctx_);
-            if (now >= t.deadline_ns) {
-                if (t.req.func == TPLC_BACNET_F_WHO_IS) {
-                    /* discovery window elapsed: report what we saw */
-                    t.info.status = t.dev_total
-                                        ? TPLC_BACNET_ST_OK
-                                        : TPLC_BACNET_ST_TIMEOUT;
-                } else {
-                    t.info.status = TPLC_BACNET_ST_TIMEOUT;
-                }
-                t.finished = true;
-            } else {
-                t.info.status = TPLC_BACNET_ST_PENDING;
-            }
-        }
-    }
+    if (!t.finished) drive(t);
     if (info) *info = t.info;
     if (val && val_cap) {
         uint32_t cp = t.val_total < val_cap ? t.val_total : val_cap;
@@ -637,6 +792,106 @@ int32_t BacnetService::abort(void*, TplcBacnetHandle h) {
     if (it == txns_.end()) return TPLC_BACNET_E_STATE;
     if (it->second.fd >= 0) close(it->second.fd);
     txns_.erase(it);
+    return TPLC_BACNET_OK;
+}
+
+int32_t BacnetService::rpmBegin(void*, const TplcBacnetRpmReq* req,
+                                TplcBacnetHandle* out) {
+    if (!req || !out) return TPLC_BACNET_E_PARAM;
+    if (req->n_specs == 0 || req->n_specs > TPLC_BACNET_RPM_MAX_SPECS)
+        return TPLC_BACNET_E_RANGE;
+    for (uint32_t s = 0; s < req->n_specs; s++) {
+        const TplcBacnetRpmSpec& sp = req->specs[s];
+        if (sp.obj_inst > OBJ_DEV_MAX || sp.obj_type > 1023)
+            return TPLC_BACNET_E_RANGE;
+    }
+
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    if (fd < 0) return TPLC_BACNET_E_IO;
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &one, sizeof(one));
+    sockaddr_in la{};
+    la.sin_family = AF_INET;
+    la.sin_addr.s_addr = htonl(INADDR_ANY);
+    la.sin_port = 0;
+    if (bind(fd, reinterpret_cast<sockaddr*>(&la), sizeof(la)) < 0) {
+        close(fd);
+        return TPLC_BACNET_E_IO;
+    }
+
+    uint32_t h = next_handle_++;
+    if (h == 0) h = next_handle_++;
+    Txn t;
+    t.fd = fd;
+    t.rpm = true;
+    t.req.peer = req->peer;
+    t.req.func = TPLC_BACNET_F_READ_PROP; /* non-WHO_IS for drive() */
+    t.invoke_id = next_invoke_ = (next_invoke_ + 1) & 0xFF;
+    if (t.invoke_id == 0) t.invoke_id = next_invoke_++;
+    uint32_t to = req->timeout_ms ? req->timeout_ms : 1000;
+    if (to > 60000) to = 60000;
+    t.deadline_ns = clock_(clock_ctx_) + uint64_t(to) * NS_PER_MS;
+    t.info.status = TPLC_BACNET_ST_PENDING;
+    if (!encodeRpm(t, *req)) {
+        close(fd);
+        txns_.erase(h);
+        return TPLC_BACNET_E_PARAM;
+    }
+    txns_.emplace(h, std::move(t));
+    Txn& tt = txns_[h];
+    struct in_addr da{};
+    if (!parse_v4(req->peer.host, &da)) {
+        txns_.erase(h);
+        close(fd);
+        return TPLC_BACNET_E_PARAM;
+    }
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_addr = da;
+    dst.sin_port = htons(req->peer.port ? req->peer.port
+                                        : TPLC_BACNET_PORT);
+    ssize_t w = sendto(tt.fd, tt.pkt, tt.pkt_len, 0,
+                       reinterpret_cast<sockaddr*>(&dst),
+                       sizeof(dst));
+    tt.sent = w == ssize_t(tt.pkt_len);
+    *out = h;
+    return TPLC_BACNET_OK;
+}
+
+int32_t BacnetService::rpmPoll(void*, TplcBacnetHandle h,
+                               TplcBacnetRpmMsg* msg) {
+    auto it = txns_.find(h);
+    if (it == txns_.end()) return TPLC_BACNET_E_STATE;
+    Txn& t = it->second;
+    if (!t.finished) drive(t);
+    if (msg) {
+        uint32_t ss = msg->struct_size;
+        auto put32 = [&](size_t off, uint32_t v) {
+            if (ss >= off + 4)
+                memcpy(reinterpret_cast<uint8_t*>(msg) + off,
+                       &v, 4);
+        };
+        put32(0, ss);                        /* echo struct_size */
+        put32(4, uint32_t(t.info.status));
+        put32(8, t.info.service);
+        put32(12, t.info.apdu_type);
+        put32(16, t.rpm_nres);
+        /* results[] at offset 20, each 96 bytes; cap by
+           struct_size like bac_cov_poll */
+        uint32_t rc = ss >= 20 + TPLC_BACNET_RPM_MAX_RESULTS * 96
+                          ? TPLC_BACNET_RPM_MAX_RESULTS
+                          : (ss > 20 ? (ss - 20) / 96 : 0);
+        uint32_t cp = t.rpm_nres < rc ? t.rpm_nres : rc;
+        for (uint32_t i = 0; i < cp; i++) {
+            memcpy(reinterpret_cast<uint8_t*>(msg) + 20 + i * 96,
+                   &t.rpm_res[i], 96);
+        }
+    }
+    if (t.finished) {
+        if (t.fd >= 0) close(t.fd);
+        txns_.erase(it);
+    }
     return TPLC_BACNET_OK;
 }
 

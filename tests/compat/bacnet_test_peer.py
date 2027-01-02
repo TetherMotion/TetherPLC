@@ -154,6 +154,109 @@ def complex_ack_seg(iid, svc, oid, propid, value_app, addr, sock):
           f"segs={nseg} params={len(p)}", flush=True)
 
 
+def rd_tagx(buf, i):
+    """like rd_tag but also returns the lvt (6=open, 7=close)."""
+    o = buf[i]
+    i += 1
+    ctx = bool(o & 0x08)
+    num = o >> 4
+    if num == 0x0F:
+        num = buf[i]
+        i += 1
+    l = o & 0x07
+    if l in (6, 7):
+        return ctx, num, l, b"", i
+    if l == 5:
+        l = buf[i]
+        i += 1
+        if l == 254:
+            l = (buf[i] << 8) | buf[i + 1]
+            i += 2
+        elif l == 255:
+            l = int.from_bytes(buf[i:i + 4], "big")
+            i += 4
+    d = buf[i:i + l]
+    return ctx, num, l, d, i + l
+
+
+def parse_rpm_params(raw):
+    """ReadPropertyMultiple request params (body after
+    [invoke][svc]): concatenated ReadAccessSpecification blocks —
+    ctx0 objectIdentifier, ctx1 open listOfPropertyReferences {
+    ctx0 propertyIdentifier, [ctx1 arrayIndex] } ctx1 close.
+    Returns [(oid, [(propid, idx_or_None), ...]), ...]."""
+    specs = []
+    cur = None
+    inrefs = False
+    ref = None
+    i = 0
+    while i < len(raw):
+        ctx, num, l, d, j = rd_tagx(raw, i)
+        i = j
+        if l == 6:                          # constructed open
+            if ctx and num == 1 and cur is not None and not inrefs:
+                inrefs = True
+            continue
+        if l == 7:                          # constructed close
+            if ctx and num == 1 and inrefs:
+                inrefs = False
+                if ref is not None:
+                    cur[1].append(ref)
+                    ref = None
+            continue
+        if not inrefs:
+            if ctx and num == 0 and len(d) == 4:
+                cur = [u32be(d), []]
+                specs.append(cur)
+        else:
+            if ctx and num == 0:
+                if ref is not None:
+                    cur[1].append(ref)
+                ref = [u32be(d), None]
+            elif ctx and num == 1 and ref is not None:
+                ref[1] = u32be(d)
+                cur[1].append(ref)
+                ref = None
+    return specs
+
+
+def rpm_value(oid, propid):
+    """same property table as the svc-12 handler, as app-tag
+    payload bytes (without the tag header)."""
+    if oid == AI_OID and propid == 85:
+        return put_app(4, REAL_215)
+    if oid == AO_OID and propid == 85:
+        return put_app(2, UNSIGNED_7)
+    if oid == DEV_OID and propid == 77:
+        return put_app(7, OBJNAME)
+    return None
+
+
+def rpm_ack(iid, svc, specs):
+    """Complex-ACK for ReadPropertyMultiple: per spec a
+    ReadAccessResult — ctx0 objectIdentifier, ctx1 open
+    listOfResults { ctx2 propertyIdentifier, [ctx3 arrayIndex],
+    ctx4 open propertyValue | ctx5 open propertyAccessError }
+    ctx1 close.  Unknown props get errorClass device(1) /
+    errorCode unknownProperty(32)."""
+    p = b""
+    for oid, refs in specs:
+        p += put_ctx(0, oid.to_bytes(4, "big"))
+        inner = b""
+        for propid, idx in refs:
+            inner += put_ctx(2, _min_be(propid))
+            if idx is not None:
+                inner += put_ctx(3, _min_be(idx))
+            val = rpm_value(oid, propid)
+            if val is None:
+                inner += (b"\x5e" + put_app(9, b"\x01") +
+                          put_app(9, b"\x20") + b"\x5f")
+            else:
+                inner += b"\x4e" + val + b"\x4f"
+        p += b"\x1e" + inner + b"\x1f"
+    return bvll(0x0A, bytes([0x30, iid, svc]) + p)
+
+
 def simple_ack(iid, svc):
     return bvll(0x0A, bytes([0x20, iid, svc]))
 
@@ -311,6 +414,12 @@ def handle(pkt, addr, sock):
     if not parsed:
         return
     iid, svc, params = parsed
+    if svc == 14:                            # ReadPropertyMultiple
+        specs = parse_rpm_params(body[4:])
+        print(f"rpm specs={[(hex(o), r) for o, r in specs]} "
+              f"from={addr}", flush=True)
+        sock.sendto(rpm_ack(iid, svc, specs), addr)
+        return
     objid = propid = None
     aval = None
     proc = life = None

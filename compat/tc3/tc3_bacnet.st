@@ -374,3 +374,94 @@ END_VAR
     END_WHILE;
     bMsgNew := (bac.MSG_KIND <> 0);
 END_FUNCTION_BLOCK
+
+// ---- ABI v3 ReadPropertyMultiple wrapper ----
+// One confirmed ReadPropertyMultiple (service 14) per bExecute
+// rising edge: up to 4 specs (object + single propertyReference
+// each), up to 8 decoded results.  nSpecN is the number of specs
+// sent (1..4); results for specs beyond nSpecN are ignored by the
+// service but may still appear in the ACK.
+FUNCTION_BLOCK FB_BACnet_ReadMultiple
+VAR_INPUT
+    sHost : STRING[15];
+    nPort : UDINT := 47808;
+    nSpecN : UDINT := 1;         // number of specs (1..4)
+    // spec 1..4: object + propertyReference each
+    nS1ObjType : UDINT;  nS1ObjInst : UDINT;
+    nS1PropId : UDINT;   bS1HasIdx : BOOL;  nS1PropIdx : UDINT;
+    nS2ObjType : UDINT;  nS2ObjInst : UDINT;
+    nS2PropId : UDINT;   bS2HasIdx : BOOL;  nS2PropIdx : UDINT;
+    nS3ObjType : UDINT;  nS3ObjInst : UDINT;
+    nS3PropId : UDINT;   bS3HasIdx : BOOL;  nS3PropIdx : UDINT;
+    nS4ObjType : UDINT;  nS4ObjInst : UDINT;
+    nS4PropId : UDINT;   bS4HasIdx : BOOL;  nS4PropIdx : UDINT;
+    bExecute : BOOL;
+    tTimeout : TIME := T#1S;
+END_VAR
+VAR_OUTPUT
+    bBusy : BOOL;
+    bDone : BOOL;
+    bError : BOOL;
+    nErrId : UDINT;
+    nStatus : DINT;
+    nNRes : UDINT;              // results decoded in the ACK
+    nROType : ARRAY[0..7] OF UDINT;
+    nROInst : ARRAY[0..7] OF UDINT;
+    nRPropId : ARRAY[0..7] OF UDINT;
+    nRPropIdx : ARRAY[0..7] OF UDINT;  // 4294967295 = absent
+    nRErrClass : ARRAY[0..7] OF UDINT; // nonzero = propertyAccessError
+    nRErrCode : ARRAY[0..7] OF UDINT;
+    nRValueType : ARRAY[0..7] OF UDINT; // app tag of returned value
+    nRValueLen : ARRAY[0..7] OF UDINT;
+    pRValue : ARRAY[0..7] OF ARRAY[0..63] OF BYTE;
+END_VAR
+VAR
+    bac : FB_Bacnet;
+    i : UDINT;
+END_VAR
+    bac.HOST := sHost;
+    bac.PORT := nPort;
+    bac.RPM_N := nSpecN;
+    bac.RPM_OBJ_TYPE[0] := nS1ObjType;
+    bac.RPM_OBJ_INST[0] := nS1ObjInst;
+    bac.RPM_PROP_ID[0] := nS1PropId;
+    bac.RPM_HAS_IDX[0] := BOOL_TO_UDINT(bS1HasIdx);
+    bac.RPM_PROP_IDX[0] := nS1PropIdx;
+    bac.RPM_OBJ_TYPE[1] := nS2ObjType;
+    bac.RPM_OBJ_INST[1] := nS2ObjInst;
+    bac.RPM_PROP_ID[1] := nS2PropId;
+    bac.RPM_HAS_IDX[1] := BOOL_TO_UDINT(bS2HasIdx);
+    bac.RPM_PROP_IDX[1] := nS2PropIdx;
+    bac.RPM_OBJ_TYPE[2] := nS3ObjType;
+    bac.RPM_OBJ_INST[2] := nS3ObjInst;
+    bac.RPM_PROP_ID[2] := nS3PropId;
+    bac.RPM_HAS_IDX[2] := BOOL_TO_UDINT(bS3HasIdx);
+    bac.RPM_PROP_IDX[2] := nS3PropIdx;
+    bac.RPM_OBJ_TYPE[3] := nS4ObjType;
+    bac.RPM_OBJ_INST[3] := nS4ObjInst;
+    bac.RPM_PROP_ID[3] := nS4PropId;
+    bac.RPM_HAS_IDX[3] := BOOL_TO_UDINT(bS4HasIdx);
+    bac.RPM_PROP_IDX[3] := nS4PropIdx;
+    bac.TIMEOUT := tTimeout;
+    bac.RPM_EXEC := bExecute;
+    bac();
+    bBusy := bac.RPM_BUSY;
+    bDone := bac.RPM_DONE;
+    nStatus := bac.RPM_STATUS;
+    nErrId := bac.RPM_ERRID;
+    nNRes := bac.RPM_NRES;
+    i := 0;
+    WHILE i < 8 DO
+        nROType[i] := bac.RPM_R_OTYPE[i];
+        nROInst[i] := bac.RPM_R_OINST[i];
+        nRPropId[i] := bac.RPM_R_PROP[i];
+        nRPropIdx[i] := bac.RPM_R_IDX[i];
+        nRErrClass[i] := bac.RPM_R_ERR[i];
+        nRErrCode[i] := bac.RPM_R_ERRC[i];
+        nRValueType[i] := bac.RPM_R_VTYPE[i];
+        nRValueLen[i] := bac.RPM_R_VLEN[i];
+        pRValue[i] := bac.RPM_R_VAL[i];
+        i := i + 1;
+    END_WHILE;
+    bError := (bac.RPM_ERRID <> 0) OR (bac.RPM_STATUS >= 2);
+END_FUNCTION_BLOCK

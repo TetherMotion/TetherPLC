@@ -6,6 +6,7 @@ VAR
     nLife     : UDINT;
     cov       : FB_BACnet_Cov;
     r         : FB_BACnet_ReadProperty;
+    rpm       : FB_BACnet_ReadMultiple;
 END_VAR
 
 // ABI v2 listener sequence against tests/compat/bacnet_test_peer.py:
@@ -15,8 +16,10 @@ END_VAR
 // REAL 21.5, then a ConfirmedCOV-Notification (the DUT Simple-ACKs
 // it) -> MSG_KIND 3 with REAL 22.5; Who-Has 'TETH-PLC' -> I-Have
 // MSG_KIND 2; then a lifetime-0 SubscribeCOV cancels -> Simple-ACK
-// again.  bPollMsg is level-held from st=2 on so the rt drains one
-// queued message per scan.
+// again; a unicast segmented ReadProperty reassembles to REAL
+// 21.5; and a ReadPropertyMultiple returns 4 results (3 values +
+// 1 propertyAccessError).  bPollMsg is level-held from st=2 on so
+// the rt drains one queued message per scan.
 
 nLife := 600;
 IF st = 5 THEN
@@ -39,6 +42,21 @@ cov(nPort := 0, nPeerPort := 47808,
 r(bExecute := st = 6, sHost := '127.0.0.1', nPort := 47808,
   nObjType := 0, nObjInst := 1, nPropId := 85,
   bHasIdx := FALSE, nPropIdx := 0, tTimeout := T#1S);
+
+// ABI v3: one ReadPropertyMultiple covering 4 specs — two value
+// results (REAL 21.5, object-name, UNSIGNED 7) and one
+// propertyAccessError for the unknown property
+rpm(bExecute := st = 7, sHost := '127.0.0.1', nPort := 47808,
+    nSpecN := 4,
+    nS1ObjType := 0, nS1ObjInst := 1, nS1PropId := 85,
+    bS1HasIdx := FALSE, nS1PropIdx := 0,
+    nS2ObjType := 8, nS2ObjInst := 1234, nS2PropId := 77,
+    bS2HasIdx := FALSE, nS2PropIdx := 0,
+    nS3ObjType := 1, nS3ObjInst := 1, nS3PropId := 85,
+    bS3HasIdx := FALSE, nS3PropIdx := 0,
+    nS4ObjType := 0, nS4ObjInst := 1, nS4PropId := 9999,
+    bS4HasIdx := FALSE, nS4PropIdx := 0,
+    tTimeout := T#1S);
 
 IF st = 0 AND cov.bListening THEN
     IF cov.hListener <> 0 AND cov.nErrId = 0 THEN
@@ -104,6 +122,28 @@ ELSIF st = 6 AND r.bDone THEN
         mask := mask + 64;
     END_IF;
     st := 7;
+ELSIF st = 7 AND rpm.bDone THEN
+    // ReadPropertyMultiple Complex-ACK: 4 results — REAL 21.5,
+    // 'TETH-PLC', UNSIGNED 7, and a propertyAccessError
+    // (class device=1, code unknownProperty=32)
+    IF rpm.nStatus = 1 AND rpm.nNRes = 4 AND rpm.nErrId = 0 AND
+       rpm.nROType[0] = 0 AND rpm.nROInst[0] = 1 AND
+       rpm.nRPropId[0] = 85 AND rpm.nRErrClass[0] = 0 AND
+       rpm.nRValueType[0] = 4 AND rpm.nRValueLen[0] = 4 AND
+       rpm.pRValue[0][0] = 16#41 AND rpm.pRValue[0][1] = 16#AC AND
+       rpm.pRValue[0][2] = 16#00 AND rpm.pRValue[0][3] = 16#00 AND
+       rpm.nROType[1] = 8 AND rpm.nROInst[1] = 1234 AND
+       rpm.nRPropId[1] = 77 AND rpm.nRValueType[1] = 7 AND
+       rpm.nRValueLen[1] = 8 AND
+       rpm.pRValue[1][0] = 16#54 AND rpm.pRValue[1][7] = 16#43 AND
+       rpm.nROType[2] = 1 AND rpm.nROInst[2] = 1 AND
+       rpm.nRPropId[2] = 85 AND rpm.nRValueType[2] = 2 AND
+       rpm.nRValueLen[2] = 1 AND rpm.pRValue[2][0] = 16#07 AND
+       rpm.nRPropId[3] = 9999 AND rpm.nRErrClass[3] = 1 AND
+       rpm.nRErrCode[3] = 32 THEN
+        mask := mask + 128;
+    END_IF;
+    st := 8;
 END_IF;
 
 END_PROGRAM

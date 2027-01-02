@@ -146,6 +146,50 @@ pub(super) fn arm_fb_bacnet(off: u64, m: &mut Members) -> u64 {
         },
     );
     push(&mut off, "WHONAME", Type::Str { cap: 63 });
+    /* ABI v3: ReadPropertyMultiple — spec inputs, result outputs,
+       RPM_EXEC/RPM_BUSY/RPM_DONE transaction pins */
+    let udint4 = || Type::Array {
+        elem: Box::new(udint()),
+        lo: 0,
+        hi: 3,
+    };
+    let udint8b = || Type::Array {
+        elem: Box::new(udint()),
+        lo: 0,
+        hi: 7,
+    };
+    let byte64 = || Type::Array {
+        elem: Box::new(byte()),
+        lo: 0,
+        hi: 63,
+    };
+    push(&mut off, "RPM_N", udint());
+    push(&mut off, "RPM_OBJ_TYPE", udint4());
+    push(&mut off, "RPM_OBJ_INST", udint4());
+    push(&mut off, "RPM_PROP_ID", udint4());
+    push(&mut off, "RPM_HAS_IDX", udint4());
+    push(&mut off, "RPM_PROP_IDX", udint4());
+    push(&mut off, "RPM_HANDLE", udint());
+    push(&mut off, "RPM_STATUS", dint());
+    push(&mut off, "RPM_ERRID", udint());
+    push(&mut off, "RPM_NRES", udint());
+    push(&mut off, "RPM_R_OTYPE", udint8b());
+    push(&mut off, "RPM_R_OINST", udint8b());
+    push(&mut off, "RPM_R_PROP", udint8b());
+    push(&mut off, "RPM_R_IDX", udint8b());
+    push(&mut off, "RPM_R_ERR", udint8b());
+    push(&mut off, "RPM_R_ERRC", udint8b());
+    push(&mut off, "RPM_R_VTYPE", udint8b());
+    push(&mut off, "RPM_R_VLEN", udint8b());
+    push(&mut off, "RPM_R_VAL", Type::Array {
+        elem: Box::new(byte64()),
+        lo: 0,
+        hi: 7,
+    });
+    push(&mut off, "RPM_EXEC", Type::Bool);
+    push(&mut off, "RPM_BUSY", Type::Bool);
+    push(&mut off, "RPM_DONE", Type::Bool);
+    push(&mut off, "__last_rpm_exec", Type::Bool);
     off
 }
 

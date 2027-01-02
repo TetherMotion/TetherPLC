@@ -10,8 +10,10 @@
 # and verifies the DUT's Simple-ACK, answers Who-Has with an
 # I-Have, ACKs the lifetime-0 cancel, and answers a unicast
 # ReadProperty with a 3-segment Complex-ACK (--seg) that the
-# service must reassemble. The program packs 7 checks into %QD0;
-# the last step expects 0x7f. Unicast only
+# service must reassemble, and answers a ReadPropertyMultiple
+# (svc 14) with a 4-result Complex-ACK (two values + one
+# propertyAccessError). The program packs 8 checks into %QD0;
+# the last step expects 0xff. Unicast only
 # (127.0.0.1) — no broadcast probe needed. Runs without --scan:
 # the PLC free-runs at its task period and each step samples the
 # next committed scan.
@@ -54,7 +56,7 @@ sleep 0.3   # let the peer bind 47808 before the first datagram
     for i in $(seq 0 1499); do
         t=$((i * 10000000))
         if [ "$i" -eq 1499 ]; then
-            echo "step $i time=$t in 0=00 expect 0=7f000000"
+            echo "step $i time=$t in 0=00 expect 0=ff000000"
         else
             echo "step $i time=$t in 0=00"
         fi
@@ -67,7 +69,7 @@ IMG=/tplc_tc3baccov_$$; CTL="$WORK/bacnet_cov.ctl"
     --ctl "$CTL" --settle-ms 800 >"$WORK/sim.log" 2>&1
 rc=$?
 if [ $rc -eq 0 ] && grep -q "all matched" "$WORK/sim.log"; then
-    ok "sim replay: listen/cov-sub/notify/cov-conf/who-has/cancel/seg-read"
+    ok "sim replay: listen/cov-sub/notify/cov-conf/who-has/cancel/seg-read/rpm"
     grep -q "covsub" "$WORK/peer.log" \
         && grep -q "covnotify" "$WORK/peer.log" \
         && grep -q "covconfnotify" "$WORK/peer.log" \
@@ -76,7 +78,8 @@ if [ $rc -eq 0 ] && grep -q "all matched" "$WORK/sim.log"; then
         && grep -q "ihave" "$WORK/peer.log" \
         && grep -q "segcomplexack" "$WORK/peer.log" \
         && grep -q "segack" "$WORK/peer.log" \
-        && ok "peer saw subscribe/notify/cov-conf-ack/who-has/ihave/seg-ack" \
+        && grep -q "rpm specs=" "$WORK/peer.log" \
+        && ok "peer saw subscribe/notify/cov-conf-ack/who-has/ihave/seg-ack/rpm" \
         || bad "peer log incomplete"
 else
     bad "sim replay"

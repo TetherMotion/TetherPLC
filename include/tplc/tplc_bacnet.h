@@ -36,7 +36,7 @@
 extern "C" {
 #endif
 
-#define TPLC_BACNET_ABI_VERSION 2u
+#define TPLC_BACNET_ABI_VERSION 3u
 #define TPLC_BACNET_SVC_NAME "tplc-bacnet"
 #define TPLC_BACNET_HANDLE_INVALID 0u
 #define TPLC_BACNET_PORT 47808u
@@ -45,6 +45,14 @@ extern "C" {
 #define TPLC_BACNET_COV_MAX_VALS 8u
 #define TPLC_BACNET_COV_VAL_CAP 64u
 #define TPLC_BACNET_COV_MSG_SIZE 740u
+
+/* ReadPropertyMultiple (ABI v3): up to 4 read specs per request,
+   up to 8 decoded results reported back */
+#define TPLC_BACNET_RPM_MAX_SPECS   4u
+#define TPLC_BACNET_RPM_MAX_RESULTS 8u
+#define TPLC_BACNET_RPM_VAL_CAP     64u
+#define TPLC_BACNET_RPM_MSG_SIZE    788u
+#define TPLC_BACNET_RPM_F_HAS_IDX   0x01u /* spec prop_idx = array index */
 
 /* service functions */
 #define TPLC_BACNET_F_WHO_IS      1u /* unconfirmed Who-Is          */
@@ -169,6 +177,51 @@ typedef struct TplcBacnetCovMsg {
     TplcBacnetCovVal vals[TPLC_BACNET_COV_MAX_VALS];
 } TplcBacnetCovMsg;         /* 740 bytes */
 
+/* ---- ReadPropertyMultiple (ABI v3) ----
+   bac_rpm_begin sends a confirmed ReadPropertyMultiple (service
+   14): each spec is one ReadAccessSpecification carrying a single
+   propertyReference.  bac_rpm_poll drives the transaction like
+   bac_poll; on ST_OK the Complex-ACK result list is copied into
+   msg->results (up to the slots the caller's struct_size allows,
+   n_results reports the total decoded).  bac_abort releases the
+   handle mid-flight, same as bac_begin transactions. */
+
+typedef struct TplcBacnetRpmSpec {
+    uint32_t obj_type;      /* BACnet object type, e.g. device=8 */
+    uint32_t obj_inst;      /* object instance 0..4194303         */
+    uint32_t prop_id;       /* property identifier, e.g. 85       */
+    uint32_t prop_idx;      /* array index when flags & _HAS_IDX  */
+    uint32_t flags;         /* TPLC_BACNET_RPM_F_*                */
+} TplcBacnetRpmSpec;        /* 20 bytes */
+
+typedef struct TplcBacnetRpmReq {
+    TplcBacnetPeer peer;    /* target device                      */
+    uint32_t n_specs;       /* 1..TPLC_BACNET_RPM_MAX_SPECS       */
+    uint32_t timeout_ms;    /* 0 = 1000 ms default                */
+    TplcBacnetRpmSpec specs[TPLC_BACNET_RPM_MAX_SPECS];
+} TplcBacnetRpmReq;         /* 108 bytes */
+
+typedef struct TplcBacnetRpmResult {
+    uint32_t obj_type;      /* echoed objectIdentifier            */
+    uint32_t obj_inst;
+    uint32_t prop_id;       /* echoed propertyIdentifier          */
+    uint32_t prop_idx;      /* echoed index, 0xFFFFFFFF = absent  */
+    uint32_t err_class;     /* nonzero = propertyAccessError;     */
+    uint32_t err_code;      /*   both hold the BACnet error enums */
+    uint32_t val_type;      /* app tag of the returned value      */
+    uint32_t val_len;       /* bytes in val[]                     */
+    uint8_t  val[TPLC_BACNET_RPM_VAL_CAP];
+} TplcBacnetRpmResult;      /* 96 bytes */
+
+typedef struct TplcBacnetRpmMsg {
+    uint32_t struct_size;   /* sizeof(TplcBacnetRpmMsg) on input   */
+    int32_t  status;        /* TPLC_BACNET_ST_*                   */
+    uint32_t service;       /* echoed service choice (14)         */
+    uint32_t apdu_type;     /* last APDU type seen                */
+    uint32_t n_results;     /* results decoded (may exceed slots) */
+    TplcBacnetRpmResult results[TPLC_BACNET_RPM_MAX_RESULTS];
+} TplcBacnetRpmMsg;         /* 788 bytes */
+
 typedef struct TplcBacnetService {
     uint32_t struct_size;
     uint32_t abi_version;
@@ -241,6 +294,21 @@ typedef struct TplcBacnetService {
                            const TplcBacnetPeer* peer,
                            const uint8_t* name, uint32_t name_len,
                            uint32_t lo, uint32_t hi);
+
+    /* ---- ReadPropertyMultiple (ABI v3) ----
+       bac_rpm_begin opens a transaction for a confirmed
+       ReadPropertyMultiple request; returns TPLC_BACNET_OK and a
+       handle in the same namespace as bac_begin (bac_abort and
+       bac_poll's lifecycle apply, bac_rpm_poll for the result
+       list). */
+    int32_t (*bac_rpm_begin)(void* svc, const TplcBacnetRpmReq* req,
+                             TplcBacnetHandle* out);
+    /* bac_rpm_poll drives the transaction and fills msg with the
+       latest scalar status plus, once terminal, the decoded
+       result list (fields beyond msg->struct_size untouched).
+       Always returns TPLC_BACNET_OK on a live handle. */
+    int32_t (*bac_rpm_poll)(void* svc, TplcBacnetHandle h,
+                            TplcBacnetRpmMsg* msg);
 } TplcBacnetService;
 
 #ifdef __cplusplus
