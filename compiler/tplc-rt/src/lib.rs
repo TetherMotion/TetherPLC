@@ -186,6 +186,7 @@ pub(crate) unsafe fn append_bytes_to_sunits(
 
 mod ads;
 mod aes70;
+mod aoe;
 mod bacnet;
 mod cam;
 mod can_open;

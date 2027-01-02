@@ -15,6 +15,7 @@
 #include <tplc/host/EcDiagService.hpp>
 #include <tplc/host/EcSyncService.hpp>
 #include <tplc/host/EoeService.hpp>
+#include <tplc/host/AoeService.hpp>
 #include <tplc/host/EipService.hpp>
 #include <tplc/host/FifoIoService.hpp>
 #include <tplc/host/FifoService.hpp>
@@ -191,6 +192,8 @@ private:
     VoeService   voe_;
     /* EtherCAT EoE Ethernet tunneling over Tether IO ec.eoe.* params. */
     EoeService   eoe_;
+    /* EtherCAT AoE ADS-over-mailbox over Tether IO ec.aoe.* params. */
+    AoeService   aoe_;
     /* OCPP-J client (WebSocket + JSON-RPC); always available. */
     OcppService   ocpp_;
     /* AES70/OCA audio-control client; always available. */

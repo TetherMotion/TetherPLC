@@ -552,6 +552,140 @@ private:
     uint8_t txFrameNo_ = 0;
 };
 
+/* ---- AoE mailbox transport ---------------------------------------------- */
+
+/* PumpAoeTransport — AoE (ADS commands inside AMS headers, mailbox
+   MbxHeader type nibble 0x01) over the master's register R/W.  The
+   mailbox variant of AoE is connectionless: every AMS datagram is
+   an independent request/response, so "connect/read/write/
+   disconnect" maps to ordinary ADS service commands
+   (READ_DEVICE_INFO=1, READ=2, WRITE=3, READ_STATE=4,
+   WRITE_CONTROL=5, READ_WRITE=9) rather than a session handshake.
+   The 32-byte AMS header is little-endian packed:
+   target netId[6]+port u16, source netId[6]+port u16, cmdId u16,
+   stateFlags u16, cbData u32, errorCode u32, invokeId u32. */
+class PumpAoeTransport {
+public:
+    explicit PumpAoeTransport(EtherCAT::Master& m) : m_(m) {}
+
+    static constexpr uint8_t kMbxType = 0x01;
+    /* ADS service command ids (carried in AMS cmdId) */
+    static constexpr uint16_t kReadDeviceInfo = 0x0001;
+    static constexpr uint16_t kRead            = 0x0002;
+    static constexpr uint16_t kWrite           = 0x0003;
+    static constexpr uint16_t kReadState       = 0x0004;
+    static constexpr uint16_t kWriteControl    = 0x0005;
+    static constexpr uint16_t kReadWrite       = 0x0009;
+    static constexpr size_t   kMaxPayload = 88; /* 128 - 6 - 32 - margin */
+
+    /* One AMS request/response exchange.  `req`/`reqLen` is the ADS
+       command body (follows the 32-byte AMS header); on success
+       `res` receives the response body (after the AMS header),
+       `amsErr` the AMS header errorCode, `invoke` the invokeId used.
+       Stage codes: 0 ok, 1=no mailbox SMs/oversize, 2=SM0 busy,
+       3=write failed, 4=SM1 timeout, 5=bad reply, 6=AMS error. */
+    uint32_t transact(uint16_t slavePos, uint16_t cmd,
+                      const uint8_t* req, size_t reqLen,
+                      uint8_t* res, size_t resCap, size_t* resLen,
+                      uint32_t* amsErr, uint32_t* invoke,
+                      uint32_t timeoutMs = 800, size_t smBytes = 128) {
+        EtherCAT::SlaveAddress addr(slavePos);
+        uint8_t sm0[2] = {}, sm1[2] = {};
+        if (!m_.readRegister(addr, 0x0800, sm0, sizeof sm0, 200) ||
+            !m_.readRegister(addr, 0x0808, sm1, sizeof sm1, 200))
+            return 5;
+        const uint16_t wrAddr = uint16_t(sm0[0]) | (uint16_t(sm0[1]) << 8);
+        const uint16_t rdAddr = uint16_t(sm1[0]) | (uint16_t(sm1[1]) << 8);
+        if (wrAddr == 0 || rdAddr == 0) return 1;
+        if (smBytes < 64 || reqLen + 38 > smBytes ||
+            reqLen > kMaxPayload) return 1;
+        if (!waitSm(addr, 0x0805, false, timeoutMs)) return 2;
+
+        const uint8_t c = uint8_t(mbxCnt_++ & 7);
+        const uint32_t inv = ++invokeId_;
+        std::vector<uint8_t> f(6 + 32 + reqLen);
+        const uint16_t pduLen = uint16_t(32 + reqLen);
+        f[0] = uint8_t(pduLen); f[1] = uint8_t(pduLen >> 8);
+        f[2] = 0x00; f[3] = 0x10;              /* addr 0x1000 */
+        f[4] = 0;
+        f[5] = uint8_t(((c & 7) << 4) | kMbxType);
+        uint8_t* a = f.data() + 6;
+        /* target: any netId, port 851 (TwinCAT AMS port; the slave
+           accepts port 0 or its configured port) */
+        std::memset(a, 0, 6);
+        a[6] = 0x53; a[7] = 0x03;              /* port 851 LE */
+        /* source: pump identity {192,168,1,200,1,1} port 851 */
+        a[8] = 192; a[9] = 168; a[10] = 1; a[11] = 200; a[12] = 1; a[13] = 1;
+        a[14] = 0x53; a[15] = 0x03;
+        a[16] = uint8_t(cmd); a[17] = uint8_t(cmd >> 8);
+        a[18] = 0; a[19] = 0;                  /* stateFlags */
+        const uint32_t cb = uint32_t(reqLen);
+        a[20] = uint8_t(cb); a[21] = uint8_t(cb >> 8);
+        a[22] = uint8_t(cb >> 16); a[23] = uint8_t(cb >> 24);
+        std::memset(a + 24, 0, 8);             /* errorCode + invokeId */
+        a[28] = uint8_t(inv); a[29] = uint8_t(inv >> 8);
+        a[30] = uint8_t(inv >> 16); a[31] = uint8_t(inv >> 24);
+        if (reqLen) std::memcpy(a + 32, req, reqLen);
+
+        if (!m_.writeRegister(addr, wrAddr, f.data(),
+                              uint16_t(f.size()), 500))
+            return 3;
+        if (!waitSm(addr, 0x080D, true, timeoutMs)) return 4;
+
+        std::vector<uint8_t> rb(smBytes, 0);
+        if (!m_.readRegister(addr, rdAddr, rb.data(),
+                             uint16_t(smBytes), 500))
+            return 5;
+        if (rb.size() < 38) return 5;
+        if ((rb[5] & 0x0F) != kMbxType) return 5;
+        const size_t pdu = std::min<size_t>(
+            size_t(uint16_t(rb[0]) | (uint16_t(rb[1]) << 8)),
+            rb.size() - 6);
+        if (pdu < 32) return 5;
+        const uint8_t* p = rb.data() + 6;
+        /* response: cmdId echo + AMS errorCode @24 */
+        const uint16_t rcmd = uint16_t(p[16]) | (uint16_t(p[17]) << 8);
+        if (rcmd != cmd) return 5;
+        uint32_t ae = uint32_t(p[24]) | (uint32_t(p[25]) << 8) |
+                      (uint32_t(p[26]) << 16) | (uint32_t(p[27]) << 24);
+        if (amsErr) *amsErr = ae;
+        if (invoke) *invoke = inv;
+        const size_t n = std::min(pdu - 32, resCap);
+        if (n) std::memcpy(res, p + 32, n);
+        *resLen = n;
+        return ae ? 6 : 0;
+    }
+
+private:
+    bool waitSm(EtherCAT::SlaveAddress addr, uint16_t smStatusAddr,
+                bool wantFull, uint32_t timeoutMs) {
+        const auto deadline = std::chrono::steady_clock::now() +
+            std::chrono::milliseconds(timeoutMs);
+        for (;;) {
+            uint16_t al = 0;
+            m_.readRegister(addr, 0x0130, al, 100);
+            uint8_t st = 0;
+            if (m_.readRegister(addr, smStatusAddr, st, 100) &&
+                ((st & 0x08) != 0) == wantFull)
+                return true;
+            if (std::chrono::steady_clock::now() > deadline)
+                return false;
+            std::this_thread::sleep_for(
+                std::chrono::milliseconds(5));
+        }
+    }
+
+    EtherCAT::Master& m_;
+    uint8_t mbxCnt_ = 0;
+    uint32_t invokeId_ = 0;
+};
+
+/* ec.aoe.slave accepts the chain index (0..N-1) or a real station
+   address — same contract as ec.voe.slave. */
+uint32_t aoeChainIndex(EtherCAT::Master& m, uint16_t sel) {
+    return voeChainIndex(m, sel);
+}
+
 /* ec.eoe.slave accepts the chain index (0..N-1) or a real station
    address — same contract as ec.voe.slave. */
 uint32_t eoeChainIndex(EtherCAT::Master& m, uint16_t sel) {
@@ -1742,8 +1876,34 @@ int main(int argc, char** argv) {
         ++eoeSt.rxcount;
     };
 
+    /* ---- AoE (ADS-over-mailbox) staged state ------------------------ */
+    struct AoeSt {
+        std::mutex mu;
+        uint16_t   slave = 0;
+        uint16_t   cmd = 0;
+        std::vector<uint8_t> up;     /* ADS command body request  */
+        std::vector<uint8_t> down;   /* last response body        */
+        uint8_t    op = 0, result = 0;
+        uint32_t   code = 0, ams = 0, xfer = 0, invoke = 0;
+        char       info[64] = {};
+    };
+    AoeSt aoeSt;
+    std::unique_ptr<PumpAoeTransport> aoeTransport;
+    /* Function-scope for the same dangling-capture reason as the
+       eoe helpers above. */
+    auto aoeIdx = [&](uint16_t& sel, uint32_t& err) -> int32_t {
+        const uint32_t idx = aoeChainIndex(fm.master(), sel);
+        if (idx >= fm.master().getDiscoveredSlaveCount() ||
+            !aoeTransport) {
+            err = 0xFF01;
+            return -1;
+        }
+        return int32_t(idx);
+    };
+
     if (ioPort != 0) {
         eoeTransport = std::make_unique<PumpEoeTransport>(fm.master());
+        aoeTransport = std::make_unique<PumpAoeTransport>(fm.master());
 
         /* op=1: service transact (caller must NOT hold eoeSt.mu) */
         eoeExchange = [&](uint8_t cmd, std::vector<uint8_t>& resp,
@@ -2038,6 +2198,181 @@ int main(int argc, char** argv) {
                        if (n) std::memcpy(dst, eoeSt.rxframe.data(), n);
                        return n;
                    }, PumpEoeTransport::kMaxFrame, nullptr);
+
+        /* ---- ec.aoe.* — AoE/ADS-over-mailbox -----------------------
+           op=1: one AMS request/response transact.  cmd is the ADS
+           service id (1=READ_DEVICE_INFO 2=READ 3=WRITE 4=READ_STATE
+           5=WRITE_CONTROL 9=READ_WRITE); req is the ADS command body
+           (e.g. READ/WRITE: indexGroup/indexOffset/cbLength [+data]
+           [+NUL name] for SYM_VAL_BYNAME).  res returns the response
+           body after the 32-byte AMS header; ec.aoe.ams is the AMS
+           errorCode (0=ok), and the ADS-level errorCode sits at
+           res[0..4] on READ/WRITE-family replies. */
+        addEcParam("ec.aoe.slave", "ec.aoe",
+                   "AoE target slave (chain index or station address)",
+                   ValueType::U16,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(aoeSt.mu);
+                       std::memcpy(dst, &aoeSt.slave, 2);
+                   },
+                   [&](const void* src) {
+                       std::lock_guard<std::mutex> lk(aoeSt.mu);
+                       std::memcpy(&aoeSt.slave, src, 2);
+                   });
+        addEcParam("ec.aoe.cmd", "ec.aoe",
+                   "ADS service id: 1=DEVINFO 2=READ 3=WRITE "
+                   "4=READ_STATE 5=WRITE_CONTROL 9=READ_WRITE",
+                   ValueType::U16,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(aoeSt.mu);
+                       std::memcpy(dst, &aoeSt.cmd, 2);
+                   },
+                   [&](const void* src) {
+                       std::lock_guard<std::mutex> lk(aoeSt.mu);
+                       std::memcpy(&aoeSt.cmd, src, 2);
+                   });
+        addEcParam("ec.aoe.req", "ec.aoe",
+                   "ADS command body after the 32-byte AMS header "
+                   "(READ/WRITE: indexGroup u32, indexOffset u32, "
+                   "cbLength u32, [data], [NUL symbol name])",
+                   ValueType::Binary, nullptr, nullptr,
+                   [&](void* dst, size_t maxLen) -> size_t {
+                       std::lock_guard<std::mutex> lk(aoeSt.mu);
+                       const size_t n = aoeSt.up.size();
+                       if (n > maxLen) return 0;
+                       if (n) std::memcpy(dst, aoeSt.up.data(), n);
+                       return n;
+                   }, PumpAoeTransport::kMaxPayload,
+                   [&](const void* src, size_t len) {
+                       std::lock_guard<std::mutex> lk(aoeSt.mu);
+                       const size_t n =
+                           len > PumpAoeTransport::kMaxPayload
+                               ? PumpAoeTransport::kMaxPayload : len;
+                       aoeSt.up.assign(
+                           static_cast<const uint8_t*>(src),
+                           static_cast<const uint8_t*>(src) + n);
+                   });
+        addEcParam("ec.aoe.op", "ec.aoe",
+                   "Trigger: 1=AMS service transact",
+                   ValueType::U8,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(aoeSt.mu);
+                       std::memcpy(dst, &aoeSt.op, 1);
+                   },
+                   [&](const void* src) {
+                       uint8_t op = 0;
+                       std::memcpy(&op, src, 1);
+                       std::vector<uint8_t> resp;
+                       uint32_t errCode = 0, amsErr = 0, inv = 0;
+                       bool ok = false;
+                       if (op == 1) {
+                           uint16_t sel = 0; uint16_t cmd = 0;
+                           std::vector<uint8_t> req;
+                           {
+                               std::lock_guard<std::mutex> lk(aoeSt.mu);
+                               sel = aoeSt.slave; cmd = aoeSt.cmd;
+                               req = aoeSt.up;
+                           }
+                           errCode = 0;
+                           const int32_t idx = aoeIdx(sel, errCode);
+                           if (idx >= 0) {
+                               uint8_t buf[160];
+                               size_t rlen = 0;
+                               const uint32_t stage =
+                                   aoeTransport->transact(
+                                       uint16_t(idx), cmd,
+                                       req.data(), req.size(),
+                                       buf, sizeof buf, &rlen,
+                                       &amsErr, &inv, 800,
+                                       eoeSmBytes(uint32_t(idx)));
+                               if (stage == 0 || stage == 6) {
+                                   ok = true;
+                                   resp.assign(buf, buf + rlen);
+                               } else {
+                                   errCode = stage;
+                               }
+                           }
+                       } else {
+                           return;
+                       }
+                       std::lock_guard<std::mutex> lk(aoeSt.mu);
+                       aoeSt.op = op;
+                       aoeSt.result = ok ? 1 : 2;
+                       aoeSt.code = errCode;
+                       aoeSt.ams = amsErr;
+                       aoeSt.invoke = inv;
+                       if (ok) {
+                           aoeSt.xfer = uint32_t(resp.size());
+                           aoeSt.down = std::move(resp);
+                       } else {
+                           aoeSt.xfer = 0;
+                       }
+                       std::memset(aoeSt.info, 0, sizeof aoeSt.info);
+                       if (!ok)
+                           std::snprintf(aoeSt.info,
+                               sizeof aoeSt.info,
+                               "AoE op %u failed (code %u)",
+                               unsigned(op), unsigned(errCode));
+                   });
+        addEcParam("ec.aoe.result", "ec.aoe",
+                   "AoE result: 0=idle 1=ok 2=fail",
+                   ValueType::U8,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(aoeSt.mu);
+                       std::memcpy(dst, &aoeSt.result, 1);
+                   }, nullptr);
+        addEcParam("ec.aoe.code", "ec.aoe",
+                   "AoE failure stage code (0=ok, 0xFF01=bad slave, "
+                   "else transport stage)",
+                   ValueType::U32,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(aoeSt.mu);
+                       std::memcpy(dst, &aoeSt.code, 4);
+                   }, nullptr);
+        addEcParam("ec.aoe.ams", "ec.aoe",
+                   "AMS header errorCode of the last reply (0=ok)",
+                   ValueType::U32,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(aoeSt.mu);
+                       std::memcpy(dst, &aoeSt.ams, 4);
+                   }, nullptr);
+        addEcParam("ec.aoe.invoke", "ec.aoe",
+                   "invokeId of the last request",
+                   ValueType::U32,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(aoeSt.mu);
+                       std::memcpy(dst, &aoeSt.invoke, 4);
+                   }, nullptr);
+        addEcParam("ec.aoe.xfer", "ec.aoe",
+                   "Response body length of the last transact",
+                   ValueType::U32,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(aoeSt.mu);
+                       std::memcpy(dst, &aoeSt.xfer, 4);
+                   }, nullptr);
+        addEcParam("ec.aoe.res", "ec.aoe",
+                   "Last response body after the 32-byte AMS header "
+                   "(READ/WRITE replies start with the ADS errorCode "
+                   "u32 then cbLength u32 then data)",
+                   ValueType::Binary, nullptr, nullptr,
+                   [&](void* dst, size_t maxLen) -> size_t {
+                       std::lock_guard<std::mutex> lk(aoeSt.mu);
+                       const size_t n = aoeSt.down.size();
+                       if (n > maxLen) return 0;
+                       if (n) std::memcpy(dst, aoeSt.down.data(), n);
+                       return n;
+                   }, 160, nullptr);
+        addEcParam("ec.aoe.info", "ec.aoe",
+                   "AoE diagnostic string",
+                   ValueType::String, nullptr, nullptr,
+                   [&](void* dst, size_t maxLen) -> size_t {
+                       std::lock_guard<std::mutex> lk(aoeSt.mu);
+                       const size_t n =
+                           strnlen(aoeSt.info, sizeof aoeSt.info);
+                       if (n > maxLen) return 0;
+                       if (n) std::memcpy(dst, aoeSt.info, n);
+                       return n;
+                   }, sizeof aoeSt.info - 1, nullptr);
     }
 
     // catalog/registry/ioSchemas must outlive the server — declare at

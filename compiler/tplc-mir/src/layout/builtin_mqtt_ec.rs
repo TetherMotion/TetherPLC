@@ -295,3 +295,50 @@ pub(super) fn arm_fb_eoe(off: u64, m: &mut Members) -> u64 {
     push(&mut off, "RXFRAME", frame());
     off
 }
+
+/* FB_Aoe — tplc-ecaoe service bridge (EtherCAT AoE = ADS commands
+   inside AMS headers over Tether IO ec.aoe.* params).  REQ/RSP are
+   the ADS command body after the 32-byte AMS header (88/160 B caps). */
+pub(super) fn arm_fb_aoe(off: u64, m: &mut Members) -> u64 {
+    let mut push = |o: &mut u64, n: &str, t: Type| {
+        let a = t.align();
+        *o = (*o + a - 1) & !(a - 1);
+        m.insert(n.to_string(), (*o, t.clone()));
+        *o += t.size();
+    };
+    let mut off = off;
+    let udint = || Type::Int {
+        signed: false,
+        bits: 32,
+    };
+    let dint = || Type::Int {
+        signed: true,
+        bits: 32,
+    };
+    let byte = || Type::Int {
+        signed: false,
+        bits: 8,
+    };
+    let req = || Type::Array {
+        elem: Box::new(byte()),
+        lo: 0,
+        hi: 87,
+    };
+    let rsp = || Type::Array {
+        elem: Box::new(byte()),
+        lo: 0,
+        hi: 159,
+    };
+    push(&mut off, "OP", udint());
+    push(&mut off, "SLAVE", udint());
+    push(&mut off, "CMD", udint());
+    push(&mut off, "RLEN", udint());
+    push(&mut off, "STATUS", dint());
+    push(&mut off, "ERRID", udint());
+    push(&mut off, "XLEN", udint());
+    push(&mut off, "AMS", udint());
+    push(&mut off, "INVOKE", udint());
+    push(&mut off, "REQ", req());
+    push(&mut off, "RSP", rsp());
+    off
+}
