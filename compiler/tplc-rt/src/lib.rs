@@ -194,6 +194,7 @@ mod dmx;
 mod dyn_mem;
 mod ec_diag_read;
 mod ec_sync;
+mod eoe;
 mod eip;
 mod en_ocean;
 mod event_log;
@@ -253,6 +254,7 @@ pub use dyn_mem::*;
 pub use ec_diag_read::*;
 #[allow(unused_imports)]
 pub use ec_sync::*;
+pub use eoe::*;
 #[allow(unused_imports)]
 pub use eip::*;
 #[allow(unused_imports)]

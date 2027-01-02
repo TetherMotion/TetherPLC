@@ -74,6 +74,7 @@ add_library(tplc_host STATIC
   runtime/host/src/ProfinetService.cpp
   runtime/host/src/SoeService.cpp
   runtime/host/src/VoeService.cpp
+  runtime/host/src/EoeService.cpp
   runtime/host/src/OpcUaService.cpp
   runtime/host/src/OpcUaShimService.cpp
   runtime/host/src/EipService.cpp
@@ -689,6 +690,7 @@ if(TARGET tplc_tether_io)
                               runtime/host/src/ProfinetService.cpp
                               runtime/host/src/SoeService.cpp
                               runtime/host/src/VoeService.cpp
+                              runtime/host/src/EoeService.cpp
     PROPERTIES COMPILE_OPTIONS "-std=c++23")
   target_compile_definitions(tplc_host PRIVATE TPLC_HAVE_TETHER_IO)
   target_include_directories(tplc_host PRIVATE
@@ -2106,6 +2108,14 @@ if(NOT CMAKE_CROSSCOMPILING)
         "BUILD=$<TARGET_FILE_DIR:tether-plc>"
         bash ${CMAKE_SOURCE_DIR}/tests/ec/voe_e2e.sh)
     set_tests_properties(ec_voe_e2e PROPERTIES
+      SKIP_RETURN_CODE 77 TIMEOUT 240 RESOURCE_LOCK plc_scan)
+    # EoE Ethernet-tunneling e2e: ec.eoe.* params + FB_EcEoe* ST
+    # wrappers against the emulated fleet's EoE handler (UDP)
+    add_test(NAME ec_eoe_e2e
+      COMMAND ${CMAKE_COMMAND} -E env
+        "BUILD=$<TARGET_FILE_DIR:tether-plc>"
+        bash ${CMAKE_SOURCE_DIR}/tests/ec/eoe_e2e.sh)
+    set_tests_properties(ec_eoe_e2e PROPERTIES
       SKIP_RETURN_CODE 77 TIMEOUT 240 RESOURCE_LOCK plc_scan)
     # Same scenario over raw L2 frames on a veth pair (EC_IFACE mode);
     # skips when runec/ip or CAP_NET_ADMIN is unavailable

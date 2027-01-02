@@ -243,3 +243,55 @@ pub(super) fn arm_fb_voe(off: u64, m: &mut Members) -> u64 {
     push(&mut off, "RSP", payload());
     off
 }
+
+/* FB_Eoe — tplc-ec-eoe service bridge (EtherCAT EoE Ethernet
+   tunneling over Tether IO ec.eoe.* params).  REQ/RSP are service
+   payloads after the 4-byte EoE header (240 B cap); FRAME/RXFRAME
+   are Ethernet frames without FCS (1518 B cap). */
+pub(super) fn arm_fb_eoe(off: u64, m: &mut Members) -> u64 {
+    let mut push = |o: &mut u64, n: &str, t: Type| {
+        let a = t.align();
+        *o = (*o + a - 1) & !(a - 1);
+        m.insert(n.to_string(), (*o, t.clone()));
+        *o += t.size();
+    };
+    let mut off = off;
+    let udint = || Type::Int {
+        signed: false,
+        bits: 32,
+    };
+    let dint = || Type::Int {
+        signed: true,
+        bits: 32,
+    };
+    let byte = || Type::Int {
+        signed: false,
+        bits: 8,
+    };
+    let payload = || Type::Array {
+        elem: Box::new(byte()),
+        lo: 0,
+        hi: 239,
+    };
+    let frame = || Type::Array {
+        elem: Box::new(byte()),
+        lo: 0,
+        hi: 1517,
+    };
+    push(&mut off, "OP", udint());
+    push(&mut off, "SLAVE", udint());
+    push(&mut off, "CMD", udint());
+    push(&mut off, "PORT", udint());
+    push(&mut off, "RLEN", udint());
+    push(&mut off, "FLEN", udint());
+    push(&mut off, "STATUS", dint());
+    push(&mut off, "ERRID", udint());
+    push(&mut off, "XLEN", udint());
+    push(&mut off, "SRES", udint());
+    push(&mut off, "TIMEOUT", udint());
+    push(&mut off, "REQ", payload());
+    push(&mut off, "RSP", payload());
+    push(&mut off, "FRAME", frame());
+    push(&mut off, "RXFRAME", frame());
+    off
+}

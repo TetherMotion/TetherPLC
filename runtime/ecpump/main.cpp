@@ -310,6 +310,254 @@ uint32_t voeChainIndex(EtherCAT::Master& m, uint16_t sel) {
     return n;   /* out of range — callers treat as no slave */
 }
 
+/* ---- EoE mailbox transport ---------------------------------------------- */
+
+/* Poll an SM status register until the mailbox-full bit reaches the
+   wanted state; wantFull=true waits for SM1 full (read side), false
+   waits for SM0 drained (write side). */
+static bool eoeWaitSm(EtherCAT::Master& m, EtherCAT::SlaveAddress addr,
+                      uint16_t smStatusAddr, bool wantFull,
+                      uint32_t timeoutMs) {
+    const auto deadline = std::chrono::steady_clock::now() +
+        std::chrono::milliseconds(timeoutMs);
+    for (;;) {
+        uint16_t al = 0;
+        m.readRegister(addr, 0x0130, al, 100);   /* PDI nudge */
+        uint8_t st = 0;
+        if (m.readRegister(addr, smStatusAddr, st, 100) &&
+            ((st & 0x08) != 0) == wantFull)
+            return true;
+        if (std::chrono::steady_clock::now() > deadline)
+            return false;
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds(5));
+    }
+}
+
+/* PumpEoeTransport — Ethernet-over-EtherCAT (MbxHeader type nibble
+   0x02) over the master's register R/W.  Wire format follows
+   ETG.1000.6/SOEM: a 4-byte EoE header (frameinfo1 u16 =
+   type[3:0]|port[7:4]|lastFrag bit8|timeAppend bit9|timeRequest
+   bit10; frameinfo2 u16 = fragNo[5:0]|offset32[11:6]|frameNo[15:12])
+   followed by service params or Ethernet-frame fragment data.
+   Service types (SET_IP=2/3, SET_FILTER=4/5, GET_IP=6/7,
+   GET_FILTER=8/9) are request/response; FRAGMENT_DATA=0 is
+   fire-and-forget in both directions. */
+class PumpEoeTransport {
+public:
+    explicit PumpEoeTransport(EtherCAT::Master& m) : m_(m) {}
+
+    static constexpr uint8_t kMbxType = 0x02;
+    static constexpr uint8_t kFragData = 0x00;
+    /* service request types this tranche exposes */
+    static constexpr uint8_t kSetIpReq   = 0x02;
+    static constexpr uint8_t kSetFiltReq = 0x04;
+    static constexpr uint8_t kGetIpReq   = 0x06;
+    static constexpr uint8_t kGetFiltReq = 0x08;
+    static constexpr size_t kMaxFrame = 1518;
+
+    /* SM0/SM1 physical addresses from the ESC sync-manager registers;
+       returns false (stage 1) when the slave has no mailbox SMs. */
+    bool smGeometry(EtherCAT::SlaveAddress addr, uint16_t& wrAddr,
+                    uint16_t& rdAddr, uint32_t timeoutMs) {
+        uint8_t sm0[2] = {}, sm1[2] = {};
+        if (!m_.readRegister(addr, 0x0800, sm0, sizeof sm0, timeoutMs) ||
+            !m_.readRegister(addr, 0x0808, sm1, sizeof sm1, timeoutMs))
+            return false;
+        wrAddr = uint16_t(sm0[0]) | (uint16_t(sm0[1]) << 8);
+        rdAddr = uint16_t(sm1[0]) | (uint16_t(sm1[1]) << 8);
+        return wrAddr != 0 && rdAddr != 0;
+    }
+
+    /* Write one MbxHeader+payload frame to SM0, waiting for SM0 to
+       drain first.  Returns stage code (0 ok). */
+    uint32_t writeSm0(EtherCAT::SlaveAddress addr, uint16_t wrAddr,
+                      const uint8_t* frame, uint16_t frameLen,
+                      uint32_t timeoutMs) {
+        if (!eoeWaitSm(m_, addr, 0x0805, false, timeoutMs)) return 3;
+        if (!m_.writeRegister(addr, wrAddr, frame, frameLen, 500))
+            return 4;
+        return 0;
+    }
+
+    /* Read one SM1 frame when full; returns false on timeout/bus
+       error.  `out` receives the raw SM contents; caller parses the
+       MbxHeader. */
+    bool readSm1(EtherCAT::SlaveAddress addr, uint16_t rdAddr,
+                 size_t smBytes, uint32_t timeoutMs,
+                 std::vector<uint8_t>& out) {
+        if (!eoeWaitSm(m_, addr, 0x080D, true, timeoutMs)) return false;
+        out.assign(smBytes, 0);
+        if (!m_.readRegister(addr, rdAddr, out.data(),
+                             uint16_t(smBytes),
+                             timeoutMs ? timeoutMs : 1000))
+            return false;
+        return true;
+    }
+
+    /* Service transact: cmd is a request type (2/4/6/8); `payload`
+       follows the 4-byte EoE header in the request.  On success
+       `res` receives the response bytes AFTER the 4-byte EoE header
+       (i.e. starting at the u16 result / param flags), `sres`
+       receives the u16 result code, and the reply's frameinfo1 type
+       is sanity-checked against cmd+1. */
+    uint32_t transact(uint16_t slavePos, uint8_t cmd, uint8_t port,
+                      const uint8_t* payload, size_t payloadLen,
+                      uint8_t* res, size_t resCap, size_t* resLen,
+                      uint16_t* sres, uint32_t timeoutMs = 800,
+                      size_t smBytes = 128) {
+        EtherCAT::SlaveAddress addr(slavePos);
+        uint16_t wrAddr = 0, rdAddr = 0;
+        if (!smGeometry(addr, wrAddr, rdAddr, 200)) return 1;
+        if (smBytes < 32) return 1;
+        /* MbxHeader(6) + EoE header(4) + payload must fit SM0 */
+        if (payloadLen + 10 > smBytes || payloadLen > 240) return 2;
+
+        const uint8_t c = uint8_t(mbxCnt_++ & 7);
+        std::vector<uint8_t> frame(6 + 4 + payloadLen);
+        const uint16_t pduLen = uint16_t(4 + payloadLen);
+        frame[0] = uint8_t(pduLen); frame[1] = uint8_t(pduLen >> 8);
+        frame[2] = 0x00; frame[3] = 0x10; /* addr 0x1000 */
+        frame[4] = 0;
+        frame[5] = uint8_t(((c & 7) << 4) | kMbxType);
+        eoeHeader(frame.data() + 6, cmd, port, true, 0, 0, 0);
+        if (payloadLen)
+            std::memcpy(frame.data() + 10, payload, payloadLen);
+
+        uint32_t st = writeSm0(addr, wrAddr, frame.data(),
+                               uint16_t(frame.size()), timeoutMs);
+        if (st) return st;
+
+        std::vector<uint8_t> rb;
+        if (!readSm1(addr, rdAddr, smBytes, timeoutMs, rb)) return 5;
+        if (rb.size() < 12) return 6;
+        if ((rb[5] & 0x0F) != kMbxType) return 6;
+        const size_t pdu = std::min<size_t>(
+            size_t(uint16_t(rb[0]) | (uint16_t(rb[1]) << 8)),
+            rb.size() - 6);
+        if (pdu < 4) return 6;
+        const uint8_t* p = rb.data() + 6;
+        const uint16_t fi1 = uint16_t(p[0]) | (uint16_t(p[1]) << 8);
+        const uint8_t rtype = uint8_t(fi1 & 0x0F);
+        if (rtype != uint8_t(cmd + 1)) return 6;   /* response type */
+        if (sres) *sres = uint16_t(p[2]) | (uint16_t(p[3]) << 8);
+        const size_t n = std::min(pdu - 4, resCap);
+        if (n) std::memcpy(res, p + 4, n);
+        *resLen = n;
+        return 0;
+    }
+
+    /* Master→slave frame TX: fragment `frame` into FRAGMENT_DATA
+       PDUs (SOEM convention — non-final payloads are multiples of
+       32, frag0's offset field carries the total-size hint) and
+       write each to SM0.  Fire-and-forget: no SM1 reply is read.
+       Returns stage code; `frags` receives the fragment count. */
+    uint32_t sendFrame(uint16_t slavePos, const uint8_t* frame,
+                       size_t frameLen, uint8_t port,
+                       uint32_t* frags, uint32_t timeoutMs = 800,
+                       size_t smBytes = 128) {
+        EtherCAT::SlaveAddress addr(slavePos);
+        uint16_t wrAddr = 0, rdAddr = 0;
+        if (!smGeometry(addr, wrAddr, rdAddr, 200)) return 1;
+        if (frameLen == 0 || frameLen > kMaxFrame) return 2;
+        /* MbxHeader(6) + EoE header(4) leave smBytes-10 for payload */
+        if (smBytes < 42) return 1;
+        const size_t maxData = smBytes - 10;
+
+        size_t off = 0;
+        uint8_t fragNo = 0;
+        uint32_t count = 0;
+        for (;;) {
+            const size_t remain = frameLen - off;
+            const bool last = remain <= maxData;
+            size_t pay;
+            if (last) {
+                pay = remain;
+            } else {
+                pay = (maxData >> 5) << 5;   /* 32-byte quantum */
+            }
+            const uint16_t total32 =
+                uint16_t((frameLen + 31) >> 5);
+            const uint16_t off32 =
+                fragNo == 0 ? total32 : uint16_t(off >> 5);
+
+            const uint8_t c = uint8_t(mbxCnt_++ & 7);
+            std::vector<uint8_t> f(10 + pay);
+            const uint16_t pduLen = uint16_t(4 + pay);
+            f[0] = uint8_t(pduLen); f[1] = uint8_t(pduLen >> 8);
+            f[2] = 0x00; f[3] = 0x10;
+            f[4] = 0;
+            f[5] = uint8_t(((c & 7) << 4) | kMbxType);
+            eoeHeader(f.data() + 6, kFragData, port, last,
+                      fragNo, off32, uint8_t(txFrameNo_ & 0x0F));
+            std::memcpy(f.data() + 10, frame + off, pay);
+
+            uint32_t st = writeSm0(addr, wrAddr, f.data(),
+                                   uint16_t(f.size()), timeoutMs);
+            if (st) return st;
+            ++count;
+            off += pay;
+            ++fragNo;
+            if (last) break;
+        }
+        if (frags) *frags = count;
+        txFrameNo_ = uint8_t((txFrameNo_ + 1) & 0x0F);
+        return 0;
+    }
+
+    /* Single-shot SM1 poll for unsolicited slave→master fragments.
+       Returns 1 when a fragment was consumed into `frag` (raw EoE
+       PDU, header included), 0 when SM1 was empty, <0 stage code. */
+    int pollFragment(uint16_t slavePos, uint32_t timeoutMs,
+                     size_t smBytes, std::vector<uint8_t>& frag) {
+        EtherCAT::SlaveAddress addr(slavePos);
+        uint16_t wrAddr = 0, rdAddr = 0;
+        if (!smGeometry(addr, wrAddr, rdAddr, 200)) return -1;
+        std::vector<uint8_t> rb;
+        /* short poll — unsolicited data may not be there yet */
+        if (!eoeWaitSm(m_, addr, 0x080D, true,
+                       timeoutMs ? timeoutMs : 50))
+            return 0;
+        rb.assign(smBytes, 0);
+        if (!m_.readRegister(addr, rdAddr, rb.data(),
+                             uint16_t(smBytes), 500))
+            return -6;
+        if (rb.size() < 10) return -6;
+        if ((rb[5] & 0x0F) != kMbxType) return -6;
+        const size_t pdu = std::min<size_t>(
+            size_t(uint16_t(rb[0]) | (uint16_t(rb[1]) << 8)),
+            rb.size() - 6);
+        if (pdu < 4 || pdu > rb.size() - 6) return -6;
+        frag.assign(rb.begin() + 6, rb.begin() + 6 + pdu);
+        return 1;
+    }
+
+private:
+    /* frameinfo1/frameinfo2 LE header (ETG.1000.6). */
+    static void eoeHeader(uint8_t* p, uint8_t type, uint8_t port,
+                          bool lastFragment, uint8_t fragNo,
+                          uint16_t frameOffset32, uint8_t frameNo) {
+        const uint16_t fi1 = uint16_t(type & 0x0F) |
+            (uint16_t((port & 0x0F) << 4)) |
+            (lastFragment ? 0x0100 : 0);
+        const uint16_t fi2 = uint16_t(fragNo & 0x3F) |
+            (uint16_t((frameOffset32 & 0x3F) << 6)) |
+            (uint16_t((frameNo & 0x0F) << 12));
+        p[0] = uint8_t(fi1);       p[1] = uint8_t(fi1 >> 8);
+        p[2] = uint8_t(fi2);       p[3] = uint8_t(fi2 >> 8);
+    }
+
+    EtherCAT::Master& m_;
+    uint8_t mbxCnt_ = 0;
+    uint8_t txFrameNo_ = 0;
+};
+
+/* ec.eoe.slave accepts the chain index (0..N-1) or a real station
+   address — same contract as ec.voe.slave. */
+uint32_t eoeChainIndex(EtherCAT::Master& m, uint16_t sel) {
+    return voeChainIndex(m, sel);
+}
+
 /* ---- Tether IO surface (master-side PDO views) --------------------------- */
 
 struct IoSchemas {
@@ -1374,6 +1622,422 @@ int main(int argc, char** argv) {
                        std::memcpy(dst, voeSt.info, n);
                        return n;
                    }, 64, nullptr);
+    }
+
+    /* ---- ec.eoe.* — Ethernet-over-EtherCAT --------------------------
+       Three ops on ec.eoe.op:
+         1 = service transact — EoE header (type=ec.eoe.cmd, port=
+             ec.eoe.port, LAST_FRAGMENT) + ec.eoe.req payload to SM0,
+             SM1 reply parsed; ec.eoe.res = reply bytes after the
+             4-byte EoE header, ec.eoe.sres = u16 result code.
+         2 = TX frame — ec.eoe.frame fragmented into FRAGMENT_DATA
+             PDUs (SOEM 32-byte-quantum convention) written to SM0,
+             fire-and-forget.
+         3 = RX poll — one-shot SM1 drain; unsolicited slave→master
+             fragments are reassembled by frame number into
+             ec.eoe.rxframe (ec.eoe.rxcount/rxlen/rxfail status).
+       Same exchange-thread/blocking model as ec.voe.*. */
+    struct EoeSt {
+        std::mutex mu;
+        uint16_t   slave = 0;
+        uint8_t    cmd = 0, port = 0;
+        std::vector<uint8_t> up;     /* service request payload  */
+        std::vector<uint8_t> frame;  /* staged TX Ethernet frame */
+        std::vector<uint8_t> down;   /* last service reply body  */
+        uint8_t    op = 0, result = 0;
+        uint32_t   code = 0, xfer = 0;
+        uint16_t   sres = 0;
+        char       info[64] = {};
+        /* RX reassembly state (guarded by mu) */
+        uint32_t   rxcount = 0, rxfail = 0, rxlen = 0;
+        std::vector<uint8_t> rxframe;
+        struct RxFrag { uint16_t off; std::vector<uint8_t> data; };
+        std::map<uint16_t, std::vector<RxFrag>> rxfrags;
+        uint16_t   rxSlave = 0xFFFF;
+    };
+    EoeSt eoeSt;
+    std::unique_ptr<PumpEoeTransport> eoeTransport;
+    std::function<bool(uint8_t, std::vector<uint8_t>&, uint32_t&)> eoeExchange;
+    std::function<bool(std::vector<uint8_t>&, uint32_t&)> eoeTxFrame;
+    std::function<uint8_t(std::vector<uint8_t>&, uint16_t&, uint32_t&)> eoeRxPoll;
+
+    /* These helpers MUST live at function scope: the param writeFns
+       and std::functions below capture them by reference and are
+       invoked long after the `if (ioPort != 0)` block exits — a
+       block-local lambda would dangle (same bug class as the VoE
+       exchange lambda). */
+    auto eoeSmBytes = [&](uint32_t idx) -> size_t {
+        if (idx < discovered.size() && discovered[idx].mailbox_config) {
+            const auto& mc = *discovered[idx].mailbox_config;
+            const size_t rx = mc.std_rx_size, tx = mc.std_tx_size;
+            if (rx && tx) return std::min(rx, tx);
+        }
+        return 128;
+    };
+    auto eoeIdx = [&](uint16_t& sel, uint32_t& err) -> int32_t {
+        const uint32_t idx = eoeChainIndex(fm.master(), sel);
+        if (idx >= fm.master().getDiscoveredSlaveCount() ||
+            !eoeTransport) {
+            err = 0xFF01;
+            return -1;
+        }
+        return int32_t(idx);
+    };
+    /* Reassemble one fragment PDU into eoeSt.rxframe.  Caller holds
+       eoeSt.mu. */
+    auto eoeAbsorb = [&](const std::vector<uint8_t>& pdu,
+                         uint16_t slavePos) {
+        if (pdu.size() < 8) { ++eoeSt.rxfail; return; }
+        const uint16_t fi1 = uint16_t(pdu[0]) | (uint16_t(pdu[1]) << 8);
+        const uint16_t fi2 = uint16_t(pdu[2]) | (uint16_t(pdu[3]) << 8);
+        if ((fi1 & 0x0F) != PumpEoeTransport::kFragData) {
+            ++eoeSt.rxfail; return;
+        }
+        const bool last = (fi1 & 0x0100) != 0;
+        const uint8_t fragNo = uint8_t(fi2 & 0x3F);
+        const uint16_t frameNo = uint16_t((fi2 >> 12) & 0x0F);
+        /* frag0's offset field is the total-size hint; its real
+           offset is 0. */
+        const uint16_t off32 = fragNo == 0 ? 0
+            : uint16_t((fi2 >> 6) & 0x3F);
+        const size_t off = size_t(off32) * 32;
+        if (off + (pdu.size() - 4) > 2048) { ++eoeSt.rxfail; return; }
+        if (eoeSt.rxSlave != slavePos) {
+            eoeSt.rxfrags.clear();
+            eoeSt.rxSlave = slavePos;
+        }
+        auto& slot = eoeSt.rxfrags[frameNo];
+        if (slot.size() >= 64) { ++eoeSt.rxfail; return; }
+        EoeSt::RxFrag rf;
+        rf.off = uint16_t(off);
+        rf.data.assign(pdu.begin() + 4, pdu.end());
+        slot.push_back(std::move(rf));
+        if (!last) return;
+        /* last fragment: move the fragment list out BEFORE erasing
+           the map slot — a reference into the map would dangle. */
+        auto it = eoeSt.rxfrags.find(frameNo);
+        std::vector<EoeSt::RxFrag> frags = std::move(it->second);
+        eoeSt.rxfrags.erase(it);
+        /* sort by offset and check contiguity */
+        std::sort(frags.begin(), frags.end(),
+                  [](const EoeSt::RxFrag& a, const EoeSt::RxFrag& b) {
+                      return a.off < b.off;
+                  });
+        size_t expect = 0;
+        bool gap = false;
+        for (const auto& f : frags) {
+            if (f.off != expect) { gap = true; break; }
+            expect += f.data.size();
+        }
+        if (gap || expect == 0 || expect > PumpEoeTransport::kMaxFrame) {
+            ++eoeSt.rxfail;
+            return;
+        }
+        eoeSt.rxframe.clear();
+        eoeSt.rxframe.reserve(expect);
+        for (const auto& f : frags)
+            eoeSt.rxframe.insert(eoeSt.rxframe.end(),
+                                 f.data.begin(), f.data.end());
+        eoeSt.rxlen = uint32_t(expect);
+        ++eoeSt.rxcount;
+    };
+
+    if (ioPort != 0) {
+        eoeTransport = std::make_unique<PumpEoeTransport>(fm.master());
+
+        /* op=1: service transact (caller must NOT hold eoeSt.mu) */
+        eoeExchange = [&](uint8_t cmd, std::vector<uint8_t>& resp,
+                          uint32_t& errCode) -> bool {
+            uint16_t sel = 0; uint8_t port = 0;
+            std::vector<uint8_t> req;
+            {
+                std::lock_guard<std::mutex> lk(eoeSt.mu);
+                sel = eoeSt.slave; port = eoeSt.port;
+                req = eoeSt.up;
+            }
+            errCode = 0;
+            uint16_t sres = 0;
+            uint8_t buf[256];
+            size_t rlen = 0;
+            const int32_t idx = eoeIdx(sel, errCode);
+            if (idx < 0) return false;
+            const uint32_t stage = eoeTransport->transact(
+                uint16_t(idx), cmd, port,
+                req.data(), req.size(),
+                buf, sizeof buf, &rlen, &sres, 800, eoeSmBytes(idx));
+            if (stage != 0) { errCode = stage; return false; }
+            resp.assign(buf, buf + rlen);
+            std::lock_guard<std::mutex> lk(eoeSt.mu);
+            eoeSt.sres = sres;
+            return true;
+        };
+
+        /* op=2: fragment + write the staged Ethernet frame */
+        eoeTxFrame = [&](std::vector<uint8_t>& frame,
+                         uint32_t& errCode) -> bool {
+            uint16_t sel = 0;
+            {
+                std::lock_guard<std::mutex> lk(eoeSt.mu);
+                sel = eoeSt.slave; frame = eoeSt.frame;
+            }
+            errCode = 0;
+            const int32_t idx = eoeIdx(sel, errCode);
+            if (idx < 0) return false;
+            uint32_t frags = 0;
+            const uint32_t stage = eoeTransport->sendFrame(
+                uint16_t(idx), frame.data(), frame.size(), 0,
+                &frags, 800, eoeSmBytes(idx));
+            if (stage != 0) { errCode = stage; return false; }
+            std::lock_guard<std::mutex> lk(eoeSt.mu);
+            eoeSt.xfer = frags;
+            return true;
+        };
+
+        /* op=3: one SM1 poll + fragment reassembly.  Returns
+           1=fragment consumed (frame may have completed),
+           0=SM1 empty, 2=error. */
+        eoeRxPoll = [&](std::vector<uint8_t>& fragOut, uint16_t& posOut,
+                        uint32_t& errCode) -> uint8_t {
+            uint16_t sel = 0;
+            {
+                std::lock_guard<std::mutex> lk(eoeSt.mu);
+                sel = eoeSt.slave;
+            }
+            errCode = 0;
+            const int32_t idx = eoeIdx(sel, errCode);
+            if (idx < 0) return 2;
+            const uint16_t slavePos = uint16_t(idx);
+            std::vector<uint8_t> frag;
+            const int pr = eoeTransport->pollFragment(
+                slavePos, 60, eoeSmBytes(idx), frag);
+            if (pr == 0) return 0;
+            if (pr < 0) { errCode = uint32_t(-pr) * 0x100; return 2; }
+            fragOut = std::move(frag);
+            posOut = slavePos;
+            return 1;
+        };
+
+
+        addEcParam("ec.eoe.slave", "ec.eoe",
+                   "EoE target slave (chain index or station address)",
+                   ValueType::U16,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(eoeSt.mu);
+                       std::memcpy(dst, &eoeSt.slave, 2);
+                   },
+                   [&](const void* src) {
+                       std::lock_guard<std::mutex> lk(eoeSt.mu);
+                       std::memcpy(&eoeSt.slave, src, 2);
+                   });
+        addEcParam("ec.eoe.cmd", "ec.eoe",
+                   "EoE service type for op=1: 2=SET_IP 4=SET_FILTER "
+                   "6=GET_IP 8=GET_FILTER",
+                   ValueType::U8,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(eoeSt.mu);
+                       std::memcpy(dst, &eoeSt.cmd, 1);
+                   },
+                   [&](const void* src) {
+                       std::lock_guard<std::mutex> lk(eoeSt.mu);
+                       std::memcpy(&eoeSt.cmd, src, 1);
+                   });
+        addEcParam("ec.eoe.port", "ec.eoe",
+                   "EoE port nibble for frame types",
+                   ValueType::U8,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(eoeSt.mu);
+                       std::memcpy(dst, &eoeSt.port, 1);
+                   },
+                   [&](const void* src) {
+                       std::lock_guard<std::mutex> lk(eoeSt.mu);
+                       std::memcpy(&eoeSt.port, src, 1);
+                   });
+        addEcParam("ec.eoe.req", "ec.eoe",
+                   "EoE service payload after the 4-byte EoE header "
+                   "(e.g. SET_IP: u8 flags + fields)",
+                   ValueType::Binary, nullptr, nullptr,
+                   [&](void* dst, size_t maxLen) -> size_t {
+                       std::lock_guard<std::mutex> lk(eoeSt.mu);
+                       const size_t n = eoeSt.up.size();
+                       if (n > maxLen) return 0;
+                       if (n) std::memcpy(dst, eoeSt.up.data(), n);
+                       return n;
+                   }, 240,
+                   [&](const void* src, size_t len) {
+                       std::lock_guard<std::mutex> lk(eoeSt.mu);
+                       const size_t n = len > 240 ? 240 : len;
+                       eoeSt.up.assign(
+                           static_cast<const uint8_t*>(src),
+                           static_cast<const uint8_t*>(src) + n);
+                   });
+        addEcParam("ec.eoe.frame", "ec.eoe",
+                   "Ethernet frame (no FCS, max 1518) for op=2 TX",
+                   ValueType::Binary, nullptr, nullptr,
+                   [&](void* dst, size_t maxLen) -> size_t {
+                       std::lock_guard<std::mutex> lk(eoeSt.mu);
+                       const size_t n = eoeSt.frame.size();
+                       if (n > maxLen) return 0;
+                       if (n) std::memcpy(dst, eoeSt.frame.data(), n);
+                       return n;
+                   }, PumpEoeTransport::kMaxFrame,
+                   [&](const void* src, size_t len) {
+                       std::lock_guard<std::mutex> lk(eoeSt.mu);
+                       const size_t n =
+                           len > PumpEoeTransport::kMaxFrame
+                               ? PumpEoeTransport::kMaxFrame : len;
+                       eoeSt.frame.assign(
+                           static_cast<const uint8_t*>(src),
+                           static_cast<const uint8_t*>(src) + n);
+                   });
+        addEcParam("ec.eoe.op", "ec.eoe",
+                   "Trigger: 1=service transact, 2=TX frame, "
+                   "3=RX poll (one SM1 fragment)",
+                   ValueType::U8,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(eoeSt.mu);
+                       std::memcpy(dst, &eoeSt.op, 1);
+                   },
+                   [&](const void* src) {
+                       uint8_t op = 0;
+                       std::memcpy(&op, src, 1);
+                       std::vector<uint8_t> resp, frag;
+                       uint32_t errCode = 0;
+                       bool ok = false;
+                       uint8_t consumed = 0;
+                       switch (op) {
+                       case 1: {
+                           uint8_t cmd = 0;
+                           { std::lock_guard<std::mutex> lk(eoeSt.mu);
+                             cmd = eoeSt.cmd; }
+                           if (cmd != PumpEoeTransport::kSetIpReq &&
+                               cmd != PumpEoeTransport::kSetFiltReq &&
+                               cmd != PumpEoeTransport::kGetIpReq &&
+                               cmd != PumpEoeTransport::kGetFiltReq) {
+                               errCode = 0x2001;   /* bad cmd */
+                               break;
+                           }
+                           ok = eoeExchange(cmd, resp, errCode);
+                           break;
+                       }
+                       case 2:
+                           ok = eoeTxFrame(frag, errCode);
+                           break;
+                       case 3: {
+                           uint16_t rpos = 0;
+                           consumed = eoeRxPoll(frag, rpos, errCode);
+                           ok = (consumed == 1);
+                           if (consumed == 1) {
+                               std::lock_guard<std::mutex> lk(eoeSt.mu);
+                               eoeAbsorb(frag, rpos);
+                           }
+                           break;
+                       }
+                       default:
+                           return;
+                       }
+                       std::lock_guard<std::mutex> lk(eoeSt.mu);
+                       eoeSt.op = op;
+                       /* op=3 reports 0 when SM1 was simply empty;
+                          ops 1/2 report 2 on any failure */
+                       eoeSt.result = ok ? 1
+                           : (op == 3 && consumed == 0 ? 0 : 2);
+                       eoeSt.code = errCode;
+                       if (op == 1) {
+                           eoeSt.xfer = ok ? uint32_t(resp.size()) : 0;
+                           if (ok) eoeSt.down = std::move(resp);
+                       } else if (op == 3) {
+                           eoeSt.xfer = consumed == 1
+                               ? uint32_t(frag.size() - 4) : 0;
+                       }
+                       std::memset(eoeSt.info, 0, sizeof eoeSt.info);
+                       if (!ok && consumed != 0)
+                           std::snprintf(eoeSt.info, sizeof eoeSt.info,
+                               "EoE op %u failed (code %u)",
+                               unsigned(op), unsigned(errCode));
+                   });
+        addEcParam("ec.eoe.result", "ec.eoe",
+                   "EoE result: 0=idle/empty 1=ok 2=fail",
+                   ValueType::U8,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(eoeSt.mu);
+                       std::memcpy(dst, &eoeSt.result, 1);
+                   }, nullptr);
+        addEcParam("ec.eoe.code", "ec.eoe",
+                   "EoE error/stage code of the last op",
+                   ValueType::U32,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(eoeSt.mu);
+                       std::memcpy(dst, &eoeSt.code, 4);
+                   }, nullptr);
+        addEcParam("ec.eoe.xfer", "ec.eoe",
+                   "op=1 reply bytes / op=2 fragment count / "
+                   "op=3 fragment payload bytes",
+                   ValueType::U32,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(eoeSt.mu);
+                       std::memcpy(dst, &eoeSt.xfer, 4);
+                   }, nullptr);
+        addEcParam("ec.eoe.sres", "ec.eoe",
+                   "EoE result code from the slave reply (op=1)",
+                   ValueType::U16,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(eoeSt.mu);
+                       std::memcpy(dst, &eoeSt.sres, 2);
+                   }, nullptr);
+        addEcParam("ec.eoe.res", "ec.eoe",
+                   "EoE reply body after the 4-byte EoE header "
+                   "(max 240 bytes)",
+                   ValueType::Binary, nullptr, nullptr,
+                   [&](void* dst, size_t maxLen) -> size_t {
+                       std::lock_guard<std::mutex> lk(eoeSt.mu);
+                       const size_t n = eoeSt.down.size();
+                       if (n > maxLen) return 0;
+                       if (n) std::memcpy(dst, eoeSt.down.data(), n);
+                       return n;
+                   }, 240, nullptr);
+        addEcParam("ec.eoe.info", "ec.eoe",
+                   "EoE error text (NUL-terminated)",
+                   ValueType::Binary, nullptr, nullptr,
+                   [&](void* dst, size_t maxLen) -> size_t {
+                       std::lock_guard<std::mutex> lk(eoeSt.mu);
+                       const size_t n = strnlen(eoeSt.info,
+                                                sizeof eoeSt.info);
+                       if (n > maxLen) return 0;
+                       std::memcpy(dst, eoeSt.info, n);
+                       return n;
+                   }, 64, nullptr);
+        addEcParam("ec.eoe.rxcount", "ec.eoe",
+                   "Completed slave->master Ethernet frames",
+                   ValueType::U32,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(eoeSt.mu);
+                       std::memcpy(dst, &eoeSt.rxcount, 4);
+                   }, nullptr);
+        addEcParam("ec.eoe.rxlen", "ec.eoe",
+                   "Length of the last completed RX frame",
+                   ValueType::U32,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(eoeSt.mu);
+                       std::memcpy(dst, &eoeSt.rxlen, 4);
+                   }, nullptr);
+        addEcParam("ec.eoe.rxfail", "ec.eoe",
+                   "RX reassembly errors",
+                   ValueType::U32,
+                   [&](void* dst) {
+                       std::lock_guard<std::mutex> lk(eoeSt.mu);
+                       std::memcpy(dst, &eoeSt.rxfail, 4);
+                   }, nullptr);
+        addEcParam("ec.eoe.rxframe", "ec.eoe",
+                   "Last completed slave->master Ethernet frame "
+                   "(no FCS, max 1518)",
+                   ValueType::Binary, nullptr, nullptr,
+                   [&](void* dst, size_t maxLen) -> size_t {
+                       std::lock_guard<std::mutex> lk(eoeSt.mu);
+                       const size_t n = eoeSt.rxframe.size();
+                       if (n > maxLen) return 0;
+                       if (n) std::memcpy(dst, eoeSt.rxframe.data(), n);
+                       return n;
+                   }, PumpEoeTransport::kMaxFrame, nullptr);
     }
 
     // catalog/registry/ioSchemas must outlive the server — declare at

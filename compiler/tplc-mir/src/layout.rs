@@ -222,6 +222,7 @@ pub fn builtin_fb_layout(name: &str) -> Option<FbLayout> {
         "FB_Profinet" => off = builtin_misc_fb::arm_fb_profinet(off, &mut m),
         "FB_Soe" => off = builtin_misc_fb::arm_fb_soe(off, &mut m),
         "FB_Voe" => off = builtin_mqtt_ec::arm_fb_voe(off, &mut m),
+        "FB_Eoe" => off = builtin_mqtt_ec::arm_fb_eoe(off, &mut m),
         "FB_Ocpp" => off = builtin_misc_fb::arm_fb_ocpp(off, &mut m),
         "FB_Aes70" => off = builtin_misc_fb::arm_fb_aes70(off, &mut m),
         "FB_Dmx" => off = builtin_tail_a::arm_fb_dmx(off, &mut m),

@@ -336,6 +336,12 @@ void* HostServices::getService(const char* name, uint32_t len) {
             return const_cast<TplcEcVoeService*>(&voe_.table());
         return nullptr;
     }
+    if (len == 9 && memcmp(name, "tplc-eceoe", 9) == 0) {
+        /* EtherCAT EoE Ethernet tunneling: only when ec.eoe.* live. */
+        if (eoe_.active())
+            return const_cast<TplcEcEoeService*>(&eoe_.table());
+        return nullptr;
+    }
     if (len == 8 && memcmp(name, "tplc-sym", 8) == 0) {
         /* By-name symbol access (Tc2_DataExchange). */
         return const_cast<TplcSymService*>(&sym_.table());
