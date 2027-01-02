@@ -11,6 +11,11 @@ cd "$(dirname "$0")/../.."
 
 TPLCC=${TPLCC:-compiler/target/debug/tplcc}
 QEMU_ARM=${QEMU_ARM:-$(command -v qemu-arm || true)}
+# cortex-m4: the objects are compiled for ARMv7E-M and the Thumb
+# semihosting prologue traps on qemu-arm's default (A-profile) CPU.
+# qemu-arm accepts M-profile names even though Linux user-mode is
+# A-profile; override with QEMU_ARM_CPU if a qemu build rejects it.
+QEMU_ARM_CPU=${QEMU_ARM_CPU:-cortex-m4}
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
@@ -91,7 +96,7 @@ arm-none-eabi-gcc -O2 -mcpu=cortex-m4 -mthumb -specs=rdimon.specs \
          echo "== $pass pass, $fail fail"; exit 1; }
 ok "blob harness cross-compiled"
 
-out=$("$QEMU_ARM" "$WORK/mcu_blob.elf" "$WORK/prog.tplb" 2>&1); rc=$?
+out=$("$QEMU_ARM" -cpu "$QEMU_ARM_CPU" "$WORK/mcu_blob.elf" "$WORK/prog.tplb" 2>&1); rc=$?
 echo "$out"
 echo "$out" | grep -q '== PASS (0 fail)' && [ "$rc" -eq 0 ] \
     && ok "TPLB blob loads + module runs under qemu-arm" \

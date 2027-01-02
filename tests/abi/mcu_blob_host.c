@@ -43,8 +43,21 @@ static const TplbImport imports[] = {
     { "__aeabi_f2d",   (uintptr_t)__aeabi_f2d   },
 };
 
-/* static memory — the SRAM placement an MCU firmware would use */
-static uint8_t ram[65536] __attribute__((aligned(4096)));
+/* static memory — the SRAM placement an MCU firmware would use.
+   `ram` is the blob load region: it MUST be executable — the
+   loader writes module code there and the harness calls into it.
+   Plain .bss is RW-only and qemu-user enforces guest page
+   permissions, so the first blx into the blob faults.  The asm
+   below places `ram` in a dedicated "awx" section, which lands in
+   an RWX PT_LOAD; on real silicon this models executable SRAM /
+   ITCM (the TPLB loader contract requires exec-capable memory). */
+#define TPLB_RAM_SIZE 65536u
+extern uint8_t ram[TPLB_RAM_SIZE];
+__asm__(".section .tplb_ram,\"awx\",@nobits\n"
+        ".balign 12\n"
+        ".globl ram\n"
+        "ram: .space 65536\n"
+        ".previous\n");
 static uint8_t state[16384] __attribute__((aligned(64)));
 static uint8_t img_in[256] __attribute__((aligned(64)));
 static uint8_t img_out[256] __attribute__((aligned(64)));
@@ -126,7 +139,7 @@ int main(int argc, char** argv) {
     fclose(f);
 
     TplbImage img;
-    const char* err = tplb_load(blobfile, blen, ram, sizeof ram,
+    const char* err = tplb_load(blobfile, blen, ram, TPLB_RAM_SIZE,
                                 imports, sizeof imports / sizeof imports[0],
                                 &img);
     chk(err == 0, "tplb_load places + fixes up blob");

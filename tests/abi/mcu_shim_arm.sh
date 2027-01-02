@@ -10,6 +10,10 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 
 QEMU_ARM=${QEMU_ARM:-$(command -v qemu-arm || true)}
+# cortex-m4: the stubs target Cortex-M; the Thumb semihosting
+# prologue traps on qemu-arm's default (A-profile) CPU. Override
+# with QEMU_ARM_CPU if a qemu build rejects the M-profile name.
+QEMU_ARM_CPU=${QEMU_ARM_CPU:-cortex-m4}
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
@@ -45,7 +49,7 @@ arm-none-eabi-gcc -O2 -specs=rdimon.specs \
          echo "== $pass pass, $fail fail"; exit 1; }
 ok "ARM shim image linked"
 
-out=$("$QEMU_ARM" "$WORK/shim.elf" 2>&1); rc=$?
+out=$("$QEMU_ARM" -cpu "$QEMU_ARM_CPU" "$WORK/shim.elf" 2>&1); rc=$?
 echo "$out" | grep -c '^PASS' | xargs -I{} echo "shim checks: {}"
 [ "$rc" -eq 0 ] && echo "$out" | grep -q '== PASS (0 fail)' \
     && ok "ARM shim conformance under qemu-arm" \

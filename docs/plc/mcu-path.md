@@ -61,7 +61,10 @@ included — so `tplb_lookup` returns a callable address.
 
 The loader contract is implemented by `tests/abi/tplb_load.c`
 (header `tplb_load.h`): validate header/records/alignments, memcpy
-section contents to the caller's RAM base, resolve each import
+section contents to the caller's RAM base — **which must be
+executable** (the blob's text runs from it; qemu-user enforces
+guest page permissions, and real targets need executable SRAM/ITCM)
+— resolve each import
 record's name against a caller-supplied `{name, addr}` table, then
 apply fixups — `ABS32/ABS64` store `S+A`, `MOVW/MOVT` rewrite the
 Thumb-2 `imm4:i:imm3:imm8` field, `THM_CALL` re-encodes the BL pair

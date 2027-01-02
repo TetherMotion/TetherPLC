@@ -12,6 +12,10 @@ cd "$(dirname "$0")/../.."
 
 TPLCC=${TPLCC:-compiler/target/debug/tplcc}
 QEMU_ARM=${QEMU_ARM:-$(command -v qemu-arm || true)}
+# cortex-m4: objects target ARMv7E-M; the Thumb semihosting prologue
+# traps on qemu-arm's default (A-profile) CPU. Override with
+# QEMU_ARM_CPU if a qemu build rejects the M-profile name.
+QEMU_ARM_CPU=${QEMU_ARM_CPU:-cortex-m4}
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
@@ -65,7 +69,7 @@ arm-none-eabi-gcc -O2 -specs=rdimon.specs -I include \
          echo "== $pass pass, $fail fail"; exit 1; }
 ok "ARM exec image linked"
 
-out=$("$QEMU_ARM" "$WORK/mcu_exec.elf" 2>&1); rc=$?
+out=$("$QEMU_ARM" -cpu "$QEMU_ARM_CPU" "$WORK/mcu_exec.elf" 2>&1); rc=$?
 echo "$out" | grep -q '== PASS (0 fail)' && [ "$rc" -eq 0 ] \
     && ok "ARM module runs init/task/io under qemu-arm" \
     || bad "qemu-arm run rc=$rc: $out"
