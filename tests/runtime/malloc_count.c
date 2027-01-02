@@ -1,8 +1,10 @@
 /* malloc interpose counter (doc 14 §5): LD_PRELOAD shim counting
  * malloc/calloc/realloc/aligned_alloc calls in the host process.
- * Writes the running total to $TPLC_MC_FILE every 100 ms so a test
- * can snapshot, let the plc scan, and diff — steady-state scanning
- * must not allocate (the "no allocation after init" property).
+ * Writes the running total to $TPLC_MC_FILE.<pid> every 100 ms so a
+ * test can snapshot, let the plc scan, and diff — steady-state
+ * scanning must not allocate (the "no allocation after init"
+ * property). The per-pid suffix keeps fork+exec'd helpers that
+ * inherit the preload (tplc-mmsd) from racing the parent's file.
  *
  * build: cc -shared -fPIC -O2 -o malloc_count.so malloc_count.c -ldl
  * SPDX-License-Identifier: Apache-2.0 OR MPL-2.0 */
@@ -86,7 +88,13 @@ void* aligned_alloc(size_t a, size_t n) {
     return real_aligned_alloc(a, n);
 }
 
-/* reporter: dumps the counter to $TPLC_MC_FILE every 100 ms.
+/* reporter: dumps the counter to $TPLC_MC_FILE.<pid> every 100 ms.
+   The pid suffix matters: tether-plc fork+execs helper processes
+   (tplc-mmsd) that inherit LD_PRELOAD and TPLC_MC_FILE — without a
+   per-process file the helpers' counters race the parent's on one
+   path and the measured delta is garbage (observed on CI: both
+   +4796 and -4798 "heap calls", the latter impossible for a single
+   monotonic counter).
    Raw syscalls only — stdio would allocate through our own hooks and
    pollute the measurement. */
 static void* report_fn(void* unused) {
@@ -95,8 +103,10 @@ static void* report_fn(void* unused) {
     if (!path)
         return NULL;
     char buf[32];
-    char tmp[512];
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    char tmp[544];
+    char out[540];
+    snprintf(out, sizeof out, "%s.%ld", path, (long)getpid());
+    snprintf(tmp, sizeof tmp, "%s.tmp", out);
     for (;;) {
         int len = snprintf(buf, sizeof buf, "%lu\n",
                            atomic_load_explicit(&g_count, memory_order_relaxed));
@@ -110,7 +120,7 @@ static void* report_fn(void* unused) {
             ssize_t w = write(fd, buf, (size_t)len);
             (void)w;
             close(fd);
-            rename(tmp, path);
+            rename(tmp, out);
         }
         struct timespec ts = {0, 100000000};
         nanosleep(&ts, NULL);

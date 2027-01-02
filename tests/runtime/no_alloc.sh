@@ -58,10 +58,12 @@ RT_PID=$!
 
 # warmup: package load + first-run + spin-margin adaptation settle
 sleep 4
-c1=$(cat $WORK/cnt.txt 2>/dev/null || echo 0)
+# the shim reports per-pid ($TPLC_MC_FILE.<pid>) — forked helpers
+# (tplc-mmsd) inherit the preload and would otherwise race this file
+c1=$(cat $WORK/cnt.txt.$RT_PID 2>/dev/null || echo 0)
 s1=$($BUILD/tplc-image dump $IMG 2>/dev/null | awk '/^out_seq/{print $2}')
 sleep 4
-c2=$(cat $WORK/cnt.txt 2>/dev/null || echo 0)
+c2=$(cat $WORK/cnt.txt.$RT_PID 2>/dev/null || echo 0)
 s2=$($BUILD/tplc-image dump $IMG 2>/dev/null | awk '/^out_seq/{print $2}')
 
 delta=$((c2 - c1))
