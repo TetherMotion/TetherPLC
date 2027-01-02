@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <deque>
 #include <unordered_map>
+#include <vector>
 
 namespace tplc {
 
@@ -127,6 +128,29 @@ private:
         uint64_t next_renew_ns = 0; /* refresh at 75% TTL            */
         uint64_t last_ack_ns = 0;   /* last successful registration  */
     };
+    /* ABI v7: BBMD role state.  FDT entries key on the 6-octet
+       B/IP address (IPv4 + port) exactly like the wire format;
+       expire_ns carries the spec grace period (TTL + 30 s) on the
+       injected clock */
+    struct FdEntry {
+        uint32_t ip = 0;            /* network byte order           */
+        uint16_t port = 0;          /* host byte order              */
+        uint32_t ttl = 0;
+        uint64_t expire_ns = 0;
+    };
+    struct BdtEntry {
+        uint32_t ip = 0;
+        uint16_t port = 0;
+        uint32_t netmask = 0;       /* host order, echoed verbatim  */
+    };
+    struct Bbmd {
+        bool enabled = false;
+        std::vector<FdEntry> fdt;
+        std::vector<BdtEntry> bdt;
+        uint32_t n_fwd = 0;         /* Forwarded-NPDU sent          */
+        uint32_t n_reg = 0;         /* Register-FD accepted         */
+        uint32_t last_code = 0;     /* last Result code emitted     */
+    };
     struct Sub {
         uint8_t invoke = 0;
         uint64_t deadline_ns = 0;
@@ -141,6 +165,7 @@ private:
         std::deque<ListenerMsg> msgs;
         std::unordered_map<uint32_t, Sub> subs;
         FdReg fdreg;
+        Bbmd bbmd;
     };
 
     int32_t listen(void*, uint16_t, uint32_t*);
@@ -154,11 +179,22 @@ private:
     int32_t fdRegister(void*, uint32_t, const TplcBacnetPeer*,
                        uint32_t);
     int32_t fdPoll(void*, uint32_t, TplcBacnetFdMsg*);
+    int32_t bbmdEnable(void*, uint32_t, uint32_t);
+    int32_t bbmdPoll(void*, uint32_t, TplcBacnetBbmdMsg*);
     void fdTick(Listener& l);
     void fdResult(Listener& l, const uint8_t* d, size_t n,
                   const struct sockaddr_in& from);
+    void bbmdSweep(Listener& l);
+    void bbmdResult(Listener& l, const struct sockaddr_in& to,
+                    uint16_t code);
+    void bbmdFwdNpdu(Listener& l, const uint8_t* src6,
+                     const uint8_t* npdu, size_t nn,
+                     uint32_t skip_ip, uint16_t skip_port,
+                     bool to_bdt);
     void handleForwarded(Listener& l, const uint8_t* d, size_t n,
                          const struct sockaddr_in& from);
+    void handleBbmd(Listener& l, const uint8_t* d, size_t n,
+                    uint8_t func, const struct sockaddr_in& from);
     void handleApdu(Listener& l, const uint8_t* d, size_t n,
                     size_t off, uint32_t peer_ip,
                     const struct sockaddr_in& reply_to);
@@ -193,6 +229,8 @@ private:
     void queueMsg(Listener& l, const CovMsg& m);
     void queueMsg(Listener& l, const EventMsg& m);
     bool sendRegisterFd(Listener& l);
+    bool sendApdu(Listener& l, const TplcBacnetPeer& peer,
+                  const uint8_t* apdu, size_t n);
 
     /* svc_ must stay the first data member: the service-table
        pointer handed to the vtable lambdas is &svc_, and self()

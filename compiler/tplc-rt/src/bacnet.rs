@@ -124,6 +124,8 @@ pub(crate) const BAC_SVC_EVT_POLL: usize = 112;
 pub(crate) const BAC_SVC_EVENT_POLL: usize = 120;
 pub(crate) const BAC_SVC_FD_REG: usize = 128;
 pub(crate) const BAC_SVC_FD_POLL: usize = 136;
+pub(crate) const BAC_SVC_BBMD_ENABLE: usize = 144;
+pub(crate) const BAC_SVC_BBMD_POLL: usize = 152;
 
 /* ABI v4 event/alarm query members */
 pub(crate) const BAC_EVT_SVC: usize = 2564;
@@ -192,6 +194,17 @@ pub(crate) const BAC_FD_BPORT: usize = 3224;
 pub(crate) const BAC_FD_RTTL: usize = 3228;
 pub(crate) const BAC_FD_RENEW: usize = 3232;
 pub(crate) const BAC_FD_LCODE: usize = 3236;
+
+/* ABI v7 BBMD role members */
+pub(crate) const BAC_BBMD_EN: usize = 3240;
+pub(crate) const BAC_BBMD_LAST_EN: usize = 3241;
+pub(crate) const BAC_BBMD_POLL: usize = 3242;
+pub(crate) const BAC_BBMD_ENABLED: usize = 3244;
+pub(crate) const BAC_BBMD_NFD: usize = 3248;
+pub(crate) const BAC_BBMD_NBDT: usize = 3252;
+pub(crate) const BAC_BBMD_NFWD: usize = 3256;
+pub(crate) const BAC_BBMD_NREG: usize = 3260;
+pub(crate) const BAC_BBMD_LCODE: usize = 3264;
 
 /// service lookup for "tplc-bacnet" (11 chars)
 pub(crate) unsafe fn bacnet_service(ctx: *const u8) -> *const u8 {
@@ -561,6 +574,39 @@ pub unsafe extern "C" fn __tplc_rt_FB_Bacnet(this: *mut u8, ctx: *mut u8) -> i32
             wu32(this.add(BAC_FD_RTTL), ru32(msg.as_ptr().add(16)));
             wu32(this.add(BAC_FD_RENEW), ru32(msg.as_ptr().add(20)));
             wu32(this.add(BAC_FD_LCODE), ru32(msg.as_ptr().add(24)));
+        }
+    }
+
+    /* ---- ABI v7 BBMD role ----
+       BBMD_EN level change -> bac_bbmd_enable(lh, en); BBMD_POLL
+       held high mirrors TplcBacnetBbmdMsg into BBMD_* each scan */
+    let bben = rb(this.add(BAC_BBMD_EN));
+    let last_bben = rb(this.add(BAC_BBMD_LAST_EN));
+    wb(this.add(BAC_BBMD_LAST_EN), bben);
+    if bben != last_bben && rb(this.add(BAC_LISTENING)) {
+        let f: unsafe extern "C" fn(*const u8, u32, u32) -> i32 =
+            core::mem::transmute(bacfn(svc, BAC_SVC_BBMD_ENABLE));
+        let rc = f(svc, ru32(this.add(BAC_LHANDLE)), bben as u32);
+        if rc != 0 {
+            wu32(this.add(BAC_ERRID), (-rc) as u32);
+        }
+    }
+    if rb(this.add(BAC_BBMD_POLL)) && rb(this.add(BAC_LISTENING)) {
+        let mut msg = [0u8; 28];
+        msg[0..4].copy_from_slice(&28u32.to_le_bytes());
+        let f: unsafe extern "C" fn(*const u8, u32, *mut u8) -> i32 =
+            core::mem::transmute(bacfn(svc, BAC_SVC_BBMD_POLL));
+        let rc = f(svc, ru32(this.add(BAC_LHANDLE)), msg.as_mut_ptr());
+        if rc == 0 {
+            /* TplcBacnetBbmdMsg (28 bytes): size @0, enabled @4,
+               n_fd @8, n_bdt @12, n_fwd @16, n_reg @20,
+               last_code @24 */
+            wu32(this.add(BAC_BBMD_ENABLED), ru32(msg.as_ptr().add(4)));
+            wu32(this.add(BAC_BBMD_NFD), ru32(msg.as_ptr().add(8)));
+            wu32(this.add(BAC_BBMD_NBDT), ru32(msg.as_ptr().add(12)));
+            wu32(this.add(BAC_BBMD_NFWD), ru32(msg.as_ptr().add(16)));
+            wu32(this.add(BAC_BBMD_NREG), ru32(msg.as_ptr().add(20)));
+            wu32(this.add(BAC_BBMD_LCODE), ru32(msg.as_ptr().add(24)));
         }
     }
 

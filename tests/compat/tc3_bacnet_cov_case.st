@@ -47,6 +47,11 @@ cov(nPort := 0, nPeerPort := 47808,
     // repeated regfd) and gates Forwarded-NPDU acceptance
     bFdReg := (st = 0), sFdHost := '127.0.0.1', nFdPort := 47808,
     nFdTtl := 4, bFdPoll := (st >= 0),
+    // ABI v7: arm the BBMD role from st=1 (listener is up by
+    // then — the enable edge must land while LISTENING); the
+    // peer registers itself as a foreign device and exercises
+    // the FDT/BDT ops, then the counters are sampled at st=17
+    bBbmdEn := (st >= 1), bBbmdPoll := (st >= 1),
     tTimeout := T#1S);
 
 // the peer runs with --seg: its ReadProperty Complex-ACK arrives
@@ -262,12 +267,22 @@ ELSIF st = 15 AND cov.nEnfKind = 5 AND cov.nEnfProcessId = 88 THEN
     st := 16;
 ELSIF st = 16 AND cov.nFdState = 2 THEN
     // FD registration: state OK, configured echo, last BVLL
-    // Result code 0x0030; peer saw repeated regfd (TTL refresh)
+    // Result code 0x0000 (success — 0x0030 is the NAK); peer
+    // saw repeated regfd (TTL refresh)
     IF cov.nFdTtlEcho = 4 AND cov.nFdBbmdPort = 47808 AND
-       cov.nFdLastCode = 48 THEN
+       cov.nFdLastCode = 0 THEN
         mask := mask + 32768;
     END_IF;
     st := 17;
+ELSIF st = 17 AND cov.bBbmdOn AND cov.nBbmdNfd >= 1 AND
+          cov.nBbmdNbdt >= 1 AND cov.nBbmdNfwd >= 1 AND
+          cov.nBbmdNreg >= 1 AND cov.nBbmdLastCode = 0 THEN
+    // BBMD role: peer registered (FDT=1), wrote+read a BDT
+    // entry (BDT=1), its Distribute-Broadcast fanned out one
+    // Forwarded-NPDU to the BDT peer (NFWD>=1), two Register-FD
+    // accepts counted, last Result code OK
+    mask := mask + 65536;
+    st := 18;
 END_IF;
 
 END_PROGRAM

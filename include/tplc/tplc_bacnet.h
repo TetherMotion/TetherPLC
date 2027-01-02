@@ -36,7 +36,7 @@
 extern "C" {
 #endif
 
-#define TPLC_BACNET_ABI_VERSION 6u
+#define TPLC_BACNET_ABI_VERSION 7u
 #define TPLC_BACNET_SVC_NAME "tplc-bacnet"
 #define TPLC_BACNET_HANDLE_INVALID 0u
 #define TPLC_BACNET_PORT 47808u
@@ -386,6 +386,29 @@ typedef struct TplcBacnetFdMsg {
                                0 = none                           */
 } TplcBacnetFdMsg;          /* 28 bytes */
 
+/* ---- BBMD role (ABI v7) ----
+   bac_bbmd_enable turns a listener into a Broadcast Management
+   Device (ASHRAE 135 Annex J): it answers Register-FD (BVLL func
+   5) into a Foreign Device Table with the spec TTL+30 s grace,
+   serves Read-FDT/Delete-FDT-Entry and the BDT pair
+   (Write/Read-Broadcast-Distribution-Table), accepts
+   Distribute-Broadcast-To-Network from registered FDs, and fans
+   every local or received broadcast NPDU out to the FDT and BDT
+   peers as Forwarded-NPDU (BVLL func 4).  enable == 0 disables;
+   tables persist across toggles.  bac_bbmd_poll fills msg with
+   live counters — call it each scan while enabled is not
+   required; state advances on inbound traffic. */
+
+typedef struct TplcBacnetBbmdMsg {
+    uint32_t struct_size;   /* sizeof(TplcBacnetBbmdMsg) on input */
+    uint32_t enabled;       /* 0/1 mirror of the enable state     */
+    uint32_t n_fd;          /* live FDT entries                    */
+    uint32_t n_bdt;         /* BDT entries                         */
+    uint32_t n_fwd;         /* Forwarded-NPDU datagrams sent       */
+    uint32_t n_reg;         /* Register-FD accepted (not deletes)  */
+    uint32_t last_code;     /* last BVLL Result code emitted       */
+} TplcBacnetBbmdMsg;        /* 28 bytes */
+
 typedef struct TplcBacnetService {
     uint32_t struct_size;
     uint32_t abi_version;
@@ -513,6 +536,16 @@ typedef struct TplcBacnetService {
                                uint32_t ttl_sec);
     int32_t (*bac_fd_poll)(void* svc, uint32_t lh,
                            TplcBacnetFdMsg* msg);
+
+    /* ---- BBMD role (ABI v7) ----
+       bac_bbmd_enable(lh, enable) toggles the BBMD role on a
+       listener; bac_bbmd_poll fills msg with the table sizes and
+       counters (fields beyond msg->struct_size untouched).
+       Always returns TPLC_BACNET_OK on a live listener handle. */
+    int32_t (*bac_bbmd_enable)(void* svc, uint32_t lh,
+                               uint32_t enable);
+    int32_t (*bac_bbmd_poll)(void* svc, uint32_t lh,
+                             TplcBacnetBbmdMsg* msg);
 } TplcBacnetService;
 
 #ifdef __cplusplus

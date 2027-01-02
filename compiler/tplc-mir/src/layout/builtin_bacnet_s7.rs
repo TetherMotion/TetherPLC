@@ -263,6 +263,18 @@ pub(super) fn arm_fb_bacnet(off: u64, m: &mut Members) -> u64 {
     push(&mut off, "FD_RTTL", udint());
     push(&mut off, "FD_RENEW", udint());
     push(&mut off, "FD_LCODE", udint());
+    /* ABI v7: BBMD role — BBMD_EN level change calls
+       bac_bbmd_enable(lh, en); BBMD_POLL held high mirrors
+       TplcBacnetBbmdMsg into BBMD_* each scan */
+    push(&mut off, "BBMD_EN", Type::Bool);
+    push(&mut off, "__last_bbmd_en", Type::Bool);
+    push(&mut off, "BBMD_POLL", Type::Bool);
+    push(&mut off, "BBMD_ENABLED", udint());
+    push(&mut off, "BBMD_NFD", udint());
+    push(&mut off, "BBMD_NBDT", udint());
+    push(&mut off, "BBMD_NFWD", udint());
+    push(&mut off, "BBMD_NREG", udint());
+    push(&mut off, "BBMD_LCODE", udint());
     off
 }
 

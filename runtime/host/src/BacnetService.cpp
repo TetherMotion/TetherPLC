@@ -70,8 +70,25 @@ constexpr uint8_t SVC_EVENT_NOTIFY_CONF = 2;
 constexpr uint8_t BVLL_RESULT = 0x00;
 constexpr uint8_t BVLL_FWD_NPDU = 0x04;
 constexpr uint8_t BVLL_REG_FD = 0x05;
-constexpr uint16_t BVLL_RES_FD_OK = 0x0030;  /* Register-FD ack   */
+constexpr uint8_t BVLL_READ_FDT = 0x06;
+constexpr uint8_t BVLL_FDT_ACK = 0x07;
+constexpr uint8_t BVLL_DEL_FDT = 0x08;
+constexpr uint8_t BVLL_DIST_BCAST = 0x09;
+constexpr uint8_t BVLL_WRITE_BDT = 0x01;
+constexpr uint8_t BVLL_READ_BDT = 0x02;
+constexpr uint8_t BVLL_BDT_ACK = 0x03;
+/* BVLC-Result codes (ASHRAE 135 J.2.1.1): 0x0000 = successful
+   completion; the rest are per-function NAKs — 0x0030 is the
+   Register-Foreign-Device NAK, NOT an acknowledgment */
+constexpr uint16_t BVLL_RES_OK = 0x0000;
+constexpr uint16_t BVLL_RES_FD_NAK = 0x0030;
+constexpr uint16_t BVLL_RES_DEL_NAK = 0x0050;
+constexpr uint16_t BVLL_RES_DBTN_NAK = 0x0060;
+constexpr uint16_t BVLL_RES_WBDT_NAK = 0x0010;
 constexpr uint64_t NS_PER_SEC = 1000000000ull;
+constexpr uint32_t BBMD_MAX_FD = 16;
+constexpr uint32_t BBMD_MAX_BDT = 16;
+constexpr uint64_t BBMD_FD_GRACE_NS = 30ull * NS_PER_SEC;
 constexpr uint64_t FD_RETRY_NS = 5ull * NS_PER_SEC;   /* resends   */
 using Cur = bac::TagCursor;
 inline size_t put_tag(uint8_t* b, bool ctx, uint32_t num, const uint8_t* d, size_t len) {
@@ -205,6 +222,13 @@ BacnetService::BacnetService(ClockFn clock, void* clock_ctx)
     svc_.bac_fd_poll = [](void* s, uint32_t lh,
                           TplcBacnetFdMsg* m) {
         return self(s)->fdPoll(s, lh, m);
+    };
+    svc_.bac_bbmd_enable = [](void* s, uint32_t lh, uint32_t en) {
+        return self(s)->bbmdEnable(s, lh, en);
+    };
+    svc_.bac_bbmd_poll = [](void* s, uint32_t lh,
+                            TplcBacnetBbmdMsg* m) {
+        return self(s)->bbmdPoll(s, lh, m);
     };
 }
 
@@ -1694,6 +1718,34 @@ void BacnetService::handleListenerDatagram(Listener& l,
         handleForwarded(l, d, n, from);
         return;
     }
+    if (l.bbmd.enabled) {
+        bbmdSweep(l);
+        switch (func) {
+        case BVLL_WRITE_BDT:
+        case BVLL_READ_BDT:
+        case BVLL_REG_FD:
+        case BVLL_READ_FDT:
+        case BVLL_DEL_FDT:
+        case BVLL_DIST_BCAST:
+            handleBbmd(l, d, n, func, from);
+            return;
+        default:
+            break;
+        }
+        /* Original-Broadcast-NPDU (0x0B) falls through: the inner
+           NPDU is delivered locally below AND fanned out to the
+           FDT/BDT as Forwarded-NPDU copies */
+        if (func == BVLL_BCAST) {
+            uint32_t blen = rd16(d + 2);
+            if (blen >= 4 && blen <= n) {
+                uint8_t src6[6];
+                memcpy(src6, &from.sin_addr, 4);
+                memcpy(src6 + 4, &from.sin_port, 2);
+                bbmdFwdNpdu(l, src6, d + 4, size_t(blen) - 4,
+                            0, 0, true);
+            }
+        }
+    }
     size_t off = apduOffset(d, n);
     if (!off) return;
     handleApdu(l, d, n, off, from.sin_addr.s_addr, from);
@@ -1709,8 +1761,6 @@ void BacnetService::handleForwarded(Listener& l, const uint8_t* d,
                                     size_t n,
                                     const struct sockaddr_in& from) {
     FdReg& f = l.fdreg;
-    if (f.state != TPLC_BACNET_FD_OK || !f.ack_ip) return;
-    if (from.sin_addr.s_addr != f.ack_ip) return;
     uint32_t blen = rd16(d + 2);
     if (blen < 10 || blen > n) return;
     sockaddr_in emb{};
@@ -1725,6 +1775,27 @@ void BacnetService::handleForwarded(Listener& l, const uint8_t* d,
     if (inner > n - 10) inner = n - 10;
     size_t r = npduApduOffset(d + 10, inner);
     if (!r) return;
+    /* two accept paths: as FD-client traffic only from the BBMD
+       whose registration ACK we accepted; as BBMD-peer traffic
+       only from a BDT entry (J.4.5) */
+    bool fd_path = f.active && f.state == TPLC_BACNET_FD_OK &&
+                   from.sin_addr.s_addr == f.ack_ip;
+    bool peer_path = false;
+    if (l.bbmd.enabled) {
+        for (const BdtEntry& e : l.bbmd.bdt) {
+            if (e.ip == from.sin_addr.s_addr &&
+                e.port == ntohs(from.sin_port)) {
+                peer_path = true;
+                break;
+            }
+        }
+    }
+    if (!fd_path && !peer_path) return;
+    if (peer_path) {
+        /* re-fan to our FDs preserving the end-to-end source —
+           bacpypes3 does NOT loop peer forwards back to BDT */
+        bbmdFwdNpdu(l, d + 4, d + 10, inner, 0, 0, false);
+    }
     handleApdu(l, d, n, 10 + r, peer_ip, emb);
 }
 
@@ -1808,9 +1879,11 @@ void BacnetService::drainListener(Listener& l) {
 }
 
 /* encode + send a SubscribeCOV or Who-Has APDU from the listener
-   socket; shared tail for both */
-static bool sendApdu(int fd, const TplcBacnetPeer& peer,
-                     const uint8_t* apdu, size_t n) {
+   socket; shared tail for both.  Broadcast destinations additionally
+   fan out as Forwarded-NPDU copies to every registered FD when the
+   BBMD role is enabled (ASHRAE 135 J.5) */
+bool BacnetService::sendApdu(Listener& l, const TplcBacnetPeer& peer,
+                             const uint8_t* apdu, size_t n) {
     struct in_addr da{};
     if (!parse_v4(peer.host, &da)) return false;
     /* BVLC + NPDU wrapper */
@@ -1833,9 +1906,23 @@ static bool sendApdu(int fd, const TplcBacnetPeer& peer,
     dst.sin_family = AF_INET;
     dst.sin_addr = da;
     dst.sin_port = htons(peer.port ? peer.port : TPLC_BACNET_PORT);
-    return sendto(fd, pkt, m, MSG_DONTWAIT,
-                  reinterpret_cast<sockaddr*>(&dst),
-                  sizeof(dst)) == ssize_t(m);
+    bool ok = sendto(l.fd, pkt, m, MSG_DONTWAIT,
+                     reinterpret_cast<sockaddr*>(&dst),
+                     sizeof(dst)) == ssize_t(m);
+    if (ok && bcast && l.bbmd.enabled && !l.bbmd.fdt.empty()) {
+        /* the NPDU is pkt+4..m; our own 6-octet B/IP address is
+           the bvlciAddress foreign devices reply to */
+        sockaddr_in self{};
+        socklen_t sl = sizeof(self);
+        uint8_t src6[6];
+        if (getsockname(l.fd, reinterpret_cast<sockaddr*>(&self),
+                        &sl) == 0) {
+            memcpy(src6, &self.sin_addr, 4);
+            memcpy(src6 + 4, &self.sin_port, 2);  /* already BE */
+            bbmdFwdNpdu(l, src6, pkt + 4, m - 4, 0, 0, true);
+        }
+    }
+    return ok;
 }
 
 int32_t BacnetService::covSubscribe(void*, uint32_t lh,
@@ -1874,7 +1961,7 @@ int32_t BacnetService::covSubscribe(void*, uint32_t lh,
         n += put_tag(apdu + n, true, 2, &bv, 1);
         n += put_ctag_u32(apdu + n, 3, lifetime);
     }
-    if (!sendApdu(l->fd, req->peer, apdu, n))
+    if (!sendApdu(*l, req->peer, apdu, n))
         return TPLC_BACNET_E_IO;
 
     uint32_t sub = l->next_sub++;
@@ -2064,7 +2151,7 @@ int32_t BacnetService::whoHas(void*, uint32_t lh,
     nm[0] = 0;                          /* ANSI/ISO-8859-1 */
     if (name && name_len) memcpy(nm + 1, name, name_len);
     n += put_tag(apdu + n, true, 3, nm, name_len ? name_len + 1 : 1);
-    if (!sendApdu(l->fd, *peer, apdu, n)) return TPLC_BACNET_E_IO;
+    if (!sendApdu(*l, *peer, apdu, n)) return TPLC_BACNET_E_IO;
     return TPLC_BACNET_OK;
 }
 
@@ -2135,7 +2222,7 @@ void BacnetService::fdResult(Listener& l, const uint8_t* d,
         return;
     uint16_t code = uint16_t(rd16(d + 4));
     f.last_code = code;
-    if (code == BVLL_RES_FD_OK) {
+    if (code == BVLL_RES_OK) {
         uint64_t now = clock_(clock_ctx_);
         f.state = TPLC_BACNET_FD_OK;
         f.pending_ack = false;
@@ -2212,6 +2299,296 @@ int32_t BacnetService::fdPoll(void*, uint32_t lh,
     put32(20, renew);
     put32(24, f.last_code);
     return TPLC_BACNET_OK;
+}
+
+/* ------------------------------------------------------------------ */
+/* ABI v7: BBMD role (Broadcast Management Device, ASHRAE 135 J)      */
+/* ------------------------------------------------------------------ */
+
+int32_t BacnetService::bbmdEnable(void*, uint32_t lh, uint32_t en) {
+    Listener* l = findListener(lh);
+    if (!l || l->fd < 0) return TPLC_BACNET_E_STATE;
+    l->bbmd.enabled = en != 0;
+    return TPLC_BACNET_OK;
+}
+
+void BacnetService::bbmdSweep(Listener& l) {
+    Bbmd& b = l.bbmd;
+    if (b.fdt.empty()) return;
+    uint64_t now = clock_(clock_ctx_);
+    size_t w = 0;
+    for (size_t i = 0; i < b.fdt.size(); i++) {
+        if (now < b.fdt[i].expire_ns) b.fdt[w++] = b.fdt[i];
+    }
+    b.fdt.resize(w);
+}
+
+int32_t BacnetService::bbmdPoll(void*, uint32_t lh,
+                                TplcBacnetBbmdMsg* msg) {
+    Listener* l = findListener(lh);
+    if (!l) return TPLC_BACNET_E_STATE;
+    if (!msg) return TPLC_BACNET_E_PARAM;
+    drainListener(*l);
+    if (l->bbmd.enabled) bbmdSweep(*l);
+    Bbmd& b = l->bbmd;
+    uint32_t ss = msg->struct_size;
+    auto put32 = [&](size_t off, uint32_t v) {
+        if (ss >= off + 4)
+            memcpy(reinterpret_cast<uint8_t*>(msg) + off, &v, 4);
+    };
+    /* TplcBacnetBbmdMsg: size@0 enabled@4 n_fd@8 n_bdt@12
+       n_fwd@16 n_reg@20 last_code@24 */
+    put32(0, ss);
+    put32(4, b.enabled ? 1 : 0);
+    put32(8, uint32_t(b.fdt.size()));
+    put32(12, uint32_t(b.bdt.size()));
+    put32(16, b.n_fwd);
+    put32(20, b.n_reg);
+    put32(24, b.last_code);
+    return TPLC_BACNET_OK;
+}
+
+/* BVLC-Result is a bare 6-octet BVLL PDU — no NPDU */
+void BacnetService::bbmdResult(Listener& l,
+                               const struct sockaddr_in& to,
+                               uint16_t code) {
+    uint8_t pkt[6] = {BVLL_TYPE, BVLL_RESULT, 0x00, 0x06,
+                      uint8_t(code >> 8), uint8_t(code)};
+    l.bbmd.last_code = code;
+    sendto(l.fd, pkt, sizeof(pkt), MSG_DONTWAIT,
+           reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+}
+
+/* emit one Forwarded-NPDU per FDT entry (minus skip_ip/skip_port)
+   and, when to_bdt, per BDT peer — the 6-octet src6 is copied
+   verbatim as the end-to-end bvlciAddress */
+void BacnetService::bbmdFwdNpdu(Listener& l, const uint8_t* src6,
+                                const uint8_t* npdu, size_t nn,
+                                uint32_t skip_ip, uint16_t skip_port,
+                                bool to_bdt) {
+    Bbmd& b = l.bbmd;
+    if (!b.enabled || nn > 1400) return;
+    uint8_t pkt[1450];
+    uint64_t now = clock_(clock_ctx_);
+    sockaddr_in self{};
+    socklen_t sl = sizeof(self);
+    bool have_self =
+        getsockname(l.fd, reinterpret_cast<sockaddr*>(&self),
+                    &sl) == 0;
+    auto send_one = [&](uint32_t ip, uint16_t port) {
+        size_t m = 0;
+        pkt[m++] = BVLL_TYPE;
+        pkt[m++] = BVLL_FWD_NPDU;
+        size_t lo = m;
+        m += 2;
+        memcpy(pkt + m, src6, 6);
+        m += 6;
+        memcpy(pkt + m, npdu, nn);
+        m += nn;
+        uint16_t L = uint16_t(m);
+        pkt[lo] = uint8_t(L >> 8);
+        pkt[lo + 1] = uint8_t(L);
+        sockaddr_in dst{};
+        dst.sin_family = AF_INET;
+        dst.sin_addr.s_addr = ip;
+        dst.sin_port = htons(port);
+        if (sendto(l.fd, pkt, m, MSG_DONTWAIT,
+                   reinterpret_cast<sockaddr*>(&dst),
+                   sizeof(dst)) == ssize_t(m)) {
+            b.n_fwd++;
+        }
+    };
+    for (const FdEntry& e : b.fdt) {
+        if (now >= e.expire_ns) continue;    /* swept lazily too */
+        if (skip_ip == e.ip && skip_port == e.port) continue;
+        send_one(e.ip, e.port);
+    }
+    if (to_bdt) {
+        for (const BdtEntry& e : b.bdt) {
+            /* never forward back to ourselves */
+            if (have_self && e.ip == self.sin_addr.s_addr &&
+                e.port == ntohs(self.sin_port))
+                continue;
+            send_one(e.ip, e.port);
+        }
+    }
+}
+
+/* table-management BVLL functions (no NPDU): Write/Read-BDT,
+   Register-FD, Read-FDT, Delete-FDT-Entry, Distribute-Broadcast */
+void BacnetService::handleBbmd(Listener& l, const uint8_t* d,
+                               size_t n, uint8_t func,
+                               const struct sockaddr_in& from) {
+    Bbmd& b = l.bbmd;
+    uint32_t blen = rd16(d + 2);
+    if (blen < 4 || blen > n) return;
+    const uint8_t* body = d + 4;
+    size_t bn = size_t(blen) - 4;
+    uint64_t now = clock_(clock_ctx_);
+    uint32_t from_ip = from.sin_addr.s_addr;
+    uint16_t from_port = ntohs(from.sin_port);
+
+    switch (func) {
+    case BVLL_WRITE_BDT: {
+        /* entries are 10 octets: IPv4(4) port-BE(2) netmask-BE(4) */
+        if (bn % 10 || bn / 10 > BBMD_MAX_BDT) {
+            bbmdResult(l, from, BVLL_RES_WBDT_NAK);
+            return;
+        }
+        b.bdt.clear();
+        for (size_t i = 0; i + 10 <= bn; i += 10) {
+            BdtEntry e;
+            memcpy(&e.ip, body + i, 4);
+            e.port = uint16_t((uint32_t(body[i + 4]) << 8) |
+                              uint32_t(body[i + 5]));
+            e.netmask = (uint32_t(body[i + 6]) << 24) |
+                        (uint32_t(body[i + 7]) << 16) |
+                        (uint32_t(body[i + 8]) << 8) |
+                        uint32_t(body[i + 9]);
+            b.bdt.push_back(e);
+        }
+        bbmdResult(l, from, BVLL_RES_OK);
+        return;
+    }
+    case BVLL_READ_BDT:
+    case BVLL_READ_FDT: {
+        /* acks carry the same 10-octet rows; FDT adds remain */
+        bool is_fdt = func == BVLL_READ_FDT;
+        size_t cnt = is_fdt ? b.fdt.size() : b.bdt.size();
+        uint8_t out[4 + 10 * BBMD_MAX_BDT];
+        size_t m = 0;
+        out[m++] = BVLL_TYPE;
+        out[m++] = is_fdt ? BVLL_FDT_ACK : BVLL_BDT_ACK;
+        size_t lo = m;
+        m += 2;
+        for (size_t i = 0; i < cnt; i++) {
+            if (is_fdt) {
+                const FdEntry& e = b.fdt[i];
+                memcpy(out + m, &e.ip, 4);
+                m += 4;
+                uint16_t p = htons(e.port);
+                memcpy(out + m, &p, 2);
+                m += 2;
+                uint16_t tv = htons(uint16_t(e.ttl));
+                memcpy(out + m, &tv, 2);
+                m += 2;
+                uint64_t left = e.expire_ns > now
+                                    ? (e.expire_ns - now) / NS_PER_SEC
+                                    : 0;
+                uint16_t rv = htons(uint16_t(left > 65535
+                                                 ? 65535 : left));
+                memcpy(out + m, &rv, 2);
+                m += 2;
+            } else {
+                const BdtEntry& e = b.bdt[i];
+                memcpy(out + m, &e.ip, 4);
+                m += 4;
+                uint16_t p = htons(e.port);
+                memcpy(out + m, &p, 2);
+                m += 2;
+                uint32_t mask = htonl(e.netmask);
+                memcpy(out + m, &mask, 4);
+                m += 4;
+            }
+        }
+        uint16_t L = uint16_t(m);
+        out[lo] = uint8_t(L >> 8);
+        out[lo + 1] = uint8_t(L);
+        sendto(l.fd, out, m, MSG_DONTWAIT,
+               reinterpret_cast<const sockaddr*>(&from), sizeof(from));
+        return;
+    }
+    case BVLL_REG_FD: {
+        if (bn < 2) return;
+        uint16_t ttl = uint16_t((uint32_t(body[0]) << 8) |
+                                uint32_t(body[1]));
+        /* locate or insert the FDT row keyed on ip+port */
+        size_t idx = b.fdt.size();
+        for (size_t i = 0; i < b.fdt.size(); i++) {
+            if (b.fdt[i].ip == from_ip && b.fdt[i].port == from_port) {
+                idx = i;
+                break;
+            }
+        }
+        if (ttl == 0) {                     /* unregister */
+            if (idx == b.fdt.size()) {
+                bbmdResult(l, from, BVLL_RES_DEL_NAK);
+            } else {
+                b.fdt.erase(b.fdt.begin() + long(idx));
+                bbmdResult(l, from, BVLL_RES_OK);
+            }
+            return;
+        }
+        if (idx == b.fdt.size()) {
+            if (b.fdt.size() >= BBMD_MAX_FD) {
+                bbmdResult(l, from, BVLL_RES_FD_NAK);
+                return;
+            }
+            FdEntry e;
+            e.ip = from_ip;
+            e.port = from_port;
+            e.ttl = ttl;
+            b.fdt.push_back(e);
+            b.n_reg++;
+        }
+        /* (re)arm: TTL + 30 s spec grace period, restarted on
+           every Register-FD from the same device */
+        b.fdt[idx].ttl = ttl;
+        b.fdt[idx].expire_ns =
+            now + uint64_t(ttl) * NS_PER_SEC + BBMD_FD_GRACE_NS;
+        bbmdResult(l, from, BVLL_RES_OK);
+        return;
+    }
+    case BVLL_DEL_FDT: {
+        if (bn < 6) return;
+        uint32_t ip;
+        memcpy(&ip, body, 4);
+        uint16_t port = uint16_t((uint32_t(body[4]) << 8) |
+                                 uint32_t(body[5]));
+        bool found = false;
+        for (size_t i = 0; i < b.fdt.size(); i++) {
+            if (b.fdt[i].ip == ip && b.fdt[i].port == port) {
+                b.fdt.erase(b.fdt.begin() + long(i));
+                found = true;
+                break;
+            }
+        }
+        bbmdResult(l, from,
+                   found ? BVLL_RES_OK : BVLL_RES_DEL_NAK);
+        return;
+    }
+    case BVLL_DIST_BCAST: {
+        /* FD-originated broadcast: only registered FDs may use
+           it (J.4.5); body is the NPDU to distribute */
+        if (bn < 2) return;
+        bool reg = false;
+        for (const FdEntry& e : b.fdt) {
+            if (e.ip == from_ip && e.port == from_port &&
+                now < e.expire_ns) {
+                reg = true;
+                break;
+            }
+        }
+        if (!reg) {
+            bbmdResult(l, from, BVLL_RES_DBTN_NAK);
+            return;
+        }
+        /* local delivery of the inner NPDU */
+        size_t r = npduApduOffset(body, bn);
+        if (r) {
+            handleApdu(l, d, n, 4 + r, from_ip, from);
+        }
+        /* fan out to the other FDs and the BDT peers, preserving
+           the FD as end-to-end source */
+        uint8_t src6[6];
+        memcpy(src6, &from.sin_addr, 4);
+        memcpy(src6 + 4, &from.sin_port, 2);
+        bbmdFwdNpdu(l, src6, body, bn, from_ip, from_port, true);
+        return;
+    }
+    default:
+        return;
+    }
 }
 
 } /* namespace tplc */

@@ -313,6 +313,13 @@ VAR_INPUT
     nFdPort : UDINT := 47808;
     nFdTtl : UDINT := 60;
     bFdPoll : BOOL;
+    // BBMD role (ABI v7): bBbmdEn rising edge arms/disarms the
+    // broadcast-management server side of this listener — while
+    // enabled it answers Register-FD/BDT/FDT requests and fans
+    // broadcast NPDUs out to registered foreign devices.  Hold
+    // bBbmdPoll high to mirror the status counters each scan.
+    bBbmdEn : BOOL;
+    bBbmdPoll : BOOL;
     tTimeout : TIME := T#1S;
 END_VAR
 VAR_OUTPUT
@@ -376,6 +383,16 @@ VAR_OUTPUT
     nFdTtlEcho : UDINT;           // configured TTL echo
     nFdRenew : UDINT;
     nFdLastCode : UDINT;
+    // BBMD role status (ABI v7): bBbmdOn mirrors the enabled
+    // flag; counters reflect the FDT/BDT tables and cumulative
+    // forwarded-NPDU / Register-FD totals; nBbmdLastCode = last
+    // BVLL Result code sent to a foreign device
+    bBbmdOn : BOOL;
+    nBbmdNfd : UDINT;             // live FDT entries
+    nBbmdNbdt : UDINT;            // live BDT entries
+    nBbmdNfwd : UDINT;            // Forwarded-NPDUs emitted
+    nBbmdNreg : UDINT;            // Register-FD requests seen
+    nBbmdLastCode : UDINT;
 END_VAR
 VAR
     bac : FB_Bacnet;
@@ -403,6 +420,8 @@ END_VAR
     bac.FD_HOST := sFdHost;
     bac.FD_PORT := nFdPort;
     bac.FD_POLL := bFdPoll;
+    bac.BBMD_EN := bBbmdEn;
+    bac.BBMD_POLL := bBbmdPoll;
     bac();
     bListening := bac.LISTENING;
     hListener := bac.LHANDLE;
@@ -453,6 +472,12 @@ END_VAR
     nFdTtlEcho := bac.FD_RTTL;
     nFdRenew := bac.FD_RENEW;
     nFdLastCode := bac.FD_LCODE;
+    bBbmdOn := (bac.BBMD_ENABLED <> 0);
+    nBbmdNfd := bac.BBMD_NFD;
+    nBbmdNbdt := bac.BBMD_NBDT;
+    nBbmdNfwd := bac.BBMD_NFWD;
+    nBbmdNreg := bac.BBMD_NREG;
+    nBbmdLastCode := bac.BBMD_LCODE;
 END_FUNCTION_BLOCK
 
 // ---- ABI v3 ReadPropertyMultiple wrapper ----

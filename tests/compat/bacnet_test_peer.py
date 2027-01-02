@@ -450,11 +450,65 @@ def evt_notify_conf(addr):
 
 # ---- mini-BBMD / Foreign-Device side (ABI v6) ----
 # The DUT registers as a foreign device; this peer answers
-# Register-FD with a BVLL Result (func 0, code 0x0030) and then
-# pushes EventNotifications to it as Forwarded-NPDU (func 4):
-# BVLL header + 6-octet bvlciAddress (IPv4 + port BE = the
-# "original sender", i.e. this peer) + inner NPDU + APDU.
+# Register-FD with a BVLL Result (func 0, code 0x0000 — 0x0030 is
+# the NAK a non-BBMD returns, per ASHRAE 135 J.2.1.1 / bacpypes3)
+# and then pushes EventNotifications to it as Forwarded-NPDU
+# (func 4): BVLL header + 6-octet bvlciAddress (IPv4 + port BE =
+# the "original sender", i.e. this peer) + inner NPDU + APDU.
 FD = {"addr": None, "fwd_at": 0.0, "sent": False}
+
+# ---- FD side toward the DUT-as-BBMD (ABI v7) ----
+# The DUT enables its BBMD role; this peer registers itself as a
+# foreign device (Register-FD func 5), exercises the FDT/BDT table
+# ops, sends a Distribute-Broadcast (func 9) that the BBMD must
+# fan out — the BDT entry points back at this peer so the
+# Forwarded-NPDU (func 4) copy is observable — then unregisters
+# and re-registers so the FDT is non-empty when the case samples
+# the BBMD_* counters.  Ops are armed off the first SubscribeCOV
+# (which reveals the DUT listener address).
+DUT = {"addr": None}
+BBMD_OPS = []          # [(fire_time, tag, bytes)] armed once
+BBMD_FIRED = {"n": 0}
+
+
+def _bbmd_arm(t0):
+    """schedule the FD-side table-op sequence against the DUT."""
+    if BBMD_OPS:
+        return
+    dut = DUT["addr"]
+    regfd = lambda ttl: bvll_raw(0x05, struct.pack(">H", ttl))
+    BBMD_OPS.extend([
+        (t0 + 0.2, "bbmdregfd", regfd(60)),
+        (t0 + 0.4, "bbmdreadfdt", bvll_raw(0x06, b"")),
+        (t0 + 0.6, "bbmdwritebdt",
+         bvll_raw(0x01, bytes([127, 0, 0, 1]) +
+                  PORT.to_bytes(2, "big") + b"\xff\xff\xff\xff")),
+        (t0 + 0.8, "bbmdreadbdt", bvll_raw(0x02, b"")),
+        (t0 + 1.0, "bbmddelfdt",
+         bvll_raw(0x08, bytes([127, 0, 0, 1]) +
+                  PORT.to_bytes(2, "big"))),
+        (t0 + 1.1, "bbmdregfd0", regfd(0)),   # unregister: absent
+        (t0 + 1.2, "bbmdregfd2", regfd(60)),  # -> re-register
+        # Distribute-Broadcast: unconfirmed Who-Is NPDU; the BBMD
+        # delivers locally and fans out — BDT points back here so
+        # exactly one Forwarded-NPDU copy arrives
+        (t0 + 1.4, "bbmddistbcast",
+         bvll_raw(0x09, npdu(bytes([0x10, 8]) +
+                             put_ctx(0, _min_be(1234)) +
+                             put_ctx(1, _min_be(1234))))),
+    ])
+
+
+def parse_table_ack(body):
+    """FDT-ACK/BDT-ACK body: 10-octet rows -> list of
+    (ip_str, port, rest6) where rest6 is the raw trailing 6
+    octets (FDT: ttl+remain BE; BDT: netmask BE u32)."""
+    rows = []
+    for i in range(0, len(body) - 9, 10):
+        ip = socket.inet_ntoa(body[i:i + 4])
+        port = (body[i + 4] << 8) | body[i + 5]
+        rows.append((ip, port, body[i + 6:i + 10]))
+    return rows
 
 
 def fwd_npdu(apdu):
@@ -501,11 +555,42 @@ def handle(pkt, addr, sock):
     if func == 0x05:                        # Register-FD (BBMD)
         ttl = ((pkt[4] << 8) | pkt[5]) if len(pkt) >= 6 else -1
         print(f"regfd ttl={ttl} from={addr}", flush=True)
-        sock.sendto(bvll_raw(0x00, b"\x00\x30"), addr)
+        # Result 0x0000 = accepted; 0x0030 is the NAK a plain
+        # (non-BBMD) stack returns — this peer IS the BBMD here
+        sock.sendto(bvll_raw(0x00, b"\x00\x00"), addr)
         if FD["addr"] != addr:   # TTL refreshes keep the pending
             FD["addr"] = addr    # fwd batch armed by the sub
             FD["sent"] = False
             FD["fwd_at"] = 0.0
+        return
+    if func == 0x00:                        # BVLL Result (BBMD->us)
+        code = ((pkt[4] << 8) | pkt[5]) if len(pkt) >= 6 else -1
+        print(f"bbmdresult code={code} <- {addr}", flush=True)
+        return
+    if func == 0x07:                        # FDT-ACK
+        rows = parse_table_ack(pkt[4:blen])
+        ok = any(r[0] == "127.0.0.1" and r[1] == PORT
+                 for r in rows)
+        ttl = rows[0][2][0] << 8 | rows[0][2][1] if rows else -1
+        print(f"bbmdfdt n={len(rows)} self={ok} ttl={ttl} "
+              f"<- {addr}", flush=True)
+        return
+    if func == 0x03:                        # BDT-ACK
+        rows = parse_table_ack(pkt[4:blen])
+        ok = any(r[0] == "127.0.0.1" and r[1] == PORT and
+                 r[2] == b"\xff\xff\xff\xff" for r in rows)
+        print(f"bbmdrbdt n={len(rows)} entry={ok} <- {addr}",
+              flush=True)
+        return
+    if func == 0x04:                        # Forwarded-NPDU (BBMD)
+        # 6-octet bvlciAddress then NPDU; log the inner service
+        if blen >= 12:
+            npdu_off = 10
+            if pkt[npdu_off] == 1 and npdu_off + 1 < blen:
+                apdu = pkt[npdu_off + 2:blen]
+                if apdu and apdu[0] >> 4 == 1 and len(apdu) > 1:
+                    print(f"bbmdfwd svc={apdu[1]} <- {addr}",
+                          flush=True)
         return
     i = 4
     if i + 2 > len(pkt) or pkt[i] != 1:
@@ -623,6 +708,11 @@ def handle(pkt, addr, sock):
     if svc == 5:                              # SubscribeCOV
         print(f"covsub proc={proc} mon={mon} life={life} conf={conf} "
               f"from={addr}", flush=True)
+        # the SubscribeCOV source is the DUT listener — arm the
+        # FD-side BBMD table-op sequence against it (once)
+        if DUT["addr"] is None:
+            DUT["addr"] = addr
+            _bbmd_arm(__import__("time").time())
         if mon is None:
             sock.sendto(error_ack(iid, svc), addr)
         elif not life:                       # 0 or absent = cancel
@@ -694,6 +784,15 @@ def main():
                 fwd_evt_notify_conf(FD["addr"])
             except Exception as e:
                 print(f"fwdnotify error: {e}", flush=True)
+        while (BBMD_OPS and BBMD_OPS[0][0] <= now and
+               DUT["addr"] is not None):
+            _, tag, blob = BBMD_OPS.pop(0)
+            BBMD_FIRED["n"] += 1
+            try:
+                sock_g.sendto(blob, DUT["addr"])
+                print(f"{tag} -> {DUT['addr']}", flush=True)
+            except Exception as e:
+                print(f"{tag} error: {e}", flush=True)
         try:
             pkt, addr = sock.recvfrom(4096)
         except socket.timeout:
