@@ -15,12 +15,17 @@ the tc3_bacnet e2e. Binds UDP 47808 and answers:
     DUT's Simple-ACK.
 BVLC 0x81 ucast 0x0A / bcast 0x0B, NPDU v1, APDU encodings mirror
 runtime/host/src/BacnetService.cpp (verified against bacpypes3).
-Usage: bacnet_test_peer.py [PORT]"""
+Usage: bacnet_test_peer.py [--seg] [PORT]
+  --seg  answer ReadProperty with a segmented Complex-ACK
+         (3 segments, window 4) to exercise the DUT's
+         segmentation reassembler"""
 import socket
 import struct
 import sys
 
-PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 47808
+ARGS = [a for a in sys.argv[1:] if a != "--seg"]
+SEG_MODE = "--seg" in sys.argv[1:]
+PORT = int(ARGS[0]) if ARGS else 47808
 DEV_OID = (8 << 22) | 1234          # device objectIdentifier
 AI_OID = (0 << 22) | 1              # analogInput.1
 AO_OID = (1 << 22) | 1              # analogOutput.1
@@ -128,6 +133,25 @@ def complex_ack(iid, svc, oid, propid, value_app):
     p += put_ctx(1, _min_be(propid))
     p += value_app                            # Any: application tag
     return bvll(0x0A, bytes([0x30, iid, svc]) + p)
+
+
+def complex_ack_seg(iid, svc, oid, propid, value_app, addr, sock):
+    """Segmented Complex-ACK (ASHRAE 135 20.1.3): the parameter
+    list is split across 3 segments; every segment repeats the
+    [invoke][seq][win][svc] header (verified against bacpypes3).
+    Window 4 >= segment count, so all segments go out at once —
+    the DUT's Segment-ACKs are logged but not required."""
+    p = put_ctx(0, oid.to_bytes(4, "big"))
+    p += put_ctx(1, _min_be(propid))
+    p += value_app                            # Any: application tag
+    nseg = 3
+    for k in range(nseg):
+        chunk = p[k * len(p) // nseg:(k + 1) * len(p) // nseg]
+        mor = 0x04 if k < nseg - 1 else 0x00  # more-follows bit
+        apdu = bytes([0x30 | 0x08 | mor, iid, k, 4, svc]) + chunk
+        sock.sendto(bvll(0x0A, apdu), addr)
+    print(f"segcomplexack -> {addr} invoke={iid} svc={svc} "
+          f"segs={nseg} params={len(p)}", flush=True)
 
 
 def simple_ack(iid, svc):
@@ -268,6 +292,12 @@ def handle(pkt, addr, sock):
                 ihave(addr)
         return
 
+    if atype == 4:                             # Segment-ACK
+        if len(body) >= 4:
+            print(f"segack seq={body[2]} win={body[3]} "
+                  f"nak={bool(b0 & 0x02)} from={addr}", flush=True)
+        return
+
     if atype == 2:                             # Simple-ACK
         if len(body) >= 3 and body[2] == 1 \
                 and body[1] in PENDING_ACK:
@@ -319,8 +349,12 @@ def handle(pkt, addr, sock):
         if objid == (0 << 22) | 9999 or objid == 9999:
             sock.sendto(error_ack(iid, svc), addr)
         elif objid == AI_OID and propid == 85:
-            sock.sendto(complex_ack(iid, svc, objid, propid,
-                                    put_app(4, REAL_215)), addr)
+            if SEG_MODE:
+                complex_ack_seg(iid, svc, objid, propid,
+                                put_app(4, REAL_215), addr, sock)
+            else:
+                sock.sendto(complex_ack(iid, svc, objid, propid,
+                                        put_app(4, REAL_215)), addr)
         elif objid == AO_OID and propid == 85:
             sock.sendto(complex_ack(iid, svc, objid, propid,
                                     put_app(2, UNSIGNED_7)), addr)

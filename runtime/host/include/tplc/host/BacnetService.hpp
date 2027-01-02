@@ -38,6 +38,18 @@ private:
         uint32_t dev_id[TPLC_BACNET_MAX_RESPONDERS]{};
         uint8_t dev_ip[TPLC_BACNET_MAX_RESPONDERS][4]{};
         uint32_t dev_total = 0;
+        /* segmented Complex-ACK reassembly state (ASHRAE 135
+           20.1.3): seg_buf holds the concatenated service
+           parameters; the invoke/svc header is rebuilt on the
+           final segment */
+        uint8_t seg_buf[2048]{};
+        uint32_t seg_len = 0;
+        uint8_t seg_next = 0;      /* next expected sequence number */
+        uint8_t seg_win = 0;       /* negotiated window size */
+        uint8_t seg_svc = 0;
+        uint8_t seg_count = 0;
+        bool seg_active = false;
+        struct sockaddr_in seg_from{};
     };
 
     static BacnetService* self(void* p);
@@ -89,6 +101,9 @@ private:
     bool encode(Txn& t);
     void handleDatagram(Txn& t, const uint8_t* d, size_t n,
                         const struct sockaddr_in& from);
+    void decodeComplexAck(Txn& t, const uint8_t* p, size_t n);
+    void handleSegment(Txn& t, uint8_t b0, const uint8_t* p,
+                       size_t n, const struct sockaddr_in& from);
     void drain(Txn& t);
     void finish(Txn& t, int32_t status);
 

@@ -5,6 +5,7 @@ VAR
     settle    : INT;
     nLife     : UDINT;
     cov       : FB_BACnet_Cov;
+    r         : FB_BACnet_ReadProperty;
 END_VAR
 
 // ABI v2 listener sequence against tests/compat/bacnet_test_peer.py:
@@ -32,6 +33,12 @@ cov(nPort := 0, nPeerPort := 47808,
     bWhoHas := st = 3,
     bPollMsg := st >= 2,
     tTimeout := T#1S);
+
+// the peer runs with --seg: its ReadProperty Complex-ACK arrives
+// as 3 APDU segments; the service must reassemble before decode
+r(bExecute := st = 6, sHost := '127.0.0.1', nPort := 47808,
+  nObjType := 0, nObjInst := 1, nPropId := 85,
+  bHasIdx := FALSE, nPropIdx := 0, tTimeout := T#1S);
 
 IF st = 0 AND cov.bListening THEN
     IF cov.hListener <> 0 AND cov.nErrId = 0 THEN
@@ -87,6 +94,16 @@ ELSIF st = 5 AND cov.bSubDone THEN
         mask := mask + 16;
     END_IF;
     st := 6;
+ELSIF st = 6 AND r.bDone THEN
+    // segmented Complex-ACK reassembled into REAL 21.5
+    IF r.nStatus = 1 AND r.nService = 12 AND r.nValueType = 4 AND
+       r.nValueLen = 4 AND r.pValue[0] = 16#41 AND
+       r.pValue[1] = 16#AC AND r.pValue[2] = 16#00 AND
+       r.pValue[3] = 16#00 AND r.nRObjType = 0 AND
+       r.nRObjInst = 1 AND r.nRPropId = 85 AND r.nErrId = 0 THEN
+        mask := mask + 64;
+    END_IF;
+    st := 7;
 END_IF;
 
 END_PROGRAM

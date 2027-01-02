@@ -47,6 +47,13 @@ using bac::rd32;
 constexpr uint32_t OBJ_DEV_MAX = bac::OBJ_INST_MAX;
 constexpr uint64_t NS_PER_MS = 1000000ull;
 constexpr size_t RX_CAP = 4096;
+/* Confirmed-Request octet 2: max-segments-accepted=8 (enc 3),
+   max-APDU-length-accepted=1476 (enc 5) — advertises that we
+   accept segmented Complex-ACK responses */
+constexpr uint8_t APDU_MAXSEG_MAXRESP = 0x35;
+/* segmentation receive parameters (ASHRAE 135 20.1.3) */
+constexpr uint8_t SEG_WIN_OURS = 8;   /* proposed window size */
+constexpr uint32_t SEG_MAX_COUNT = 8; /* = advertised max-segments */
 using Cur = bac::TagCursor;
 inline size_t put_tag(uint8_t* b, bool ctx, uint32_t num, const uint8_t* d, size_t len) {
     return bac::putTag(b, ctx, num, d, len);
@@ -59,6 +66,31 @@ inline uint32_t u32_from_min_be(const uint8_t* d, uint32_t len) {
 }
 inline uint32_t objid_bytes(uint32_t type, uint32_t inst) {
     return bac::objidBytes(type, inst);
+}
+
+/* Segment-ACK (APDU type 4): positive [0x40] or negative/NAK
+   [0x42] acknowledgement of a segmented APDU; seq = last
+   in-order sequence number received, win = our window size */
+static void sendSegAck(int fd, const struct sockaddr_in& to,
+                       uint8_t invoke, uint8_t seq, uint8_t win,
+                       bool nak) {
+    uint8_t pkt[32];
+    size_t m = 0;
+    pkt[m++] = BVLL_TYPE;
+    pkt[m++] = BVLL_UCAST;
+    size_t loff = m;
+    m += 2;
+    pkt[m++] = NPDU_VER;
+    pkt[m++] = 0x00;
+    pkt[m++] = uint8_t(nak ? 0x42 : 0x40);
+    pkt[m++] = invoke;
+    pkt[m++] = seq;
+    pkt[m++] = win;
+    uint16_t L = uint16_t(m);
+    pkt[loff] = uint8_t(L >> 8);
+    pkt[loff + 1] = uint8_t(L);
+    sendto(fd, pkt, m, MSG_DONTWAIT,
+           reinterpret_cast<const sockaddr*>(&to), sizeof(to));
 }
 
 /* dotted-quad -> in_addr; "" and "broadcast"/"255.255.255.255"
@@ -166,11 +198,11 @@ bool BacnetService::encode(Txn& t) {
         uint8_t svc =
             r.func == TPLC_BACNET_F_READ_PROP ? SVC_READ_PROP
                                               : SVC_WRITE_PROP;
-        /* confirmed request: type 0, maxSeg=0/maxResp=4 (1476),
+        /* confirmed request: type 0, maxSeg=8/maxResp=1476,
            invoke id, service, context-tagged params */
         if (n + 4 > cap) return false;
         b[n++] = APDU_CONF_REQ;
-        b[n++] = 0x04; /* unsegmented, 1476-octet responses */
+        b[n++] = APDU_MAXSEG_MAXRESP;
         b[n++] = uint8_t(t.invoke_id & 0xFF);
         b[n++] = svc;
         /* ctx0 objectIdentifier: 4-byte (type<<22)|instance */
@@ -364,6 +396,11 @@ void BacnetService::handleDatagram(Txn& t, const uint8_t* d,
 
     /* confirmed services: match invoke id */
     /* APDU type is the high nibble of the first octet (0..15) */
+    if (atype == 3 && (b0 & 0x08)) {
+        /* segmented Complex-ACK: reassemble, then decode */
+        handleSegment(t, b0, c.p, c.n, from);
+        return;
+    }
     if (atype == 2) { /* SimpleACK */
         if (c.i + 2 > c.n) return;
         uint8_t iid = c.p[c.i++];
@@ -375,54 +412,7 @@ void BacnetService::handleDatagram(Txn& t, const uint8_t* d,
         return;
     }
     if (atype == 3) { /* ComplexACK */
-        if (c.i + 2 > c.n) return;
-        uint8_t iid = c.p[c.i++];
-        if (iid != t.invoke_id) return;
-        r.service = c.p[c.i++];
-        /* parse context params: 0=oid,1=propid,2=idx?,3=Any */
-        bool ctx;
-        uint32_t num;
-        const uint8_t* pd;
-        uint32_t pl;
-        bool got_val = false;
-        while (c.tag(&ctx, &num, &pd, &pl)) {
-            if (!ctx) {
-                /* Any value: first application tag is the value */
-                if (!got_val) {
-                    r.val_type = num;
-                    t.val_total = pl;
-                    r.val_len = pl;
-                    uint32_t cp = pl > TPLC_BACNET_MAX_VAL
-                                      ? TPLC_BACNET_MAX_VAL
-                                      : pl;
-                    memcpy(t.val, pd, cp);
-                    got_val = true;
-                }
-                continue;
-            }
-            switch (num) {
-            case 0:
-                if (pl == 4) {
-                    uint32_t oid = rd32(pd);
-                    r.obj_type = oid >> 22;
-                    r.obj_inst = oid & OBJ_DEV_MAX;
-                }
-                break;
-            case 1:
-                r.prop_id = u32_from_min_be(pd, pl);
-                break;
-            case 2:
-                break; /* array index echo */
-            default:
-                break;
-            }
-        }
-        if (got_val || t.req.func == TPLC_BACNET_F_READ_PROP) {
-            /* ReadProperty always carries a value; WriteProperty
-               acks are Simple-ACK, so a complex ack here is a
-               read-style response — accept it */
-            finish(t, TPLC_BACNET_ST_OK);
-        }
+        decodeComplexAck(t, c.p, c.n);
         return;
     }
     if (atype == 5 || atype == 6 || atype == 7) { /* Error/Reject/Abort */
@@ -433,8 +423,131 @@ void BacnetService::handleDatagram(Txn& t, const uint8_t* d,
         finish(t, TPLC_BACNET_ST_ERROR);
         return;
     }
-    /* other APDU types (segment ack etc.) — we never segment */
+    if (atype == 4) return;   /* Segment-ACK: we never segment requests */
+    /* other APDU types — malformed or unrelated datagram */
     r.status = TPLC_BACNET_ST_BADRESP;
+}
+
+/* unsegmented Complex-ACK body: p = [invoke][service][params] */
+void BacnetService::decodeComplexAck(Txn& t, const uint8_t* p,
+                                     size_t n) {
+    TplcBacnetRespInfo& r = t.info;
+    Cur c{p, n, 0};
+    if (c.i + 2 > c.n) return;
+    uint8_t iid = c.p[c.i++];
+    if (iid != t.invoke_id) return;
+    r.service = c.p[c.i++];
+    /* parse context params: 0=oid,1=propid,2=idx?,3=Any */
+    bool ctx;
+    uint32_t num;
+    const uint8_t* pd;
+    uint32_t pl;
+    bool got_val = false;
+    while (c.tag(&ctx, &num, &pd, &pl)) {
+        if (!ctx) {
+            /* Any value: first application tag is the value */
+            if (!got_val) {
+                r.val_type = num;
+                t.val_total = pl;
+                r.val_len = pl;
+                uint32_t cp = pl > TPLC_BACNET_MAX_VAL
+                                  ? TPLC_BACNET_MAX_VAL
+                                  : pl;
+                memcpy(t.val, pd, cp);
+                got_val = true;
+            }
+            continue;
+        }
+        switch (num) {
+        case 0:
+            if (pl == 4) {
+                uint32_t oid = rd32(pd);
+                r.obj_type = oid >> 22;
+                r.obj_inst = oid & OBJ_DEV_MAX;
+            }
+            break;
+        case 1:
+            r.prop_id = u32_from_min_be(pd, pl);
+            break;
+        case 2:
+            break; /* array index echo */
+        default:
+            break;
+        }
+    }
+    if (got_val || t.req.func == TPLC_BACNET_F_READ_PROP) {
+        /* ReadProperty always carries a value; WriteProperty
+           acks are Simple-ACK, so a complex ack here is a
+           read-style response — accept it */
+        finish(t, TPLC_BACNET_ST_OK);
+    }
+}
+
+/* one segment of a segmented Complex-ACK:
+   p = [invoke][seq][win][service][param chunk] */
+void BacnetService::handleSegment(Txn& t, uint8_t b0,
+                                  const uint8_t* p, size_t n,
+                                  const struct sockaddr_in& from) {
+    if (n < 4) return;
+    uint8_t iid = p[0], seq = p[1], win = p[2], svc = p[3];
+    if (iid != t.invoke_id) return;
+    const bool mor = (b0 & 0x04) != 0;
+    const uint8_t* chunk = p + 4;
+    size_t clen = n - 4;
+
+    if (!t.seg_active) {
+        /* first segment must carry sequence 0 and a nonzero
+           proposed window */
+        if (seq != 0) return;
+        if (win == 0) {
+            finish(t, TPLC_BACNET_ST_BADRESP);
+            return;
+        }
+        t.seg_active = true;
+        t.seg_from = from;
+        t.seg_len = 0;
+        t.seg_next = 1;
+        t.seg_count = 1;
+        t.seg_svc = svc;
+        t.seg_win = win < SEG_WIN_OURS ? win : SEG_WIN_OURS;
+    } else {
+        if (t.seg_from.sin_addr.s_addr != from.sin_addr.s_addr)
+            return;
+        if (seq == t.seg_next) {
+            t.seg_next = uint8_t(t.seg_next + 1);
+            t.seg_count++;
+        } else if (seq == uint8_t(t.seg_next - 1)) {
+            /* duplicate of the last in-order segment: re-ack */
+            sendSegAck(t.fd, t.seg_from, iid, seq, t.seg_win,
+                       false);
+            return;
+        } else {
+            /* out of order: negative ack, keep waiting for the
+               missing segment (the txn deadline bounds the wait) */
+            sendSegAck(t.fd, t.seg_from, iid,
+                       uint8_t(t.seg_next - 1), t.seg_win, true);
+            return;
+        }
+    }
+    if (t.seg_len + clen > sizeof(t.seg_buf) ||
+        t.seg_count > SEG_MAX_COUNT) {
+        t.seg_active = false;
+        finish(t, TPLC_BACNET_ST_BADRESP);
+        return;
+    }
+    memcpy(t.seg_buf + t.seg_len, chunk, clen);
+    t.seg_len += uint32_t(clen);
+    sendSegAck(t.fd, t.seg_from, iid, seq, t.seg_win, false);
+    if (!mor) {
+        /* final segment: rebuild [invoke][svc][params] and run
+           the normal Complex-ACK decode */
+        uint8_t apdu[2 + sizeof(t.seg_buf)];
+        apdu[0] = iid;
+        apdu[1] = t.seg_svc;
+        memcpy(apdu + 2, t.seg_buf, t.seg_len);
+        t.seg_active = false;
+        decodeComplexAck(t, apdu, 2 + t.seg_len);
+    }
 }
 
 void BacnetService::drain(Txn& t) {
@@ -451,6 +564,7 @@ void BacnetService::drain(Txn& t) {
 
 void BacnetService::finish(Txn& t, int32_t status) {
     t.info.status = status;
+    t.seg_active = false;
     t.finished = true;
 }
 
@@ -803,8 +917,12 @@ void BacnetService::handleListenerDatagram(Listener& l,
         return;                 /* other confirmed services: not ours */
     }
     /* confirmed response APDUs: [type][invoke][service]... —
-       match pending subscriptions by invoke id */
-    if (atype < 2 || atype > 7 || off + 1 >= n) return;
+       match pending subscriptions by invoke id.  Segmented
+       Complex-ACKs carry seq/win where svc would sit, so they
+       cannot be matched here (SubscribeCOV acks are Simple-ACKs
+       anyway) */
+    if (atype < 2 || atype > 7 || (b0 & 0x08) || off + 1 >= n)
+        return;
     uint8_t iid = d[off];
     uint8_t svc = d[off + 1];
     for (auto& kv : l.subs) {
@@ -883,13 +1001,14 @@ int32_t BacnetService::covSubscribe(void*, uint32_t lh,
     uint8_t invoke = l->next_invoke = (l->next_invoke + 1) & 0xFF;
     if (invoke == 0) invoke = l->next_invoke++;
 
-    /* APDU: confirmed request, unsegmented/1476, invoke, svc 5,
-       ctx0 processId, ctx1 monitoredObject, [ctx2 issueConf,
-       ctx3 lifetime] unless cancelling (lifetime == 0) */
+    /* APDU: confirmed request, maxSeg=8/maxResp=1476, invoke,
+       svc 5, ctx0 processId, ctx1 monitoredObject,
+       [ctx2 issueConf, ctx3 lifetime] unless cancelling
+       (lifetime == 0) */
     uint8_t apdu[256];
     size_t n = 0;
     apdu[n++] = APDU_CONF_REQ;
-    apdu[n++] = 0x04;
+    apdu[n++] = APDU_MAXSEG_MAXRESP;
     apdu[n++] = invoke;
     apdu[n++] = SVC_SUBSCRIBE_COV;
     uint32_t proc = (lh & 0xFFFF) + 1;      /* process id echo */
