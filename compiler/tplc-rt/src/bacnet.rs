@@ -121,6 +121,7 @@ pub(crate) const BAC_SVC_RPM_BEGIN: usize = 88;
 pub(crate) const BAC_SVC_RPM_POLL: usize = 96;
 pub(crate) const BAC_SVC_EVT_BEGIN: usize = 104;
 pub(crate) const BAC_SVC_EVT_POLL: usize = 112;
+pub(crate) const BAC_SVC_EVENT_POLL: usize = 120;
 
 /* ABI v4 event/alarm query members */
 pub(crate) const BAC_EVT_SVC: usize = 2564;
@@ -152,6 +153,28 @@ pub(crate) const BAC_EVT_EXEC: usize = 2844;
 pub(crate) const BAC_EVT_BUSY: usize = 2845;
 pub(crate) const BAC_EVT_DONE: usize = 2846;
 pub(crate) const BAC_EVT_LAST_EXEC: usize = 2847;
+
+/* ABI v5 EventNotification members */
+pub(crate) const BAC_ENF_POLL: usize = 2848;
+pub(crate) const BAC_ENF_LAST_POLL: usize = 2849;
+pub(crate) const BAC_ENF_KIND: usize = 2852;
+pub(crate) const BAC_ENF_PROC: usize = 2856;
+pub(crate) const BAC_ENF_INIT: usize = 2860;
+pub(crate) const BAC_ENF_EOBJ: usize = 2864;
+pub(crate) const BAC_ENF_TSTAMP: usize = 2868;
+pub(crate) const BAC_ENF_TSKIND: usize = 2872;
+pub(crate) const BAC_ENF_NCLASS: usize = 2876;
+pub(crate) const BAC_ENF_PRIO: usize = 2880;
+pub(crate) const BAC_ENF_ETYPE: usize = 2884;
+pub(crate) const BAC_ENF_NTYPE: usize = 2888;
+pub(crate) const BAC_ENF_FSTATE: usize = 2892;
+pub(crate) const BAC_ENF_TOSTATE: usize = 2896;
+pub(crate) const BAC_ENF_FLAGS: usize = 2900;
+pub(crate) const BAC_ENF_MTEXT_LEN: usize = 2904;
+pub(crate) const BAC_ENF_MTEXT: usize = 2906;
+pub(crate) const BAC_ENF_VTAG: usize = 3032;
+pub(crate) const BAC_ENF_VLEN: usize = 3036;
+pub(crate) const BAC_ENF_VAL: usize = 3040;
 
 /// service lookup for "tplc-bacnet" (11 chars)
 pub(crate) unsafe fn bacnet_service(ctx: *const u8) -> *const u8 {
@@ -426,6 +449,60 @@ pub unsafe extern "C" fn __tplc_rt_FB_Bacnet(this: *mut u8, ctx: *mut u8) -> i32
             }
         }
         /* E_NOMSG (rc==1) leaves MSG_* untouched */
+    }
+
+    /* ENF_POLL held high drains one queued EventNotification per
+       scan (ABI v5); ENF_* keep the last popped message on an
+       empty queue — twin of the COVPOLL block above */
+    if rb(this.add(BAC_ENF_POLL)) && rb(this.add(BAC_LISTENING)) {
+        let mut msg = [0u8; 264];
+        msg[0..4].copy_from_slice(&264u32.to_le_bytes());
+        let f: unsafe extern "C" fn(*const u8, u32, *mut u8) -> i32 =
+            core::mem::transmute(bacfn(svc, BAC_SVC_EVENT_POLL));
+        let rc = f(svc, ru32(this.add(BAC_LHANDLE)), msg.as_mut_ptr());
+        if rc == 0 {
+            /* TplcBacnetEventMsg (264 bytes): size @0, kind @4,
+               peer_ip @8, process_id @12, initiator @16,
+               event_obj @20, timestamp @24, ts_kind @28,
+               notify_class @32, priority @36, event_type @40,
+               notify_type @44, from_state @48, to_state @52,
+               flags @56, msg_text_len @60, msg_text[64] @64,
+               values_tag @128, values_len @132, values[128] @136 */
+            wu32(this.add(BAC_ENF_KIND), ru32(msg.as_ptr().add(4)));
+            wu32(this.add(BAC_ENF_PROC), ru32(msg.as_ptr().add(12)));
+            wu32(this.add(BAC_ENF_INIT), ru32(msg.as_ptr().add(16)));
+            wu32(this.add(BAC_ENF_EOBJ), ru32(msg.as_ptr().add(20)));
+            wu32(this.add(BAC_ENF_TSTAMP), ru32(msg.as_ptr().add(24)));
+            wu32(this.add(BAC_ENF_TSKIND), ru32(msg.as_ptr().add(28)));
+            wu32(this.add(BAC_ENF_NCLASS), ru32(msg.as_ptr().add(32)));
+            wu32(this.add(BAC_ENF_PRIO), ru32(msg.as_ptr().add(36)));
+            wu32(this.add(BAC_ENF_ETYPE), ru32(msg.as_ptr().add(40)));
+            wu32(this.add(BAC_ENF_NTYPE), ru32(msg.as_ptr().add(44)));
+            wu32(this.add(BAC_ENF_FSTATE), ru32(msg.as_ptr().add(48)));
+            wu32(this.add(BAC_ENF_TOSTATE), ru32(msg.as_ptr().add(52)));
+            wu32(this.add(BAC_ENF_FLAGS), ru32(msg.as_ptr().add(56)));
+            let tl = ru32(msg.as_ptr().add(60)).min(63) as usize;
+            crate::bytes_to_sunits(
+                this,
+                BAC_ENF_MTEXT_LEN,
+                BAC_ENF_MTEXT,
+                63,
+                msg.as_ptr().add(64),
+                tl,
+            );
+            wu32(this.add(BAC_ENF_VTAG), ru32(msg.as_ptr().add(128)));
+            wu32(this.add(BAC_ENF_VLEN), ru32(msg.as_ptr().add(132)));
+            let vl = ru32(msg.as_ptr().add(132)).min(128) as usize;
+            core::ptr::copy_nonoverlapping(
+                msg.as_ptr().add(136),
+                this.add(BAC_ENF_VAL),
+                vl,
+            );
+            if vl < 128 {
+                core::ptr::write_bytes(this.add(BAC_ENF_VAL + vl), 0, 128 - vl);
+            }
+        }
+        /* E_NOMSG (rc==1) leaves ENF_* untouched */
     }
 
     /* ---- ABI v3 RPM_EXEC transaction ---- */

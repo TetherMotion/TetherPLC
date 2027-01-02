@@ -38,6 +38,10 @@ cov(nPort := 0, nPeerPort := 47808,
     nSearch := 'TETH-PLC', nRangeLo := 0, nRangeHi := 0,
     bWhoHas := st = 3,
     bPollMsg := st >= 2,
+    // event drain only from st=12 on: both queued notifications
+    // (unconfirmed kind 4, then confirmed kind 5) pop one per scan
+    // in FIFO order
+    bPollEvent := st >= 12,
     tTimeout := T#1S);
 
 // the peer runs with --seg: its ReadProperty Complex-ACK arrives
@@ -199,6 +203,42 @@ ELSIF st = 11 AND evt.bDone THEN
         mask := mask + 1024;
     END_IF;
     st := 12;
+ELSIF st = 12 AND cov.nEnfKind = 4 THEN
+    // UnconfirmedEventNotification: processId 77, device.1234,
+    // analogInput.1, timestamp 10:00:00, class 5, priority 7,
+    // changeOfValue, 'OVERLOAD', notifyType event, ackRequired,
+    // normal->offnormal, eventValues = ctx2 changeOfValue raw
+    IF cov.nEnfProcessId = 77 AND cov.nEnfInitiator = 33555666 AND
+       cov.nEnfEventObj = 1 AND cov.nEnfTimestamp = 16#0A000000 AND
+       cov.nEnfTsKind = 0 AND cov.nEnfNotifyClass = 5 AND
+       cov.nEnfPriority = 7 AND cov.nEnfEventType = 2 AND
+       cov.nEnfNotifyType = 1 AND cov.nEnfFlags = 15 AND
+       cov.nEnfFromState = 0 AND cov.nEnfToState = 2 AND
+       cov.sEnfMsgText = 'OVERLOAD' AND cov.nEnfValTag = 2 AND
+       cov.nEnfValLen = 12 AND cov.nEnfVal[0] = 16#2E AND
+       cov.nEnfVal[1] = 16#0E AND cov.nEnfVal[2] = 16#1C AND
+       cov.nEnfVal[3] = 16#41 AND cov.nEnfVal[4] = 16#AC AND
+       cov.nEnfVal[5] = 16#00 AND cov.nEnfVal[6] = 16#00 AND
+       cov.nEnfVal[7] = 16#0F AND cov.nEnfVal[8] = 16#1A AND
+       cov.nEnfVal[9] = 16#04 AND cov.nEnfVal[10] = 16#80 AND
+       cov.nEnfVal[11] = 16#2F THEN
+        mask := mask + 2048;
+    END_IF;
+    st := 13;
+ELSIF st = 13 AND cov.nEnfKind = 5 THEN
+    // ConfirmedEventNotification: identical parameters, kind 5 —
+    // the peer verified the DUT's Simple-ACK on the wire
+    IF cov.nEnfProcessId = 77 AND cov.nEnfInitiator = 33555666 AND
+       cov.nEnfEventObj = 1 AND cov.nEnfTimestamp = 16#0A000000 AND
+       cov.nEnfTsKind = 0 AND cov.nEnfNotifyClass = 5 AND
+       cov.nEnfPriority = 7 AND cov.nEnfEventType = 2 AND
+       cov.nEnfNotifyType = 1 AND cov.nEnfFlags = 15 AND
+       cov.nEnfFromState = 0 AND cov.nEnfToState = 2 AND
+       cov.sEnfMsgText = 'OVERLOAD' AND cov.nEnfValTag = 2 AND
+       cov.nEnfValLen = 12 THEN
+        mask := mask + 4096;
+    END_IF;
+    st := 14;
 END_IF;
 
 END_PROGRAM

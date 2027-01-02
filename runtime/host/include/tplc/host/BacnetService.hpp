@@ -91,6 +91,25 @@ private:
         char name[64]{};
         uint32_t name_len = 0;
     };
+    /* ABI v5: decoded EventNotificationParameters; eventValues is
+       captured as the raw encoded choice element */
+    struct EventMsg {
+        uint32_t kind = 0, peer_ip = 0, process_id = 0,
+                 initiator = 0, event_obj = 0, timestamp = 0,
+                 ts_kind = 3, notify_class = 0, priority = 0,
+                 event_type = 0, notify_type = 0,
+                 from_state = 0xFFFFFFFFu, to_state = 0,
+                 flags = 0, msg_text_len = 0;
+        char msg_text[64]{};
+        uint32_t values_tag = 0xFFFFFFFFu, values_len = 0;
+        uint8_t values[TPLC_BACNET_EVENT_VAL_CAP]{};
+    };
+    /* one queue slot: kind selects which member is valid */
+    struct ListenerMsg {
+        uint32_t kind = 0;
+        CovMsg cov;
+        EventMsg evt;
+    };
     struct Sub {
         uint8_t invoke = 0;
         uint64_t deadline_ns = 0;
@@ -102,7 +121,7 @@ private:
         int fd = -1;
         uint8_t next_invoke = 1;
         uint32_t next_sub = 1;
-        std::deque<CovMsg> msgs;
+        std::deque<ListenerMsg> msgs;
         std::unordered_map<uint32_t, Sub> subs;
     };
 
@@ -113,6 +132,7 @@ private:
     int32_t covSubPoll(void*, uint32_t, uint32_t,
                        TplcBacnetRespInfo*);
     int32_t covPoll(void*, uint32_t, TplcBacnetCovMsg*);
+    int32_t eventPoll(void*, uint32_t, TplcBacnetEventMsg*);
     int32_t whoHas(void*, uint32_t, const TplcBacnetPeer*,
                    const uint8_t*, uint32_t, uint32_t, uint32_t);
 
@@ -137,9 +157,12 @@ private:
                                 size_t n, const struct sockaddr_in& from);
     bool decodeCovNotify(Listener& l, const uint8_t* p, size_t n,
                          uint32_t peer_ip, uint32_t msg_kind);
+    bool decodeEventNotify(Listener& l, const uint8_t* p, size_t n,
+                           uint32_t peer_ip, uint32_t msg_kind);
     void decodeIHave(Listener& l, const uint8_t* p, size_t n,
                      uint32_t peer_ip);
     void queueMsg(Listener& l, const CovMsg& m);
+    void queueMsg(Listener& l, const EventMsg& m);
 
     /* svc_ must stay the first data member: the service-table
        pointer handed to the vtable lambdas is &svc_, and self()

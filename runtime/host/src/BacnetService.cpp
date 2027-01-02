@@ -59,6 +59,10 @@ constexpr uint8_t SVC_READ_MULTIPLE = 14;
 constexpr uint8_t SVC_ACK_ALARM = 0;
 constexpr uint8_t SVC_GET_ALARM_SUMMARY = 3;
 constexpr uint8_t SVC_GET_EVENT_INFO = 29;
+/* listener-side event notifications: unconfirmed svc 3 /
+   confirmed svc 2 (separate numbering space per APDU type) */
+constexpr uint8_t SVC_EVENT_NOTIFY = 3;
+constexpr uint8_t SVC_EVENT_NOTIFY_CONF = 2;
 using Cur = bac::TagCursor;
 inline size_t put_tag(uint8_t* b, bool ctx, uint32_t num, const uint8_t* d, size_t len) {
     return bac::putTag(b, ctx, num, d, len);
@@ -178,6 +182,10 @@ BacnetService::BacnetService(ClockFn clock, void* clock_ctx)
     svc_.bac_evt_poll = [](void* s, TplcBacnetHandle h,
                            TplcBacnetEvtMsg* m) {
         return self(s)->evtPoll(s, h, m);
+    };
+    svc_.bac_event_poll = [](void* s, uint32_t lh,
+                             TplcBacnetEventMsg* m) {
+        return self(s)->eventPoll(s, lh, m);
     };
 }
 
@@ -1326,7 +1334,18 @@ static size_t apduOffset(const uint8_t* d, size_t n) {
 
 void BacnetService::queueMsg(Listener& l, const CovMsg& m) {
     if (l.msgs.size() >= 16) l.msgs.pop_front();
-    l.msgs.push_back(m);
+    ListenerMsg lm;
+    lm.kind = m.kind;
+    lm.cov = m;
+    l.msgs.push_back(lm);
+}
+
+void BacnetService::queueMsg(Listener& l, const EventMsg& m) {
+    if (l.msgs.size() >= 16) l.msgs.pop_front();
+    ListenerMsg lm;
+    lm.kind = m.kind;
+    lm.evt = m;
+    l.msgs.push_back(lm);
 }
 
 bool BacnetService::decodeCovNotify(Listener& l, const uint8_t* p,
@@ -1465,6 +1484,149 @@ void BacnetService::decodeIHave(Listener& l, const uint8_t* p,
     queueMsg(l, m);
 }
 
+bool BacnetService::decodeEventNotify(Listener& l, const uint8_t* p,
+                                      size_t n, uint32_t peer_ip,
+                                      uint32_t msg_kind) {
+    /* p = APDU payload after the service octet:
+       EventNotificationParameters — context-tagged sequence:
+       ctx0 processIdentifier, ctx1 initiatingDeviceIdentifier,
+       ctx2 eventObjectIdentifier, ctx3 timestamp (constructed
+       TimeStamp choice), ctx4 notificationClass, ctx5 priority,
+       ctx6 eventType, ctx7 messageText?, ctx8 notifyType,
+       ctx9 ackRequired?, ctx10 fromState?, ctx11 toState,
+       ctx12 eventValues? (constructed NotificationParameters
+       choice wrapper).  eventValues is captured as the raw encoded
+       choice element; everything else decodes to scalars. */
+    Cur c{p, n, 0};
+    EventMsg m;
+    m.kind = msg_kind;
+    m.peer_ip = peer_ip;
+    bool have_eobj = false;
+    /* constructed-block state: 0 = top level, 1 = inside ctx3
+       timestamp, 2 = inside ctx12 eventValues */
+    uint8_t block = 0;
+    uint32_t depth = 0;
+    bool ts_alt = false, vals_tag_seen = false, have_vals = false;
+    size_t vals_start = 0, vals_end = 0;
+    while (c.i < c.n) {
+        size_t mark = c.i;
+        bool ctx;
+        uint32_t num;
+        const uint8_t* pd;
+        uint32_t pl;
+        uint8_t kind;
+        if (!c.tagx(&ctx, &num, &pd, &pl, &kind)) break;
+        if (block == 1) {                    /* inside timestamp */
+            if (!ts_alt) {
+                ts_alt = true;
+                if (ctx && kind == Cur::TAG_NORMAL) {
+                    if (num == 0 && pl == 4) {       /* time */
+                        m.ts_kind = 0;
+                        m.timestamp = (uint32_t(pd[0]) << 24) |
+                                      (uint32_t(pd[1]) << 16) |
+                                      (uint32_t(pd[2]) << 8) |
+                                      uint32_t(pd[3]);
+                    } else if (num == 1) {          /* sequence */
+                        m.ts_kind = 1;
+                        m.timestamp = u32_from_min_be(pd, pl);
+                    }
+                } else if (ctx && kind == Cur::TAG_OPEN &&
+                           num == 2) {
+                    m.ts_kind = 2;                 /* datetime */
+                }
+            }
+            if (kind == Cur::TAG_OPEN) {
+                depth++;
+            } else if (kind == Cur::TAG_CLOSE && depth &&
+                       --depth == 0) {
+                block = 0;
+            }
+            continue;
+        }
+        if (block == 2) {                    /* inside eventValues */
+            if (!vals_tag_seen) {
+                vals_tag_seen = true;
+                if (ctx) m.values_tag = num;
+            }
+            if (kind == Cur::TAG_OPEN) {
+                depth++;
+            } else if (kind == Cur::TAG_CLOSE && depth &&
+                       --depth == 0) {
+                vals_end = mark;
+                have_vals = true;
+                block = 0;
+            }
+            continue;
+        }
+        /* top level */
+        if (ctx && kind == Cur::TAG_NORMAL) {
+            uint32_t v = u32_from_min_be(pd, pl);
+            switch (num) {
+            case 0: m.process_id = v; break;
+            case 1:
+                if (pl == 4) m.initiator = rd32(pd);
+                break;
+            case 2:
+                if (pl == 4) {
+                    m.event_obj = rd32(pd);
+                    have_eobj = true;
+                }
+                break;
+            case 4: m.notify_class = v; break;
+            case 5: m.priority = v; break;
+            case 6: m.event_type = v; break;
+            case 7: {                        /* messageText */
+                uint32_t off = pl && (pd[0] == 0 || pd[0] == 1)
+                                   ? 1 : 0;
+                uint32_t cn = pl - off;
+                if (cn > 63) cn = 63;
+                memcpy(m.msg_text, pd + off, cn);
+                m.msg_text_len = cn;
+                m.flags |= TPLC_BACNET_EVENT_F_MSG_TEXT;
+                break;
+            }
+            case 8: m.notify_type = v; break;
+            case 9:
+                if (pl && pd[0]) {
+                    m.flags |= TPLC_BACNET_EVENT_F_ACK_REQ;
+                }
+                break;
+            case 10:
+                m.from_state = v;
+                m.flags |= TPLC_BACNET_EVENT_F_FROM_STATE;
+                break;
+            case 11: m.to_state = v; break;
+            default: break;
+            }
+            continue;
+        }
+        if (ctx && kind == Cur::TAG_OPEN && num == 3) {
+            block = 1;
+            depth = 1;
+            ts_alt = false;
+            continue;
+        }
+        if (ctx && kind == Cur::TAG_OPEN && num == 12) {
+            block = 2;
+            depth = 1;
+            vals_tag_seen = false;
+            vals_start = c.i;   /* just past the open marker */
+            continue;
+        }
+    }
+    if (!have_eobj) return false;
+    if (have_vals && vals_end > vals_start) {
+        uint32_t vl = uint32_t(vals_end - vals_start);
+        if (vl > TPLC_BACNET_EVENT_VAL_CAP)
+            vl = TPLC_BACNET_EVENT_VAL_CAP;
+        memcpy(m.values, p + vals_start, vl);
+        m.values_len = vl;
+        m.flags |= TPLC_BACNET_EVENT_F_VALUES;
+    }
+    queueMsg(l, m);
+    return true;
+}
+
 /* reply to a confirmed request on the listener socket: Simple-ACK
    (0x20 invoke svc) on success, Reject-PDU (0x60 invoke reason)
    with inconsistentParameters when the parameters do not decode */
@@ -1508,6 +1670,10 @@ void BacnetService::handleListenerDatagram(Listener& l,
                             TPLC_BACNET_COV_NOTIFY);
         } else if (svc == SVC_I_HAVE) {
             decodeIHave(l, body.p, body.n, from.sin_addr.s_addr);
+        } else if (svc == SVC_EVENT_NOTIFY) {
+            decodeEventNotify(l, body.p, body.n,
+                              from.sin_addr.s_addr,
+                              TPLC_BACNET_EVENT_NOTIFY);
         }
         return;
     }
@@ -1523,6 +1689,12 @@ void BacnetService::handleListenerDatagram(Listener& l,
             bool ok = decodeCovNotify(l, body.p, body.n,
                                       from.sin_addr.s_addr,
                                       TPLC_BACNET_COV_NOTIFY_CONF);
+            sendConfirmAck(l.fd, from, invoke, svc, ok);
+        } else if (svc == SVC_EVENT_NOTIFY_CONF) {
+            Cur body{d + off + 3, n - off - 3, 0};
+            bool ok = decodeEventNotify(l, body.p, body.n,
+                                        from.sin_addr.s_addr,
+                                        TPLC_BACNET_EVENT_NOTIFY_CONF);
             sendConfirmAck(l.fd, from, invoke, svc, ok);
         }
         return;                 /* other confirmed services: not ours */
@@ -1678,8 +1850,19 @@ int32_t BacnetService::covPoll(void*, uint32_t lh,
     if (!l) return TPLC_BACNET_E_STATE;
     if (!msg) return TPLC_BACNET_E_PARAM;
     drainListener(*l);
-    if (l->msgs.empty()) return TPLC_BACNET_E_NOMSG;
-    const CovMsg& m = l->msgs.front();
+    /* the queue is shared with event notifications (ABI v5):
+       cov_poll pops the first COV-family message only */
+    auto it = l->msgs.end();
+    for (auto i = l->msgs.begin(); i != l->msgs.end(); ++i) {
+        if (i->kind == TPLC_BACNET_COV_NOTIFY ||
+            i->kind == TPLC_BACNET_COV_IHAVE ||
+            i->kind == TPLC_BACNET_COV_NOTIFY_CONF) {
+            it = i;
+            break;
+        }
+    }
+    if (it == l->msgs.end()) return TPLC_BACNET_E_NOMSG;
+    const CovMsg& m = it->cov;
     uint32_t ss = msg->struct_size;
     auto put32 = [&](size_t off, uint32_t v) {
         if (ss >= off + 4)
@@ -1718,7 +1901,71 @@ int32_t BacnetService::covPoll(void*, uint32_t lh,
         memcpy(dst + 16, v.val, vl > TPLC_BACNET_COV_VAL_CAP
                                   ? TPLC_BACNET_COV_VAL_CAP : vl);
     }
-    l->msgs.pop_front();
+    l->msgs.erase(it);
+    return TPLC_BACNET_OK;
+}
+
+int32_t BacnetService::eventPoll(void*, uint32_t lh,
+                                 TplcBacnetEventMsg* msg) {
+    Listener* l = findListener(lh);
+    if (!l) return TPLC_BACNET_E_STATE;
+    if (!msg) return TPLC_BACNET_E_PARAM;
+    drainListener(*l);
+    /* twin of covPoll for the event-kind messages (ABI v5) */
+    auto it = l->msgs.end();
+    for (auto i = l->msgs.begin(); i != l->msgs.end(); ++i) {
+        if (i->kind == TPLC_BACNET_EVENT_NOTIFY ||
+            i->kind == TPLC_BACNET_EVENT_NOTIFY_CONF) {
+            it = i;
+            break;
+        }
+    }
+    if (it == l->msgs.end()) return TPLC_BACNET_E_NOMSG;
+    const EventMsg& m = it->evt;
+    uint32_t ss = msg->struct_size;
+    auto put32 = [&](size_t off, uint32_t v) {
+        if (ss >= off + 4)
+            memcpy(reinterpret_cast<uint8_t*>(msg) + off,
+                   &v, 4);
+    };
+    /* field offsets within TplcBacnetEventMsg (all u32 until
+       msg_text): size0 kind4 peer8 proc12 init16 eobj20
+       tstamp24 tskind28 nclass32 prio36 etype40 ntype44
+       fstate48 tostate52 flags56 mtlen60 mtext64 vtag128
+       vlen132 values136 */
+    put32(0, ss);                    /* echo struct_size back */
+    put32(4, m.kind);
+    put32(8, m.peer_ip);
+    put32(12, m.process_id);
+    put32(16, m.initiator);
+    put32(20, m.event_obj);
+    put32(24, m.timestamp);
+    put32(28, m.ts_kind);
+    put32(32, m.notify_class);
+    put32(36, m.priority);
+    put32(40, m.event_type);
+    put32(44, m.notify_type);
+    put32(48, m.from_state);
+    put32(52, m.to_state);
+    put32(56, m.flags);
+    put32(60, m.msg_text_len);
+    if (ss >= 64 + 64) {
+        uint32_t cn = m.msg_text_len < 64 ? m.msg_text_len : 64;
+        memcpy(reinterpret_cast<uint8_t*>(msg) + 64, m.msg_text,
+               cn);
+    }
+    put32(128, m.values_tag);
+    put32(132, m.values_len);
+    if (ss > 136) {
+        uint32_t room = ss - 136;
+        uint32_t cp = m.values_len;
+        if (cp > TPLC_BACNET_EVENT_VAL_CAP)
+            cp = TPLC_BACNET_EVENT_VAL_CAP;
+        if (cp > room) cp = room;
+        memcpy(reinterpret_cast<uint8_t*>(msg) + 136, m.values,
+               cp);
+    }
+    l->msgs.erase(it);
     return TPLC_BACNET_OK;
 }
 

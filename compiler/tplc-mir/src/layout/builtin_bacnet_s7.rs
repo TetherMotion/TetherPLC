@@ -221,6 +221,32 @@ pub(super) fn arm_fb_bacnet(off: u64, m: &mut Members) -> u64 {
     push(&mut off, "EVT_BUSY", Type::Bool);
     push(&mut off, "EVT_DONE", Type::Bool);
     push(&mut off, "__last_evt_exec", Type::Bool);
+    /* ABI v5: EventNotification drain — ENF_POLL held high pops one
+       queued event message per scan into the ENF_* outputs */
+    let byte128 = || Type::Array {
+        elem: Box::new(byte()),
+        lo: 0,
+        hi: 127,
+    };
+    push(&mut off, "ENF_POLL", Type::Bool);
+    push(&mut off, "__last_enf_poll", Type::Bool);
+    push(&mut off, "ENF_KIND", udint());
+    push(&mut off, "ENF_PROC", udint());
+    push(&mut off, "ENF_INIT", udint());
+    push(&mut off, "ENF_EOBJ", udint());
+    push(&mut off, "ENF_TSTAMP", udint());
+    push(&mut off, "ENF_TSKIND", udint());
+    push(&mut off, "ENF_NCLASS", udint());
+    push(&mut off, "ENF_PRIO", udint());
+    push(&mut off, "ENF_ETYPE", udint());
+    push(&mut off, "ENF_NTYPE", udint());
+    push(&mut off, "ENF_FSTATE", udint());
+    push(&mut off, "ENF_TOSTATE", udint());
+    push(&mut off, "ENF_FLAGS", udint());
+    push(&mut off, "ENF_MTEXT", Type::Str { cap: 63 });
+    push(&mut off, "ENF_VTAG", udint());
+    push(&mut off, "ENF_VLEN", udint());
+    push(&mut off, "ENF_VAL", byte128());
     off
 }
 

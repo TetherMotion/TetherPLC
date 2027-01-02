@@ -12,12 +12,14 @@
 # ReadProperty with a 3-segment Complex-ACK (--seg) that the
 # service must reassemble, answers a ReadPropertyMultiple
 # (svc 14) with a 4-result Complex-ACK (two values + one
-# propertyAccessError), and answers the ABI v4 event/alarm
+# propertyAccessError), answers the ABI v4 event/alarm
 # queries: GetEventInformation (svc 29) with a one-summary
 # Complex-ACK + moreEvents, GetAlarmSummary (svc 3) with a
 # two-summary Complex-ACK, and AcknowledgeAlarm (svc 0) with a
-# Simple-ACK. The program packs 11 checks into %QD0;
-# the last step expects 0x7ff. Unicast only
+# Simple-ACK, and emits one Unconfirmed + one Confirmed
+# EventNotification (ABI v5) that the listener queue must decode
+# (the confirmed one is Simple-ACKed). The program packs 13
+# checks into %QD0; the last step expects 0x1fff. Unicast only
 # (127.0.0.1) — no broadcast probe needed. Runs without --scan:
 # the PLC free-runs at its task period and each step samples the
 # next committed scan.
@@ -60,7 +62,7 @@ sleep 0.3   # let the peer bind 47808 before the first datagram
     for i in $(seq 0 1499); do
         t=$((i * 10000000))
         if [ "$i" -eq 1499 ]; then
-            echo "step $i time=$t in 0=00 expect 0=ff070000"
+            echo "step $i time=$t in 0=00 expect 0=ff1f0000"
         else
             echo "step $i time=$t in 0=00"
         fi
@@ -73,7 +75,7 @@ IMG=/tplc_tc3baccov_$$; CTL="$WORK/bacnet_cov.ctl"
     --ctl "$CTL" --settle-ms 800 >"$WORK/sim.log" 2>&1
 rc=$?
 if [ $rc -eq 0 ] && grep -q "all matched" "$WORK/sim.log"; then
-    ok "sim replay: listen/cov-sub/notify/cov-conf/who-has/cancel/seg-read/rpm/evt"
+    ok "sim replay: listen/cov-sub/notify/cov-conf/who-has/cancel/seg-read/rpm/evt/evtnotif"
     grep -q "covsub" "$WORK/peer.log" \
         && grep -q "covnotify" "$WORK/peer.log" \
         && grep -q "covconfnotify" "$WORK/peer.log" \
@@ -86,7 +88,10 @@ if [ $rc -eq 0 ] && grep -q "all matched" "$WORK/sim.log"; then
         && grep -q "evtinfo" "$WORK/peer.log" \
         && grep -q "alarmsum" "$WORK/peer.log" \
         && grep -q "ackalarm" "$WORK/peer.log" \
-        && ok "peer saw subscribe/notify/cov-conf-ack/who-has/ihave/seg-ack/rpm/evt" \
+        && grep -q "evtnotify" "$WORK/peer.log" \
+        && grep -q "evtconfnotify" "$WORK/peer.log" \
+        && grep -q "evtconfack" "$WORK/peer.log" \
+        && ok "peer saw subscribe/notify/cov-conf-ack/who-has/ihave/seg-ack/rpm/evt/evtnotif" \
         || bad "peer log incomplete"
 else
     bad "sim replay"

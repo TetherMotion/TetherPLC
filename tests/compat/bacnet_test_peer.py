@@ -390,6 +390,57 @@ def ihave(addr):
     print(f"ihave -> {addr}", flush=True)
 
 
+def evt_params():
+    """EventNotificationParameters (context-tagged sequence):
+    ctx0 processIdentifier=77, ctx1 device.1234, ctx2
+    analogInput.1, ctx3 timestamp 'time' 10:00:00, ctx4
+    notificationClass=5, ctx5 priority=7, ctx6 eventType
+    changeOfValue(2), ctx7 messageText 'OVERLOAD', ctx8
+    notifyType event(1), ctx9 ackRequired true, ctx10
+    fromState normal(0), ctx11 toState offnormal(2), ctx12
+    eventValues = changeOfValue { newValue changedValue REAL
+    21.5, statusFlags inAlarm } — wire layout verified against
+    bacpypes3 EventNotificationParameters.encode()."""
+    p = put_ctx(0, _min_be(77))
+    p += put_ctx(1, DEV_OID.to_bytes(4, "big"))
+    p += put_ctx(2, AI_OID.to_bytes(4, "big"))
+    p += b"\x3e" + put_ctx(0, bytes([10, 0, 0, 0])) + b"\x3f"
+    p += put_ctx(4, _min_be(5))
+    p += put_ctx(5, _min_be(7))
+    p += put_ctx(6, b"\x02")                   # changeOfValue
+    p += put_ctx(7, b"\x00OVERLOAD")           # ANSI charstring
+    p += put_ctx(8, b"\x01")                   # notifyType event
+    p += put_ctx(9, b"\xff")                   # ackRequired true
+    p += put_ctx(10, b"\x00")                  # fromState normal
+    p += put_ctx(11, b"\x02")                  # toState offnormal
+    # eventValues ctx12: open(2) changeOfValue { open(0)
+    # newValue { ctx1 changedValue REAL }, ctx1 statusFlags }
+    vals = b"\x2e"
+    vals += b"\x0e" + put_ctx(1, REAL_215) + b"\x0f"
+    vals += put_ctx(1, b"\x04\x80")            # statusFlags inAlarm
+    vals += b"\x2f"
+    p += b"\xce" + vals + b"\xcf"
+    return p
+
+
+def evt_notify(addr):
+    """UnconfirmedEventNotification (unconfirmed svc 3)."""
+    pkt = bvll(0x0A, bytes([0x10, 3]) + evt_params())
+    sock_g.sendto(pkt, addr)
+    print(f"evtnotify -> {addr}", flush=True)
+
+
+def evt_notify_conf(addr):
+    """ConfirmedEventNotification (confirmed svc 2, own invoke
+    id) — the DUT must answer with a Simple-ACK."""
+    CONF_INVOKE[0] = (CONF_INVOKE[0] + 1) & 0xFF or 1
+    inv = CONF_INVOKE[0]
+    PENDING_ACK[inv] = addr
+    pkt = bvll(0x0A, bytes([0x00, 0x04, inv, 2]) + evt_params())
+    sock_g.sendto(pkt, addr)
+    print(f"evtconfnotify -> {addr} invoke={inv}", flush=True)
+
+
 sock_g = None
 
 
@@ -463,9 +514,10 @@ def handle(pkt, addr, sock):
         return
 
     if atype == 2:                             # Simple-ACK
-        if len(body) >= 3 and body[2] == 1 \
-                and body[1] in PENDING_ACK:
-            print(f"covconfack <- {PENDING_ACK.pop(body[1])}",
+        if len(body) >= 3 and body[1] in PENDING_ACK:
+            svc = body[2]
+            tag = "covconfack" if svc == 1 else "evtconfack"
+            print(f"{tag} svc={svc} <- {PENDING_ACK.pop(body[1])}",
                   flush=True)
         return
 
@@ -572,6 +624,8 @@ def main():
                     cov_notify(a)
                     if s.get("conf"):
                         cov_notify_conf(a)
+                    evt_notify(a)
+                    evt_notify_conf(a)
                 except Exception as e:
                     print(f"covnotify error: {e}", flush=True)
         try:

@@ -36,7 +36,7 @@
 extern "C" {
 #endif
 
-#define TPLC_BACNET_ABI_VERSION 4u
+#define TPLC_BACNET_ABI_VERSION 5u
 #define TPLC_BACNET_SVC_NAME "tplc-bacnet"
 #define TPLC_BACNET_HANDLE_INVALID 0u
 #define TPLC_BACNET_PORT 47808u
@@ -75,10 +75,25 @@ extern "C" {
 #define TPLC_BACNET_F_HAS_RANGE   0x04u /* aux0/aux1 = who-is range      */
 #define TPLC_BACNET_F_ISSUE_CONF  0x08u /* COV: issueConfirmedNotifications */
 
-/* listener-side message kinds (TplcBacnetCovMsg.kind) */
+/* listener-side message kinds (kind field of the queued listener
+   messages — TplcBacnetCovMsg.kind for kinds 1-3,
+   TplcBacnetEventMsg.kind for kinds 4-5) */
 #define TPLC_BACNET_COV_NOTIFY    1u /* UnconfirmedCOVNotification     */
 #define TPLC_BACNET_COV_IHAVE     2u /* I-Have reply to Who-Has        */
 #define TPLC_BACNET_COV_NOTIFY_CONF 3u /* ConfirmedCOVNotification    */
+#define TPLC_BACNET_EVENT_NOTIFY     4u /* UnconfirmedEventNotification */
+#define TPLC_BACNET_EVENT_NOTIFY_CONF 5u /* ConfirmedEventNotification  */
+
+/* EventNotification (ABI v5): eventValues passes through as raw
+   ASN.1 — values_tag is the NotificationParameters alternative
+   number (the tag inside the ctx12 wrapper), values[] the encoded
+   element verbatim */
+#define TPLC_BACNET_EVENT_MSG_SIZE  264u
+#define TPLC_BACNET_EVENT_VAL_CAP   128u
+#define TPLC_BACNET_EVENT_F_MSG_TEXT   0x01u /* messageText present   */
+#define TPLC_BACNET_EVENT_F_ACK_REQ    0x02u /* ackRequired present   */
+#define TPLC_BACNET_EVENT_F_FROM_STATE 0x04u /* fromState present     */
+#define TPLC_BACNET_EVENT_F_VALUES     0x08u /* eventValues present   */
 
 /* poll status (resp->status) */
 #define TPLC_BACNET_ST_PENDING   0 /* still waiting for a response  */
@@ -303,6 +318,45 @@ typedef struct TplcBacnetEvtMsg {
     TplcBacnetEvtSummary summaries[TPLC_BACNET_EVT_MAX_SUMMARIES];
 } TplcBacnetEvtMsg;         /* 184 bytes */
 
+/* ---- EventNotification (ABI v5) ----
+   Unconfirmed (unconfirmed svc 3) and Confirmed (confirmed svc 2)
+   EventNotification APDUs arriving on a listener socket are
+   decoded into the same queue bac_cov_poll drains; bac_event_poll
+   pops the event-kind messages (kinds 4/5).  Confirmed
+   notifications are acknowledged with a Simple-ACK (or Reject)
+   back to the sender.  eventValues is passed through uninterpreted:
+   values_tag is the NotificationParameters alternative number and
+   values[] holds the encoded choice element (open..close markers
+   included for constructed alternatives). */
+
+typedef struct TplcBacnetEventMsg {
+    uint32_t struct_size;   /* sizeof(TplcBacnetEventMsg) on input  */
+    uint32_t kind;          /* TPLC_BACNET_EVENT_NOTIFY / _CONF     */
+    uint32_t peer_ip;       /* sender IPv4, network byte order      */
+    uint32_t process_id;    /* processIdentifier                    */
+    uint32_t initiator;     /* initiatingDeviceIdentifier, packed
+                               (type<<22)|inst                     */
+    uint32_t event_obj;     /* eventObjectIdentifier, packed        */
+    uint32_t timestamp;     /* TimeStamp: 'time' choice packed
+                               hh<<24|mm<<16|ss<<8|cs, 'sequence'
+                               choice as the number, datetime 0     */
+    uint32_t ts_kind;       /* 0=time 1=sequenceNumber 2=datetime
+                               3=absent                              */
+    uint32_t notify_class;  /* notificationClass                    */
+    uint32_t priority;      /* priority                             */
+    uint32_t event_type;    /* EventType enumerated                 */
+    uint32_t notify_type;   /* NotifyType enumerated                */
+    uint32_t from_state;    /* EventState, 0xFFFFFFFF = absent       */
+    uint32_t to_state;      /* EventState                           */
+    uint32_t flags;         /* TPLC_BACNET_EVENT_F_*                */
+    uint32_t msg_text_len;  /* messageText length, else 0           */
+    char     msg_text[64];  /* messageText (ANSI, no NUL required)  */
+    uint32_t values_tag;    /* NotificationParameters alternative,
+                               0xFFFFFFFF = absent                  */
+    uint32_t values_len;    /* encoded bytes in values[]            */
+    uint8_t  values[TPLC_BACNET_EVENT_VAL_CAP];
+} TplcBacnetEventMsg;       /* 264 bytes */
+
 typedef struct TplcBacnetService {
     uint32_t struct_size;
     uint32_t abi_version;
@@ -404,6 +458,17 @@ typedef struct TplcBacnetService {
        Always returns TPLC_BACNET_OK on a live handle. */
     int32_t (*bac_evt_poll)(void* svc, TplcBacnetHandle h,
                             TplcBacnetEvtMsg* msg);
+
+    /* ---- EventNotification (ABI v5) ----
+       bac_event_poll pops the next queued EventNotification
+       message into msg (fields beyond msg->struct_size untouched).
+       Returns TPLC_BACNET_OK with a message,
+       TPLC_BACNET_E_NOMSG when the event queue is empty, or a
+       negative error for a bad handle.  COV/I-Have messages stay
+       on bac_cov_poll — the two polls drain independent FIFO
+       streams from the same listener. */
+    int32_t (*bac_event_poll)(void* svc, uint32_t lh,
+                              TplcBacnetEventMsg* msg);
 } TplcBacnetService;
 
 #ifdef __cplusplus

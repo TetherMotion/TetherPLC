@@ -276,7 +276,8 @@ FUNCTION_BLOCK FB_BACnet_Cov
 // Combined listener + subscription + notification drain on ONE
 // FB_Bacnet instance: open the listener, subscribe to a monitored
 // object, send Who-Has, and poll queued COV-Notification / I-Have
-// messages.  sPeer/nPeerPort address BOTH the subscribe target and
+// / EventNotification messages.  sPeer/nPeerPort address BOTH the
+// subscribe target and
 // the Who-Has destination — use separate instances for different
 // peers.
 VAR_INPUT
@@ -298,6 +299,10 @@ VAR_INPUT
     bWhoHas : BOOL;
     // message drain: one queued message per bPollMsg rising edge
     bPollMsg : BOOL;
+    // event-notification drain (ABI v5): one queued
+    // EventNotification per bPollEvent level-held scan — same
+    // listener, independent FIFO from the COV queue
+    bPollEvent : BOOL;
     tTimeout : TIME := T#1S;
 END_VAR
 VAR_OUTPUT
@@ -328,6 +333,30 @@ VAR_OUTPUT
     nMsgValType : ARRAY[0..7] OF UDINT;  // app tag number
     nMsgValLen : ARRAY[0..7] OF UDINT;
     nMsgVal : ARRAY[0..7] OF ARRAY[0..63] OF BYTE;
+    // drained EventNotification: bEnfNew is TRUE while
+    // nEnfKind <> 0 (4=Unconfirmed 5=Confirmed); eventValues is
+    // passed through raw — nEnfValTag is the NotificationParameters
+    // alternative number, nEnfVal the encoded element bytes
+    bEnfNew : BOOL;
+    nEnfKind : UDINT;
+    nEnfProcessId : UDINT;
+    nEnfInitiator : UDINT;        // packed (type<<22)|inst
+    nEnfEventObj : UDINT;         // packed objectIdentifier
+    nEnfTimestamp : UDINT;        // hh<<24|mm<<16|ss<<8|cs for
+                                  // 'time', sequence number else
+    nEnfTsKind : UDINT;           // 0=time 1=sequence 2=datetime
+    nEnfNotifyClass : UDINT;
+    nEnfPriority : UDINT;
+    nEnfEventType : UDINT;        // EventType enumerated
+    nEnfNotifyType : UDINT;       // NotifyType enumerated
+    nEnfFromState : UDINT;        // 4294967295 = absent
+    nEnfToState : UDINT;
+    nEnfFlags : UDINT;            // bit0 msgText bit1 ackReq
+                                  // bit2 fromState bit3 values
+    sEnfMsgText : STRING[63];
+    nEnfValTag : UDINT;           // 4294967295 = absent
+    nEnfValLen : UDINT;
+    nEnfVal : ARRAY[0..127] OF BYTE;
 END_VAR
 VAR
     bac : FB_Bacnet;
@@ -349,6 +378,7 @@ END_VAR
     bac.RANGE_HI := nRangeHi;
     bac.WHOHAS := bWhoHas;
     bac.COVPOLL := bPollMsg;
+    bac.ENF_POLL := bPollEvent;
     bac();
     bListening := bac.LISTENING;
     hListener := bac.LHANDLE;
@@ -375,6 +405,24 @@ END_VAR
         i := i + 1;
     END_WHILE;
     bMsgNew := (bac.MSG_KIND <> 0);
+    bEnfNew := (bac.ENF_KIND <> 0);
+    nEnfKind := bac.ENF_KIND;
+    nEnfProcessId := bac.ENF_PROC;
+    nEnfInitiator := bac.ENF_INIT;
+    nEnfEventObj := bac.ENF_EOBJ;
+    nEnfTimestamp := bac.ENF_TSTAMP;
+    nEnfTsKind := bac.ENF_TSKIND;
+    nEnfNotifyClass := bac.ENF_NCLASS;
+    nEnfPriority := bac.ENF_PRIO;
+    nEnfEventType := bac.ENF_ETYPE;
+    nEnfNotifyType := bac.ENF_NTYPE;
+    nEnfFromState := bac.ENF_FSTATE;
+    nEnfToState := bac.ENF_TOSTATE;
+    nEnfFlags := bac.ENF_FLAGS;
+    sEnfMsgText := bac.ENF_MTEXT;
+    nEnfValTag := bac.ENF_VTAG;
+    nEnfValLen := bac.ENF_VLEN;
+    nEnfVal := bac.ENF_VAL;
 END_FUNCTION_BLOCK
 
 // ---- ABI v3 ReadPropertyMultiple wrapper ----
