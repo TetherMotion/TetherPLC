@@ -38,10 +38,15 @@ cov(nPort := 0, nPeerPort := 47808,
     nSearch := 'TETH-PLC', nRangeLo := 0, nRangeHi := 0,
     bWhoHas := st = 3,
     bPollMsg := st >= 2,
-    // event drain only from st=12 on: both queued notifications
-    // (unconfirmed kind 4, then confirmed kind 5) pop one per scan
-    // in FIFO order
+    // event drain only from st=12 on: queued notifications pop
+    // one per scan in FIFO order
     bPollEvent := st >= 12,
+    // ABI v6: register this listener as a foreign device of the
+    // test peer (mini-BBMD) at st=0 with TTL 4 s; bFdPoll held
+    // high drives ACK collection + TTL refresh (peer sees
+    // repeated regfd) and gates Forwarded-NPDU acceptance
+    bFdReg := (st = 0), sFdHost := '127.0.0.1', nFdPort := 47808,
+    nFdTtl := 4, bFdPoll := (st >= 0),
     tTimeout := T#1S);
 
 // the peer runs with --seg: its ReadProperty Complex-ACK arrives
@@ -239,6 +244,30 @@ ELSIF st = 13 AND cov.nEnfKind = 5 THEN
         mask := mask + 4096;
     END_IF;
     st := 14;
+ELSIF st = 14 AND cov.nEnfKind = 4 AND cov.nEnfProcessId = 87 THEN
+    // Forwarded-NPDU (BVLL func 4) unconfirmed EventNotification —
+    // the BBMD wrapped it; proc 87 / 'FD-UNC' / class 8 mark it
+    IF cov.nEnfNotifyClass = 8 AND cov.sEnfMsgText = 'FD-UNC' AND
+       cov.nEnfValLen = 12 THEN
+        mask := mask + 8192;
+    END_IF;
+    st := 15;
+ELSIF st = 15 AND cov.nEnfKind = 5 AND cov.nEnfProcessId = 88 THEN
+    // Forwarded confirmed EventNotification: Simple-ACK went to
+    // the embedded bvlciAddress — peer logged a second evtconfack
+    IF cov.nEnfNotifyClass = 9 AND cov.sEnfMsgText = 'FD-FWD' AND
+       cov.nEnfValLen = 12 THEN
+        mask := mask + 16384;
+    END_IF;
+    st := 16;
+ELSIF st = 16 AND cov.nFdState = 2 THEN
+    // FD registration: state OK, configured echo, last BVLL
+    // Result code 0x0030; peer saw repeated regfd (TTL refresh)
+    IF cov.nFdTtlEcho = 4 AND cov.nFdBbmdPort = 47808 AND
+       cov.nFdLastCode = 48 THEN
+        mask := mask + 32768;
+    END_IF;
+    st := 17;
 END_IF;
 
 END_PROGRAM

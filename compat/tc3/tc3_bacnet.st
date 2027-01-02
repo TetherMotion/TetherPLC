@@ -303,6 +303,16 @@ VAR_INPUT
     // EventNotification per bPollEvent level-held scan — same
     // listener, independent FIFO from the COV queue
     bPollEvent : BOOL;
+    // Foreign-Device registration (ABI v6): bFdReg rising edge
+    // registers this listener with the BBMD at sFdHost:nFdPort
+    // for nFdTtl seconds (0 = unregister); hold bFdPoll high so
+    // the registration ACK is collected and refreshes go out —
+    // Forwarded-NPDU traffic is only accepted while registered
+    bFdReg : BOOL;
+    sFdHost : STRING[15];
+    nFdPort : UDINT := 47808;
+    nFdTtl : UDINT := 60;
+    bFdPoll : BOOL;
     tTimeout : TIME := T#1S;
 END_VAR
 VAR_OUTPUT
@@ -357,6 +367,15 @@ VAR_OUTPUT
     nEnfValTag : UDINT;           // 4294967295 = absent
     nEnfValLen : UDINT;
     nEnfVal : ARRAY[0..127] OF BYTE;
+    // Foreign-Device status (ABI v6): nFdState 0=none 1=pending
+    // 2=registered 3=error/retrying; nFdRenew = ms until the next
+    // refresh while registered; nFdLastCode = last BVLL Result
+    nFdState : UDINT;
+    nFdBbmdIp : UDINT;            // configured BBMD IPv4
+    nFdBbmdPort : UDINT;
+    nFdTtlEcho : UDINT;           // configured TTL echo
+    nFdRenew : UDINT;
+    nFdLastCode : UDINT;
 END_VAR
 VAR
     bac : FB_Bacnet;
@@ -379,6 +398,11 @@ END_VAR
     bac.WHOHAS := bWhoHas;
     bac.COVPOLL := bPollMsg;
     bac.ENF_POLL := bPollEvent;
+    bac.FD_REG := bFdReg;
+    bac.FD_TTL := nFdTtl;
+    bac.FD_HOST := sFdHost;
+    bac.FD_PORT := nFdPort;
+    bac.FD_POLL := bFdPoll;
     bac();
     bListening := bac.LISTENING;
     hListener := bac.LHANDLE;
@@ -423,6 +447,12 @@ END_VAR
     nEnfValTag := bac.ENF_VTAG;
     nEnfValLen := bac.ENF_VLEN;
     nEnfVal := bac.ENF_VAL;
+    nFdState := bac.FD_STATE;
+    nFdBbmdIp := bac.FD_BBIP;
+    nFdBbmdPort := bac.FD_BPORT;
+    nFdTtlEcho := bac.FD_RTTL;
+    nFdRenew := bac.FD_RENEW;
+    nFdLastCode := bac.FD_LCODE;
 END_FUNCTION_BLOCK
 
 // ---- ABI v3 ReadPropertyMultiple wrapper ----

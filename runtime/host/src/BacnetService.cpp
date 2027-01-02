@@ -63,6 +63,16 @@ constexpr uint8_t SVC_GET_EVENT_INFO = 29;
    confirmed svc 2 (separate numbering space per APDU type) */
 constexpr uint8_t SVC_EVENT_NOTIFY = 3;
 constexpr uint8_t SVC_EVENT_NOTIFY_CONF = 2;
+/* BVLL function codes beyond UCAST/BCAST (ASHRAE 135 J.4):
+   Result acknowledges BBMD table ops; Forwarded-NPDU carries an
+   NPDU from a foreign device via its BBMD; Register-FD is the
+   foreign-device registration itself */
+constexpr uint8_t BVLL_RESULT = 0x00;
+constexpr uint8_t BVLL_FWD_NPDU = 0x04;
+constexpr uint8_t BVLL_REG_FD = 0x05;
+constexpr uint16_t BVLL_RES_FD_OK = 0x0030;  /* Register-FD ack   */
+constexpr uint64_t NS_PER_SEC = 1000000000ull;
+constexpr uint64_t FD_RETRY_NS = 5ull * NS_PER_SEC;   /* resends   */
 using Cur = bac::TagCursor;
 inline size_t put_tag(uint8_t* b, bool ctx, uint32_t num, const uint8_t* d, size_t len) {
     return bac::putTag(b, ctx, num, d, len);
@@ -186,6 +196,15 @@ BacnetService::BacnetService(ClockFn clock, void* clock_ctx)
     svc_.bac_event_poll = [](void* s, uint32_t lh,
                              TplcBacnetEventMsg* m) {
         return self(s)->eventPoll(s, lh, m);
+    };
+    svc_.bac_fd_register = [](void* s, uint32_t lh,
+                              const TplcBacnetPeer* bbmd,
+                              uint32_t ttl) {
+        return self(s)->fdRegister(s, lh, bbmd, ttl);
+    };
+    svc_.bac_fd_poll = [](void* s, uint32_t lh,
+                          TplcBacnetFdMsg* m) {
+        return self(s)->fdPoll(s, lh, m);
     };
 }
 
@@ -1301,18 +1320,13 @@ int32_t BacnetService::unlisten(void*, uint32_t lh) {
     return TPLC_BACNET_OK;
 }
 
-/* shared BVLC/NPDU skip — returns offset of the APDU first octet,
-   or 0 on malformed input */
-static size_t apduOffset(const uint8_t* d, size_t n) {
-    if (n < 4 || d[0] != BVLL_TYPE) return 0;
-    uint8_t func = d[1];
-    if (func != BVLL_UCAST && func != BVLL_BCAST) return 0;
-    uint32_t blen = rd16(d + 2);
-    if (blen < 4 || blen > n) return 0;
-    size_t i = 4;
-    if (i + 2 > n || d[i] != NPDU_VER) return 0;
-    uint8_t ctrl = d[i + 1];
-    i += 2;
+/* shared NPDU skip — d points at the NPDU version octet; returns
+   the offset of the APDU first octet relative to d, or 0 on
+   malformed input */
+static size_t npduApduOffset(const uint8_t* d, size_t n) {
+    if (n < 2 || d[0] != NPDU_VER) return 0;
+    uint8_t ctrl = d[1];
+    size_t i = 2;
     if (ctrl & 0x20) {
         if (i + 2 > n) return 0;
         i += 2;
@@ -1330,6 +1344,18 @@ static size_t apduOffset(const uint8_t* d, size_t n) {
         i += slen;
     }
     return i < n ? i : 0;
+}
+
+/* shared BVLC/NPDU skip — returns offset of the APDU first octet,
+   or 0 on malformed input */
+static size_t apduOffset(const uint8_t* d, size_t n) {
+    if (n < 4 || d[0] != BVLL_TYPE) return 0;
+    uint8_t func = d[1];
+    if (func != BVLL_UCAST && func != BVLL_BCAST) return 0;
+    uint32_t blen = rd16(d + 2);
+    if (blen < 4 || blen > n) return 0;
+    size_t r = npduApduOffset(d + 4, n - 4);
+    return r ? 4 + r : 0;
 }
 
 void BacnetService::queueMsg(Listener& l, const CovMsg& m) {
@@ -1657,8 +1683,54 @@ static void sendConfirmAck(int fd, const struct sockaddr_in& to,
 void BacnetService::handleListenerDatagram(Listener& l,
                                            const uint8_t* d, size_t n,
                                            const struct sockaddr_in& from) {
+    if (n < 4 || d[0] != BVLL_TYPE) return;
+    uint8_t func = d[1];
+    /* BBMD/FD traffic has no NPDU — dispatch on the BVLL function */
+    if (func == BVLL_RESULT) {
+        fdResult(l, d, n, from);
+        return;
+    }
+    if (func == BVLL_FWD_NPDU) {
+        handleForwarded(l, d, n, from);
+        return;
+    }
     size_t off = apduOffset(d, n);
     if (!off) return;
+    handleApdu(l, d, n, off, from.sin_addr.s_addr, from);
+}
+
+/* BVLL func 4: Forwarded-NPDU — accepted only while registered
+   with a BBMD and only from the address the registration ACK
+   came from (authoritative across NAT).  The 6-octet
+   bvlciAddress is the original sender (IPv4 + port BE); the
+   inner NPDU is demuxed through the normal APDU path with the
+   embedded address as peer/reply target */
+void BacnetService::handleForwarded(Listener& l, const uint8_t* d,
+                                    size_t n,
+                                    const struct sockaddr_in& from) {
+    FdReg& f = l.fdreg;
+    if (f.state != TPLC_BACNET_FD_OK || !f.ack_ip) return;
+    if (from.sin_addr.s_addr != f.ack_ip) return;
+    uint32_t blen = rd16(d + 2);
+    if (blen < 10 || blen > n) return;
+    sockaddr_in emb{};
+    emb.sin_family = AF_INET;
+    memcpy(&emb.sin_addr, d + 4, 4);
+    uint32_t ep = (uint32_t(d[8]) << 8) | uint32_t(d[9]);
+    emb.sin_port = htons(ep ? uint16_t(ep)
+                            : uint16_t(TPLC_BACNET_PORT));
+    uint32_t peer_ip;
+    memcpy(&peer_ip, d + 4, 4);
+    size_t inner = size_t(blen) - 10;
+    if (inner > n - 10) inner = n - 10;
+    size_t r = npduApduOffset(d + 10, inner);
+    if (!r) return;
+    handleApdu(l, d, n, 10 + r, peer_ip, emb);
+}
+
+void BacnetService::handleApdu(Listener& l, const uint8_t* d,
+                               size_t n, size_t off, uint32_t peer_ip,
+                               const struct sockaddr_in& reply_to) {
     uint8_t b0 = d[off++];
     uint8_t atype = b0 >> 4;
     if (atype == 1) {                       /* unconfirmed request */
@@ -1666,13 +1738,12 @@ void BacnetService::handleListenerDatagram(Listener& l,
         uint8_t svc = d[off];
         Cur body{d + off + 1, n - off - 1, 0};
         if (svc == SVC_COV_NOTIFY) {
-            decodeCovNotify(l, body.p, body.n, from.sin_addr.s_addr,
+            decodeCovNotify(l, body.p, body.n, peer_ip,
                             TPLC_BACNET_COV_NOTIFY);
         } else if (svc == SVC_I_HAVE) {
-            decodeIHave(l, body.p, body.n, from.sin_addr.s_addr);
+            decodeIHave(l, body.p, body.n, peer_ip);
         } else if (svc == SVC_EVENT_NOTIFY) {
-            decodeEventNotify(l, body.p, body.n,
-                              from.sin_addr.s_addr,
+            decodeEventNotify(l, body.p, body.n, peer_ip,
                               TPLC_BACNET_EVENT_NOTIFY);
         }
         return;
@@ -1686,16 +1757,14 @@ void BacnetService::handleListenerDatagram(Listener& l,
         uint8_t svc = d[off + 2];
         if (svc == SVC_COV_NOTIFY_CONF) {
             Cur body{d + off + 3, n - off - 3, 0};
-            bool ok = decodeCovNotify(l, body.p, body.n,
-                                      from.sin_addr.s_addr,
+            bool ok = decodeCovNotify(l, body.p, body.n, peer_ip,
                                       TPLC_BACNET_COV_NOTIFY_CONF);
-            sendConfirmAck(l.fd, from, invoke, svc, ok);
+            sendConfirmAck(l.fd, reply_to, invoke, svc, ok);
         } else if (svc == SVC_EVENT_NOTIFY_CONF) {
             Cur body{d + off + 3, n - off - 3, 0};
-            bool ok = decodeEventNotify(l, body.p, body.n,
-                                        from.sin_addr.s_addr,
+            bool ok = decodeEventNotify(l, body.p, body.n, peer_ip,
                                         TPLC_BACNET_EVENT_NOTIFY_CONF);
-            sendConfirmAck(l.fd, from, invoke, svc, ok);
+            sendConfirmAck(l.fd, reply_to, invoke, svc, ok);
         }
         return;                 /* other confirmed services: not ours */
     }
@@ -1996,6 +2065,152 @@ int32_t BacnetService::whoHas(void*, uint32_t lh,
     if (name && name_len) memcpy(nm + 1, name, name_len);
     n += put_tag(apdu + n, true, 3, nm, name_len ? name_len + 1 : 1);
     if (!sendApdu(l->fd, *peer, apdu, n)) return TPLC_BACNET_E_IO;
+    return TPLC_BACNET_OK;
+}
+
+/* ------------------------------------------------------------------ */
+/* ABI v6: Foreign-Device registration (BBMD client)                   */
+/* ------------------------------------------------------------------ */
+
+/* Register-FD is a fixed 6-octet BVLL PDU: [0x81, func 5, len 6,
+   ttl u16 BE] — no NPDU */
+bool BacnetService::sendRegisterFd(Listener& l) {
+    FdReg& f = l.fdreg;
+    uint8_t pkt[6] = {BVLL_TYPE, BVLL_REG_FD, 0x00, 0x06,
+                      uint8_t(f.ttl_sec >> 8), uint8_t(f.ttl_sec)};
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_addr = f.bbmd;
+    dst.sin_port = htons(f.bbmd_port ? f.bbmd_port
+                                     : TPLC_BACNET_PORT);
+    return sendto(l.fd, pkt, sizeof(pkt), MSG_DONTWAIT,
+                  reinterpret_cast<sockaddr*>(&dst),
+                  sizeof(dst)) == ssize_t(sizeof(pkt));
+}
+
+int32_t BacnetService::fdRegister(void*, uint32_t lh,
+                                  const TplcBacnetPeer* bbmd,
+                                  uint32_t ttl_sec) {
+    Listener* l = findListener(lh);
+    if (!l || l->fd < 0 || !bbmd) return TPLC_BACNET_E_STATE;
+    struct in_addr da{};
+    if (!parse_v4(bbmd->host, &da)) return TPLC_BACNET_E_PARAM;
+    FdReg& f = l->fdreg;
+    f.bbmd = da;
+    f.bbmd_port = bbmd->port;
+    f.ttl_sec = ttl_sec > 65535 ? 65535 : ttl_sec;
+    f.last_code = 0;
+    f.ack_ip = 0;
+    f.ack_port = 0;
+    f.pending_ack = true;
+    f.state = f.ttl_sec ? TPLC_BACNET_FD_PENDING
+                        : TPLC_BACNET_FD_NONE;
+    f.next_send_ns = 0;
+    f.next_renew_ns = 0;
+    f.last_ack_ns = 0;
+    /* ttl 0 is the unregister form: fire once, nothing to track */
+    sendRegisterFd(*l);
+    if (!f.ttl_sec) {
+        f.active = false;
+        f.pending_ack = false;
+        return TPLC_BACNET_OK;
+    }
+    f.active = true;
+    f.next_send_ns = clock_(clock_ctx_) + FD_RETRY_NS;
+    return TPLC_BACNET_OK;
+}
+
+/* BVLL func 0 Result — the BBMD's answer to Register-FD is
+   result code 0x0030; anything else is a rejection.  Only the
+   configured BBMD's datagrams count (broadcast-configured BBMDs
+   accept any source) */
+void BacnetService::fdResult(Listener& l, const uint8_t* d,
+                             size_t n, const struct sockaddr_in& from) {
+    FdReg& f = l.fdreg;
+    if (!f.active || n < 6) return;
+    uint32_t blen = rd16(d + 2);
+    if (blen < 6 || blen > n) return;
+    if (f.bbmd.s_addr != htonl(INADDR_BROADCAST) &&
+        from.sin_addr.s_addr != f.bbmd.s_addr)
+        return;
+    uint16_t code = uint16_t(rd16(d + 4));
+    f.last_code = code;
+    if (code == BVLL_RES_FD_OK) {
+        uint64_t now = clock_(clock_ctx_);
+        f.state = TPLC_BACNET_FD_OK;
+        f.pending_ack = false;
+        f.last_ack_ns = now;
+        /* the ACK's source address/port is the effective BBMD —
+           it may differ from the configured one (NAT) */
+        f.ack_ip = from.sin_addr.s_addr;
+        f.ack_port = ntohs(from.sin_port);
+        /* refresh at 75% of the TTL, comfortably before lapse */
+        f.next_renew_ns =
+            now + uint64_t(f.ttl_sec) * NS_PER_SEC * 3 / 4;
+    } else if (f.state != TPLC_BACNET_FD_NONE) {
+        f.state = TPLC_BACNET_FD_ERR;
+    }
+}
+
+/* resend/refresh driver — all timing on the injected clock so the
+   deterministic sim exercises it exactly */
+void BacnetService::fdTick(Listener& l) {
+    FdReg& f = l.fdreg;
+    if (!f.active) return;
+    uint64_t now = clock_(clock_ctx_);
+    /* registered but silent for a whole TTL: the entry has lapsed
+       — drop to ERR and keep retrying until an ACK lands */
+    if (f.state == TPLC_BACNET_FD_OK &&
+        now >= f.last_ack_ns + uint64_t(f.ttl_sec) * NS_PER_SEC) {
+        f.state = TPLC_BACNET_FD_ERR;
+        f.pending_ack = true;
+    }
+    bool want;
+    if (f.state == TPLC_BACNET_FD_PENDING ||
+        f.state == TPLC_BACNET_FD_ERR) {
+        want = now >= f.next_send_ns;
+    } else if (f.state == TPLC_BACNET_FD_OK) {
+        /* refresh when due; while a refresh ACK is outstanding
+           the resend throttle applies so a lost ACK retries at
+           5 s instead of stacking requests every scan */
+        want = now >= f.next_renew_ns &&
+               (!f.pending_ack || now >= f.next_send_ns);
+    } else {
+        want = false;
+    }
+    if (want && sendRegisterFd(l)) {
+        f.pending_ack = true;
+        f.next_send_ns = now + FD_RETRY_NS;
+    }
+}
+
+int32_t BacnetService::fdPoll(void*, uint32_t lh,
+                              TplcBacnetFdMsg* msg) {
+    Listener* l = findListener(lh);
+    if (!l) return TPLC_BACNET_E_STATE;
+    if (!msg) return TPLC_BACNET_E_PARAM;
+    drainListener(*l);
+    fdTick(*l);
+    FdReg& f = l->fdreg;
+    uint32_t ss = msg->struct_size;
+    auto put32 = [&](size_t off, uint32_t v) {
+        if (ss >= off + 4)
+            memcpy(reinterpret_cast<uint8_t*>(msg) + off,
+                   &v, 4);
+    };
+    /* TplcBacnetFdMsg: size@0 state@4 bbmd_ip@8 bbmd_port@12
+       ttl@16 renew_ms@20 last_code@24 */
+    put32(0, ss);
+    put32(4, f.active ? f.state : TPLC_BACNET_FD_NONE);
+    put32(8, f.bbmd.s_addr);
+    put32(12, f.bbmd_port ? f.bbmd_port : TPLC_BACNET_PORT);
+    put32(16, f.ttl_sec);
+    uint64_t now = clock_(clock_ctx_);
+    uint32_t renew = 0;
+    if (f.state == TPLC_BACNET_FD_OK && f.next_renew_ns > now)
+        renew = uint32_t((f.next_renew_ns - now) / NS_PER_MS);
+    put32(20, renew);
+    put32(24, f.last_code);
     return TPLC_BACNET_OK;
 }
 

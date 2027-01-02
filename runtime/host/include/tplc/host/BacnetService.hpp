@@ -110,6 +110,23 @@ private:
         CovMsg cov;
         EventMsg evt;
     };
+    /* ABI v6: Foreign-Device registration state (BBMD client).
+       All times are on the injected clock (ns) so the deterministic
+       sim drives refresh/retry exactly like wall-clock would */
+    struct FdReg {
+        bool active = false;        /* register() called, not dereg */
+        bool pending_ack = false;   /* Register-FD awaiting Result  */
+        uint32_t state = TPLC_BACNET_FD_NONE;
+        struct in_addr bbmd{};      /* configured BBMD address       */
+        uint16_t bbmd_port = 0;
+        uint32_t ttl_sec = 0;
+        uint32_t last_code = 0;     /* last BVLL Result code         */
+        uint32_t ack_ip = 0;        /* BBMD addr the ACK came from   */
+        uint16_t ack_port = 0;
+        uint64_t next_send_ns = 0;  /* resend throttle (5 s)         */
+        uint64_t next_renew_ns = 0; /* refresh at 75% TTL            */
+        uint64_t last_ack_ns = 0;   /* last successful registration  */
+    };
     struct Sub {
         uint8_t invoke = 0;
         uint64_t deadline_ns = 0;
@@ -123,6 +140,7 @@ private:
         uint32_t next_sub = 1;
         std::deque<ListenerMsg> msgs;
         std::unordered_map<uint32_t, Sub> subs;
+        FdReg fdreg;
     };
 
     int32_t listen(void*, uint16_t, uint32_t*);
@@ -133,6 +151,17 @@ private:
                        TplcBacnetRespInfo*);
     int32_t covPoll(void*, uint32_t, TplcBacnetCovMsg*);
     int32_t eventPoll(void*, uint32_t, TplcBacnetEventMsg*);
+    int32_t fdRegister(void*, uint32_t, const TplcBacnetPeer*,
+                       uint32_t);
+    int32_t fdPoll(void*, uint32_t, TplcBacnetFdMsg*);
+    void fdTick(Listener& l);
+    void fdResult(Listener& l, const uint8_t* d, size_t n,
+                  const struct sockaddr_in& from);
+    void handleForwarded(Listener& l, const uint8_t* d, size_t n,
+                         const struct sockaddr_in& from);
+    void handleApdu(Listener& l, const uint8_t* d, size_t n,
+                    size_t off, uint32_t peer_ip,
+                    const struct sockaddr_in& reply_to);
     int32_t whoHas(void*, uint32_t, const TplcBacnetPeer*,
                    const uint8_t*, uint32_t, uint32_t, uint32_t);
 
@@ -163,6 +192,7 @@ private:
                      uint32_t peer_ip);
     void queueMsg(Listener& l, const CovMsg& m);
     void queueMsg(Listener& l, const EventMsg& m);
+    bool sendRegisterFd(Listener& l);
 
     /* svc_ must stay the first data member: the service-table
        pointer handed to the vtable lambdas is &svc_, and self()

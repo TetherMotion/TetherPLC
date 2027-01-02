@@ -122,6 +122,8 @@ pub(crate) const BAC_SVC_RPM_POLL: usize = 96;
 pub(crate) const BAC_SVC_EVT_BEGIN: usize = 104;
 pub(crate) const BAC_SVC_EVT_POLL: usize = 112;
 pub(crate) const BAC_SVC_EVENT_POLL: usize = 120;
+pub(crate) const BAC_SVC_FD_REG: usize = 128;
+pub(crate) const BAC_SVC_FD_POLL: usize = 136;
 
 /* ABI v4 event/alarm query members */
 pub(crate) const BAC_EVT_SVC: usize = 2564;
@@ -175,6 +177,21 @@ pub(crate) const BAC_ENF_MTEXT: usize = 2906;
 pub(crate) const BAC_ENF_VTAG: usize = 3032;
 pub(crate) const BAC_ENF_VLEN: usize = 3036;
 pub(crate) const BAC_ENF_VAL: usize = 3040;
+
+/* ABI v6 Foreign-Device (BBMD) members */
+pub(crate) const BAC_FD_REG: usize = 3168;
+pub(crate) const BAC_FD_LAST_REG: usize = 3169;
+pub(crate) const BAC_FD_TTL: usize = 3172;
+pub(crate) const BAC_FD_HOST_LEN: usize = 3176;
+pub(crate) const BAC_FD_HOST: usize = 3178;
+pub(crate) const BAC_FD_PORT: usize = 3208;
+pub(crate) const BAC_FD_POLL: usize = 3212;
+pub(crate) const BAC_FD_STATE: usize = 3216;
+pub(crate) const BAC_FD_BBIP: usize = 3220;
+pub(crate) const BAC_FD_BPORT: usize = 3224;
+pub(crate) const BAC_FD_RTTL: usize = 3228;
+pub(crate) const BAC_FD_RENEW: usize = 3232;
+pub(crate) const BAC_FD_LCODE: usize = 3236;
 
 /// service lookup for "tplc-bacnet" (11 chars)
 pub(crate) unsafe fn bacnet_service(ctx: *const u8) -> *const u8 {
@@ -503,6 +520,48 @@ pub unsafe extern "C" fn __tplc_rt_FB_Bacnet(this: *mut u8, ctx: *mut u8) -> i32
             }
         }
         /* E_NOMSG (rc==1) leaves ENF_* untouched */
+    }
+
+    /* ---- ABI v6 Foreign-Device registration ----
+       FD_REG rising edge -> bac_fd_register(lh, peer, ttl);
+       FD_POLL held high drives bac_fd_poll each scan (collects
+       the Result ACK, refreshes before TTL lapse, accepts
+       Forwarded-NPDU) and mirrors TplcBacnetFdMsg into FD_* */
+    let fd_reg = rb(this.add(BAC_FD_REG));
+    let last_fd_reg = rb(this.add(BAC_FD_LAST_REG));
+    wb(this.add(BAC_FD_LAST_REG), fd_reg);
+    if fd_reg && !last_fd_reg && rb(this.add(BAC_LISTENING)) {
+        /* TplcBacnetPeer (20 bytes): host[16] @0, port u16le @16 */
+        let hn = crate::rslen(this, BAC_FD_HOST_LEN).min(15);
+        let mut peer = [0u8; 20];
+        crate::sunits_to_bytes(this, BAC_FD_HOST, peer.as_mut_ptr(), hn);
+        let port = ru32(this.add(BAC_FD_PORT)) as u16;
+        peer[16..18].copy_from_slice(&port.to_le_bytes());
+        let ttl = ru32(this.add(BAC_FD_TTL)).min(65535);
+        let f: unsafe extern "C" fn(*const u8, u32, *const u8, u32) -> i32 =
+            core::mem::transmute(bacfn(svc, BAC_SVC_FD_REG));
+        let rc = f(svc, ru32(this.add(BAC_LHANDLE)), peer.as_ptr(), ttl);
+        if rc != 0 {
+            wu32(this.add(BAC_ERRID), (-rc) as u32);
+        }
+    }
+    if rb(this.add(BAC_FD_POLL)) && rb(this.add(BAC_LISTENING)) {
+        let mut msg = [0u8; 28];
+        msg[0..4].copy_from_slice(&28u32.to_le_bytes());
+        let f: unsafe extern "C" fn(*const u8, u32, *mut u8) -> i32 =
+            core::mem::transmute(bacfn(svc, BAC_SVC_FD_POLL));
+        let rc = f(svc, ru32(this.add(BAC_LHANDLE)), msg.as_mut_ptr());
+        if rc == 0 {
+            /* TplcBacnetFdMsg (28 bytes): size @0, state @4,
+               bbmd_ip @8, bbmd_port @12, ttl @16, renew_ms @20,
+               last_code @24 */
+            wu32(this.add(BAC_FD_STATE), ru32(msg.as_ptr().add(4)));
+            wu32(this.add(BAC_FD_BBIP), ru32(msg.as_ptr().add(8)));
+            wu32(this.add(BAC_FD_BPORT), ru32(msg.as_ptr().add(12)));
+            wu32(this.add(BAC_FD_RTTL), ru32(msg.as_ptr().add(16)));
+            wu32(this.add(BAC_FD_RENEW), ru32(msg.as_ptr().add(20)));
+            wu32(this.add(BAC_FD_LCODE), ru32(msg.as_ptr().add(24)));
+        }
     }
 
     /* ---- ABI v3 RPM_EXEC transaction ---- */

@@ -16,10 +16,15 @@
 # queries: GetEventInformation (svc 29) with a one-summary
 # Complex-ACK + moreEvents, GetAlarmSummary (svc 3) with a
 # two-summary Complex-ACK, and AcknowledgeAlarm (svc 0) with a
-# Simple-ACK, and emits one Unconfirmed + one Confirmed
+# Simple-ACK, emits one Unconfirmed + one Confirmed
 # EventNotification (ABI v5) that the listener queue must decode
-# (the confirmed one is Simple-ACKed). The program packs 13
-# checks into %QD0; the last step expects 0x1fff. Unicast only
+# (the confirmed one is Simple-ACKed), and acts as a mini-BBMD
+# for the ABI v6 Foreign-Device path: answers Register-FD with a
+# BVLL Result (0x0030), sees the TTL refreshes, and pushes one
+# unconfirmed + one confirmed EventNotification as Forwarded-NPDU
+# (the confirmed one's Simple-ACK goes to the embedded
+# bvlciAddress). The program packs 17 checks into %QD0; the last
+# step expects 0xffff. Unicast only
 # (127.0.0.1) — no broadcast probe needed. Runs without --scan:
 # the PLC free-runs at its task period and each step samples the
 # next committed scan.
@@ -62,7 +67,7 @@ sleep 0.3   # let the peer bind 47808 before the first datagram
     for i in $(seq 0 1499); do
         t=$((i * 10000000))
         if [ "$i" -eq 1499 ]; then
-            echo "step $i time=$t in 0=00 expect 0=ff1f0000"
+            echo "step $i time=$t in 0=00 expect 0=ffff0000"
         else
             echo "step $i time=$t in 0=00"
         fi
@@ -75,7 +80,7 @@ IMG=/tplc_tc3baccov_$$; CTL="$WORK/bacnet_cov.ctl"
     --ctl "$CTL" --settle-ms 800 >"$WORK/sim.log" 2>&1
 rc=$?
 if [ $rc -eq 0 ] && grep -q "all matched" "$WORK/sim.log"; then
-    ok "sim replay: listen/cov-sub/notify/cov-conf/who-has/cancel/seg-read/rpm/evt/evtnotif"
+    ok "sim replay: listen/cov-sub/notify/cov-conf/who-has/cancel/seg-read/rpm/evt/evtnotif/fd"
     grep -q "covsub" "$WORK/peer.log" \
         && grep -q "covnotify" "$WORK/peer.log" \
         && grep -q "covconfnotify" "$WORK/peer.log" \
@@ -91,7 +96,10 @@ if [ $rc -eq 0 ] && grep -q "all matched" "$WORK/sim.log"; then
         && grep -q "evtnotify" "$WORK/peer.log" \
         && grep -q "evtconfnotify" "$WORK/peer.log" \
         && grep -q "evtconfack" "$WORK/peer.log" \
-        && ok "peer saw subscribe/notify/cov-conf-ack/who-has/ihave/seg-ack/rpm/evt/evtnotif" \
+        && grep -q "fwd-evtnotify" "$WORK/peer.log" \
+        && grep -q "fwd-evtconf" "$WORK/peer.log" \
+        && [ "$(grep -c 'regfd ttl=4' "$WORK/peer.log")" -ge 2 ] \
+        && ok "peer saw subscribe/notify/cov-conf-ack/who-has/ihave/seg-ack/rpm/evt/evtnotif/fd" \
         || bad "peer log incomplete"
 else
     bad "sim replay"

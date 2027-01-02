@@ -247,6 +247,22 @@ pub(super) fn arm_fb_bacnet(off: u64, m: &mut Members) -> u64 {
     push(&mut off, "ENF_VTAG", udint());
     push(&mut off, "ENF_VLEN", udint());
     push(&mut off, "ENF_VAL", byte128());
+    /* ABI v6: Foreign-Device (BBMD) registration — FD_REG is a
+       rising-edge exec (register/deregister by FD_TTL, 0 =
+       unregister), FD_POLL held high drives the state machine and
+       mirrors TplcBacnetFdMsg into FD_* each scan */
+    push(&mut off, "FD_REG", Type::Bool);
+    push(&mut off, "__last_fd_reg", Type::Bool);
+    push(&mut off, "FD_TTL", udint());
+    push(&mut off, "FD_HOST", Type::Str { cap: 15 });
+    push(&mut off, "FD_PORT", udint());
+    push(&mut off, "FD_POLL", Type::Bool);
+    push(&mut off, "FD_STATE", udint());
+    push(&mut off, "FD_BBIP", udint());
+    push(&mut off, "FD_BPORT", udint());
+    push(&mut off, "FD_RTTL", udint());
+    push(&mut off, "FD_RENEW", udint());
+    push(&mut off, "FD_LCODE", udint());
     off
 }
 

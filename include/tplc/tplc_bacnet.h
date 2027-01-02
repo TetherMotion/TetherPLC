@@ -36,7 +36,7 @@
 extern "C" {
 #endif
 
-#define TPLC_BACNET_ABI_VERSION 5u
+#define TPLC_BACNET_ABI_VERSION 6u
 #define TPLC_BACNET_SVC_NAME "tplc-bacnet"
 #define TPLC_BACNET_HANDLE_INVALID 0u
 #define TPLC_BACNET_PORT 47808u
@@ -357,6 +357,35 @@ typedef struct TplcBacnetEventMsg {
     uint8_t  values[TPLC_BACNET_EVENT_VAL_CAP];
 } TplcBacnetEventMsg;       /* 264 bytes */
 
+/* ---- Foreign Device registration (ABI v6) ----
+   bac_fd_register turns a listener into a BACnet/IP Foreign
+   Device client of a BBMD: it sends Register-FD (BVLL func 5) with
+   the given TTL, refreshes before expiry, and accepts
+   Forwarded-NPDU datagrams (BVLL func 4) from the BBMD — the inner
+   NPDU is demuxed through the normal listener path, so queued
+   COV/EventNotification messages and confirmed-service
+   Simple-ACKs work unchanged (acks go to the embedded source
+   address).  ttl_sec == 0 unregisters (Register-FD TTL 0). */
+
+#define TPLC_BACNET_FD_NONE     0u /* not registered / unregistered  */
+#define TPLC_BACNET_FD_PENDING  1u /* Register-FD sent, no ACK yet   */
+#define TPLC_BACNET_FD_OK       2u /* registered, ACK received       */
+#define TPLC_BACNET_FD_ERR      3u /* ACK rejected or registration
+                                      lapsed; retrying             */
+
+typedef struct TplcBacnetFdMsg {
+    uint32_t struct_size;   /* sizeof(TplcBacnetFdMsg) on input   */
+    uint32_t state;         /* TPLC_BACNET_FD_*                  */
+    uint32_t bbmd_ip;       /* configured BBMD IPv4, network
+                               byte order                        */
+    uint32_t bbmd_port;     /* configured BBMD port             */
+    uint32_t ttl_sec;       /* configured TTL                   */
+    uint32_t renew_ms;     /* ms until next refresh (state OK),
+                               else 0                            */
+    uint32_t last_code;     /* last BVLL Result code seen,
+                               0 = none                           */
+} TplcBacnetFdMsg;          /* 28 bytes */
+
 typedef struct TplcBacnetService {
     uint32_t struct_size;
     uint32_t abi_version;
@@ -469,6 +498,21 @@ typedef struct TplcBacnetService {
        streams from the same listener. */
     int32_t (*bac_event_poll)(void* svc, uint32_t lh,
                               TplcBacnetEventMsg* msg);
+
+    /* ---- Foreign Device registration (ABI v6) ----
+       bac_fd_register sends Register-FD to bbmd (peer.port 0 =
+       47808) with ttl_sec; ttl_sec == 0 sends the unregister
+       form.  bac_fd_poll drives the registration state machine —
+       it must be called regularly (each scan) while registered so
+       ACKs are collected and refreshes go out before the TTL
+       lapses; it fills msg with the current state (fields beyond
+       msg->struct_size untouched).  Always returns
+       TPLC_BACNET_OK on a live listener handle. */
+    int32_t (*bac_fd_register)(void* svc, uint32_t lh,
+                               const TplcBacnetPeer* bbmd,
+                               uint32_t ttl_sec);
+    int32_t (*bac_fd_poll)(void* svc, uint32_t lh,
+                           TplcBacnetFdMsg* msg);
 } TplcBacnetService;
 
 #ifdef __cplusplus

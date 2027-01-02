@@ -22,6 +22,7 @@ Usage: bacnet_test_peer.py [--seg] [PORT]
 import socket
 import struct
 import sys
+import time
 
 ARGS = [a for a in sys.argv[1:] if a != "--seg"]
 SEG_MODE = "--seg" in sys.argv[1:]
@@ -92,6 +93,12 @@ def npdu(payload):
 
 def bvll(func, payload):
     body = npdu(payload)
+    return bytes([0x81, func]) + struct.pack(">H", 4 + len(body)) + body
+
+
+def bvll_raw(func, body):
+    """BVLL header + verbatim body (no NPDU wrap) — for BBMD
+    table PDUs which carry no NPDU."""
     return bytes([0x81, func]) + struct.pack(">H", 4 + len(body)) + body
 
 
@@ -390,25 +397,25 @@ def ihave(addr):
     print(f"ihave -> {addr}", flush=True)
 
 
-def evt_params():
+def evt_params(proc=77, mtext=b"OVERLOAD", nclass=5):
     """EventNotificationParameters (context-tagged sequence):
-    ctx0 processIdentifier=77, ctx1 device.1234, ctx2
+    ctx0 processIdentifier, ctx1 device.1234, ctx2
     analogInput.1, ctx3 timestamp 'time' 10:00:00, ctx4
-    notificationClass=5, ctx5 priority=7, ctx6 eventType
-    changeOfValue(2), ctx7 messageText 'OVERLOAD', ctx8
+    notificationClass, ctx5 priority=7, ctx6 eventType
+    changeOfValue(2), ctx7 messageText, ctx8
     notifyType event(1), ctx9 ackRequired true, ctx10
     fromState normal(0), ctx11 toState offnormal(2), ctx12
     eventValues = changeOfValue { newValue changedValue REAL
     21.5, statusFlags inAlarm } — wire layout verified against
     bacpypes3 EventNotificationParameters.encode()."""
-    p = put_ctx(0, _min_be(77))
+    p = put_ctx(0, _min_be(proc))
     p += put_ctx(1, DEV_OID.to_bytes(4, "big"))
     p += put_ctx(2, AI_OID.to_bytes(4, "big"))
     p += b"\x3e" + put_ctx(0, bytes([10, 0, 0, 0])) + b"\x3f"
-    p += put_ctx(4, _min_be(5))
+    p += put_ctx(4, _min_be(nclass))
     p += put_ctx(5, _min_be(7))
     p += put_ctx(6, b"\x02")                   # changeOfValue
-    p += put_ctx(7, b"\x00OVERLOAD")           # ANSI charstring
+    p += put_ctx(7, b"\x00" + mtext)           # ANSI charstring
     p += put_ctx(8, b"\x01")                   # notifyType event
     p += put_ctx(9, b"\xff")                   # ackRequired true
     p += put_ctx(10, b"\x00")                  # fromState normal
@@ -441,6 +448,42 @@ def evt_notify_conf(addr):
     print(f"evtconfnotify -> {addr} invoke={inv}", flush=True)
 
 
+# ---- mini-BBMD / Foreign-Device side (ABI v6) ----
+# The DUT registers as a foreign device; this peer answers
+# Register-FD with a BVLL Result (func 0, code 0x0030) and then
+# pushes EventNotifications to it as Forwarded-NPDU (func 4):
+# BVLL header + 6-octet bvlciAddress (IPv4 + port BE = the
+# "original sender", i.e. this peer) + inner NPDU + APDU.
+FD = {"addr": None, "fwd_at": 0.0, "sent": False}
+
+
+def fwd_npdu(apdu):
+    """Wrap an APDU in NPDU + Forwarded-NPDU addressed from
+    127.0.0.1:PORT (this peer = the foreign-network sender)."""
+    addr6 = bytes([127, 0, 0, 1]) + PORT.to_bytes(2, "big")
+    return bvll_raw(0x04, addr6 + npdu(apdu))
+
+
+def fwd_evt_notify(addr, proc=87, mtext=b"FD-UNC", nclass=8):
+    """Forwarded unconfirmed EventNotification (svc 3)."""
+    apdu = bytes([0x10, 3]) + evt_params(proc, mtext, nclass)
+    sock_g.sendto(fwd_npdu(apdu), addr)
+    print(f"fwd-evtnotify proc={proc} -> {addr}", flush=True)
+
+
+def fwd_evt_notify_conf(addr, proc=88, mtext=b"FD-FWD", nclass=9):
+    """Forwarded confirmed EventNotification (confirmed svc 2) —
+    the DUT must Simple-ACK the embedded source address."""
+    CONF_INVOKE[0] = (CONF_INVOKE[0] + 1) & 0xFF or 1
+    inv = CONF_INVOKE[0]
+    PENDING_ACK[inv] = addr
+    apdu = bytes([0x00, 0x04, inv, 2]) + \
+        evt_params(proc, mtext, nclass)
+    sock_g.sendto(fwd_npdu(apdu), addr)
+    print(f"fwd-evtconf proc={proc} invoke={inv} -> {addr}",
+          flush=True)
+
+
 sock_g = None
 
 
@@ -454,6 +497,15 @@ def handle(pkt, addr, sock):
     func = pkt[1]
     blen = (pkt[2] << 8) | pkt[3]
     if blen < 4 or blen > len(pkt):
+        return
+    if func == 0x05:                        # Register-FD (BBMD)
+        ttl = ((pkt[4] << 8) | pkt[5]) if len(pkt) >= 6 else -1
+        print(f"regfd ttl={ttl} from={addr}", flush=True)
+        sock.sendto(bvll_raw(0x00, b"\x00\x30"), addr)
+        if FD["addr"] != addr:   # TTL refreshes keep the pending
+            FD["addr"] = addr    # fwd batch armed by the sub
+            FD["sent"] = False
+            FD["fwd_at"] = 0.0
         return
     i = 4
     if i + 2 > len(pkt) or pkt[i] != 1:
@@ -577,8 +629,14 @@ def handle(pkt, addr, sock):
             SUBS.pop(addr, None)
             sock.sendto(simple_ack(iid, svc), addr)
         else:
+            emit_at = __import__("time").time() + 0.4
             SUBS[addr] = {"proc": proc or 0, "mon": mon, "conf": conf,
-                          "emit_at": __import__("time").time() + 0.4}
+                          "emit_at": emit_at}
+            # arm the Forwarded-NPDU batch behind the subscription
+            # emits so the DUT's event queue sees the direct
+            # notifications first (deterministic order)
+            if FD["addr"] == addr:
+                FD["fwd_at"] = emit_at + 0.3
             sock.sendto(simple_ack(iid, svc), addr)
     elif svc == 12:                              # ReadProperty
         if objid == (0 << 22) | 9999 or objid == 9999:
@@ -628,6 +686,14 @@ def main():
                     evt_notify_conf(a)
                 except Exception as e:
                     print(f"covnotify error: {e}", flush=True)
+        if (FD["addr"] and not FD["sent"] and FD["fwd_at"]
+                and now >= FD["fwd_at"]):
+            FD["sent"] = True
+            try:
+                fwd_evt_notify(FD["addr"])
+                fwd_evt_notify_conf(FD["addr"])
+            except Exception as e:
+                print(f"fwdnotify error: {e}", flush=True)
         try:
             pkt, addr = sock.recvfrom(4096)
         except socket.timeout:
